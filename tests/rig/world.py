@@ -72,12 +72,16 @@ def think(body):
         return [("text", "O e-mail foi." if "it is done" in said else "Não deu certo.")]
     if "<event>" in said and "said no" in said:
         return [("text", "Entendi, não mando.")]
+    blocks = [b for m in body["messages"] if isinstance(m["content"], list) for b in m["content"]]
+    did = ["", *(b["name"] for b in blocks if b["type"] == "tool_use")][-1] if results else ""
+    # What they say in the middle of a turn comes along with the result of a tool, and a real model sees both.
+    if "desiste" in said and not did.endswith("withdraw"):
+        held = re.findall(r"Held as request (\d+)", json.dumps(body["messages"]))
+        return [("mcp__genius__withdraw", {"request": int(held[-1])})]
     if results:
         got = results[-1]["content"]
         got = got if isinstance(got, str) else " ".join(b.get("text", "") for b in got)
-        blocks = [b for m in body["messages"] if isinstance(m["content"], list) for b in m["content"]]
-        did = [b["name"] for b in blocks if b["type"] == "tool_use"]
-        if did[-1].endswith("memory_forget"):
+        if did.endswith("memory_forget"):
             clean = "cd ~/Genius && sed -i /latex/d Bia.md Conversas/*.md; grep -rl latex . --include=*.md; echo limpo"
             return [("Bash", {"command": clean, "description": "take it out"})]
         if "contrato.pdf" in got:
@@ -103,9 +107,6 @@ def think(body):
             "body": f"Chego 9h40, {said.strip()[-8:]}: https://a.com/x?a=1",
         }
         return [("mcp__mail__send_message", letter)]
-    if "desiste" in said:
-        held = re.findall(r"Held as request (\d+)", json.dumps(body["messages"]))
-        return [("mcp__genius__withdraw", {"request": int(held[-1])})]
     if "arquiva" in said:
         return [("mcp__mail__archive", {"query": "voo"})]
     if "procura" in said:

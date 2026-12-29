@@ -222,7 +222,9 @@ answer to nobody after a restart.
 
 **By old conversations.** An earlier assistant had a set of conversations it had to pass. The ones about the
 memory, the files, the voice and the way it talks ran again here, with the real model and the real engine, a
-fake chat, and a second computer in the place of the laptop. Someone has to read them: there is no judge.
+fake chat, and a second computer in the place of the laptop: twenty-five lessons in one of them, with corrections
+and falls in between. One more outgrew the window five times, with the window made small, and it still knew the
+first thing they had asked. Someone has to read them: there is no judge.
 
 **By `tests/rig`**, with the same Claude Code and a scripted model, on every push: no way out except the door, the
 real key only on its own site, a yes sent once by the door and answered again when the account asks, a card
@@ -235,7 +237,7 @@ silence on events, and the same conversation after a restart.
   changes places and the answer about another call were made up, in `tests/test_genius.py`.
 - **The harness with every permission.** So far it runs with a list of allowed tools.
 - **A real voice.** The ones it heard were made by a program.
-- **Days of use**, and a conversation so long that the harness has to sum it up.
+- **Days of use.**
 - **A reboot of the server.** What was tried is each side falling, and the whole container engine with it.
 - **Signing in to Google from the chat.** The key used here came from an earlier sign in.
 - **The browser through the door.** It worked in an earlier trial, not with this code.

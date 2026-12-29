@@ -15,7 +15,7 @@ docker rm -f mg-world mg-genius mg-computer >/dev/null 2>&1 || true
 docker network rm mg-in mg-out >/dev/null 2>&1 || true
 docker network create mg-out >/dev/null; docker network create --internal mg-in >/dev/null
 mkdir -p "$work"/{data,shared,home/Genius}
-printf 'telegram = 42\nzone = "America/Sao_Paulo"\nlanguage = "pt-BR"\n' > "$work/data/person.toml"
+printf 'code = "let-me-in"\nzone = "America/Sao_Paulo"\nlanguage = "pt-BR"\n' > "$work/data/person.toml"
 printf '# Caio\nThis folder is the memory of an assistant for tests.\n' > "$work/home/Genius/CLAUDE.md"
 cat > "$work/data/keys.json" <<K
 [{"name":"model","hosts":["api.anthropic.com"],"fake":"genius-model-FAKE","real":"REAL-MODEL-KEY"},

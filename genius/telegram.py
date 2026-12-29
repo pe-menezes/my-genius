@@ -1,4 +1,7 @@
-"""The chat. One bot, one person, and nobody else gets an answer."""
+"""The chat. One bot, one person, and nobody else gets an answer.
+
+The bot learns who its person is once, from a code that only they were shown.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +10,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import urllib.error
 import urllib.request
 from collections.abc import Awaitable, Callable
@@ -32,8 +36,9 @@ def pieces(text: str, size: int = 4000) -> list[str]:
 
 
 class Telegram:
-    def __init__(self, token: str, owner: int, store: Store, inbox: Path, words: dict[str, str]) -> None:
-        self._token, self.owner, self.store, self.inbox, self.words = token, owner, store, inbox, words
+    def __init__(self, token: str, code: str, store: Store, inbox: Path, words: dict[str, str]) -> None:
+        self._token, self.code, self.store, self.inbox, self.words = token, code, store, inbox, words
+        self.owner = int(store.fact("owner") or 0)
 
     # Sending
     async def say(self, text: str, link: str = "", label: str = "") -> None:
@@ -113,7 +118,12 @@ class Telegram:
             await self._call("editMessageText", edit)
             return
         message = update.get("message")
-        if not message or message["from"]["id"] != self.owner or message["chat"]["id"] != self.owner:
+        if not message or message["chat"]["type"] != "private":
+            return
+        if not self.owner:
+            await self._pair(message)
+            return
+        if message["from"]["id"] != self.owner:
             return
         text = message.get("text") or message.get("caption") or ""
         if quoted := (message.get("reply_to_message") or {}).get("text"):
@@ -123,6 +133,19 @@ class Telegram:
             text = f"{text}\n(file: ~/inbox/{path.name})".strip()
         if text:
             await heard(text)
+
+    async def _pair(self, message: dict[str, Any]) -> None:
+        """The first one to say the code is the person, for good. After twenty misses it stops listening."""
+        misses = int(self.store.fact("misses") or 0)
+        said = (message.get("text") or "").strip()
+        if misses >= 20 or not self.code:
+            return
+        if not secrets.compare_digest(said.encode(), self.code.encode()):
+            self.store.fact("misses", str(misses + 1))
+            return
+        self.owner = message["from"]["id"]
+        self.store.fact("owner", str(self.owner))
+        await self.say(self.words["paired"])
 
     async def _download(self, message: dict[str, Any]) -> Path | None:
         photo = message.get("photo")

@@ -2,6 +2,7 @@
 yes = "Sim"
 no = "Não"
 open = "Abrir"
+paired = "Pronto, agora eu sei que é você. Pode falar comigo por aqui."
 cut = "(é maior que isto, e o resto não coube aqui)"
 was_yes = "Você disse sim."
 was_no = "Você disse não."

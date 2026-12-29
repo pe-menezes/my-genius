@@ -36,7 +36,7 @@ async def main() -> None:
     (shared / "outbox").chmod(0o777)  # the one place where the computer writes for us
 
     store = Store(data / "genius.db")
-    chat = Telegram(os.environ["TELEGRAM_TOKEN"], int(person["telegram"]), store, shared / "inbox", words)
+    chat = Telegram(os.environ["TELEGRAM_TOKEN"], person["code"], store, shared / "inbox", words)
     link = Link(store, chat.say)
     door = Door(
         Authority(data, shared / "ca"),

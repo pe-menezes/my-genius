@@ -22,7 +22,14 @@ def push(**update):
 
 
 def write(text, who=42):
-    push(message={"message_id": number, "from": {"id": who}, "chat": {"id": who}, "text": text})
+    push(
+        message={
+            "message_id": number,
+            "from": {"id": who},
+            "chat": {"id": who, "type": "private"},
+            "text": text,
+        }
+    )
 
 
 def tap(said, card):
@@ -65,6 +72,10 @@ def shell(*command):
     return subprocess.run(["docker", *command], capture_output=True, text=True, timeout=60).stdout.strip()
 
 
+write("oi", who=99)
+write("let-me-in")
+check("knows its person by the code, and nobody before that", said("agora eu sei que", 20) and mark() == 1)
+write("let-me-in", who=99)
 start = time.time()
 write("oi")
 check("answers in the chat", said("Oi, Caio.", 60), f"{time.time() - start:.1f}s")

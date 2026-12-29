@@ -18,8 +18,9 @@ piece stays out. How it all fits is in [docs/architecture.md](docs/architecture.
 
 ## State
 
-The spine works, in tests: chat, open conversation, door, keys, requests for the ok, clock. No one uses
-it yet. What is proven and what is not is written, line by line, at the end of the architecture.
+It runs on a server for one test account: the chat, voice notes, the memory, one folder of files shared
+with the laptop, the door, the keys, requests for the ok and the clock. What is proven and what is not is
+written, line by line, at the end of the architecture.
 
 ## Try it
 

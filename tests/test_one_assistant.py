@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -133,9 +134,12 @@ def test_a_password_said_in_the_chat_is_not_kept(tmp_path: Path) -> None:
     talks = Talks(tmp_path, tmp_path / "none", ENGINE)
     talks.add("them", "o wifi novo\nsenha: maracuja\né da sala. A senha do banco é Xk29!")
     talks.add("them", "cartão\n4111 1111 1111 1111\nvence em maio")
+    talks.add("me", "Senha não entra aqui, porque não é um lugar seguro. A senha é pessoal demais.")
     kept = talks.last()
     assert not any(secret in kept for secret in ("maracuja", "Xk29", "4111"))
-    assert all(words in kept for words in ("o wifi novo", "é da sala", "vence em maio"))
+    assert all(
+        words in kept for words in ("o wifi novo", "é da sala", "vence em maio", "um lugar", "pessoal demais")
+    )
 
 
 # The computer, with a harness that has no model
@@ -259,16 +263,38 @@ def test_what_was_forgotten_on_the_laptop_does_not_stop_the_chat(
     desk.run(life)
 
 
+def test_nobody_waits_for_a_command_that_ended_in_front_of_it(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk, waiting = Desk(short, monkeypatch), short / ".genius/waiting"
+
+    async def life() -> None:
+        await desk.link.tell("person", "in front", "1")
+        await desk.until("in front")
+        await asyncio.sleep(0.1)
+        assert not waiting.exists()  # or after a restart it would talk to nobody
+        await desk.link.tell("person", "behind", "2")
+        await desk.until("behind")
+        await asyncio.sleep(0.1)
+        assert waiting.exists()  # somebody still comes to tell it how that ended
+
+    desk.run(life)
+
+
 def test_a_new_conversation_when_they_ask(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     desk = Desk(short, monkeypatch)
 
     async def life() -> None:
-        await desk.link.tell("person", "oi", "1")
-        await desk.until(": oi")
+        await desk.link.tell("person", "behind", "1")
+        await desk.until(": behind")
         before = (short / ".genius/claude").read_text()
-        await desk.link.fresh()
-        await desk.link.tell("person", "de novo", "2")
+        await desk.link.tell("person", "a new one, slowly", "2")
+        await asyncio.sleep(0.2)
+        await desk.link.fresh()  # as the tool does, in the middle of the turn
+        await desk.until("slowly")
+        await desk.link.tell("person", "de novo", "3")
         assert "in a new one" in await desk.until("de novo")
+        assert not any("went off" in said for said in desk.said)  # nothing fell
         assert (short / ".genius/claude").read_text() != before
 
     desk.run(life)
@@ -353,7 +379,9 @@ def test_photos_sent_together_are_one_thing_said(tmp_path: Path) -> None:
 
 def test_what_they_send_has_one_place_and_a_name(tmp_path: Path) -> None:
     chat = Chat(tmp_path)
-    named = {"file_name": "contrato.pdf"}
+    named, old = {"file_name": "contrato.pdf"}, chat.voice / "1.oga"
+    old.write_text("of last week")
+    os.utime(old, (0, 0))
 
     async def life() -> None:
         first = came(1, document=named | {"file_id": "one"})
@@ -375,6 +403,7 @@ def test_what_they_send_has_one_place_and_a_name(tmp_path: Path) -> None:
         ]
         assert "they sent contrato.pdf" in said[3] and "too big" in said[3]
         assert said[4:] == ["(voice: 5.oga)", "fim"] and (chat.voice / "5.oga").read_text() == "v.oga"
+        assert not old.exists()  # it was heard, and the words are in the conversation
         assert "stranger" in chat.db.db.execute("SELECT what FROM door").fetchone()[0]
 
     asyncio.run(life())
@@ -398,6 +427,90 @@ def test_they_know_when_the_chat_does_not_take_an_answer(
         assert told == [chat.sent[0]["text"], "a good one"]  # what did not get there was not said
 
     asyncio.run(life())
+
+
+def test_an_answer_on_its_way_when_the_service_falls_still_gets_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(telegram, "INSIST", (0.02,))
+    chat = Chat(tmp_path)
+
+    def down(*_: Any) -> Any:
+        raise OSError("no connection")
+
+    async def life() -> None:
+        with monkeypatch.context() as line:
+            line.setattr(chat, "_post", down)
+            link = Link(chat.db, WORDS, "America/Sao_Paulo", chat.say)
+            saying = asyncio.create_task(link._heard({"type": "text", "text": "são 408"}))
+            await asyncio.sleep(0.1)
+            saying.cancel()  # the service falls
+            await asyncio.sleep(0)
+        for _ in range(2):  # it comes back, and falls again
+            await Link(chat.db, WORDS, "America/Sao_Paulo", chat.say).settle()
+        assert [message["text"] for message in chat.sent] == ["são 408"]
+
+    asyncio.run(life())
+
+
+def test_a_voice_note_cut_in_the_middle_is_taken_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat, note = Chat(tmp_path), came(1, voice={"file_id": "v.oga"})
+
+    async def life() -> None:
+        with monkeypatch.context() as line:
+            line.setattr(chat, "_get", lambda url: time.sleep(0.3) or b"")
+            chat.new = [[note]]
+            work = asyncio.create_task(chat.listen(None, None))  # type: ignore[arg-type]
+            await asyncio.sleep(0.1)
+            work.cancel()  # the service falls
+        assert chat.db.fact("telegram") is None
+        assert await chat.hear(note) == [("(voice: 1.oga)", "1")]
+        assert (chat.voice / "1.oga").read_text() == "v.oga"
+
+    asyncio.run(life())
+
+
+def test_a_connection_that_goes_nowhere_is_left_soon(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(telegram, "REACH", 0.2)
+    with socket.create_server(("127.0.0.1", 0)) as nobody:  # it is there, and never says a word
+        begun = time.time()
+        with pytest.raises(OSError):
+            telegram.OPEN(f"https://127.0.0.1:{nobody.getsockname()[1]}/", timeout=30)
+        assert time.time() - begun < 5
+
+
+def test_what_goes_in_the_chat_goes_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(telegram, "INSIST", (0.1,))
+    chat, falls = Chat(tmp_path), [OSError("the line fell")]
+    (chat.files / "final.pptx").write_text("slides")
+    post = chat._post
+
+    def poor(method: str, body: bytes, kind: str, wait: int) -> Any:
+        if falls:
+            raise falls.pop()
+        return post(method, body, kind, wait)
+
+    monkeypatch.setattr(chat, "_post", poor)
+
+    async def life() -> None:
+        first = asyncio.create_task(chat.say("Vou mudar o preço."))
+        await asyncio.sleep(0.05)
+        await chat.file(chat.files / "final.pptx")
+        await first
+        assert [message.get("text", "a file") for message in chat.sent] == ["Vou mudar o preço.", "a file"]
+
+    asyncio.run(life())
+
+
+def test_what_only_she_can_read_becomes_of_the_two(tmp_path: Path) -> None:
+    (tmp_path / "Propostas").mkdir(mode=0o700)
+    file = tmp_path / "Propostas/final.pptx"
+    file.write_text("slides")
+    file.chmod(0o600)
+    computer.lend(tmp_path)
+    assert file.stat().st_mode & 0o777 == 0o666 and file.parent.stat().st_mode & 0o777 == 0o777
 
 
 def test_a_file_goes_from_the_folder_and_from_nowhere_else(tmp_path: Path) -> None:
@@ -460,3 +573,14 @@ def test_what_is_said_on_the_laptop_is_in_the_memory_too(
     os.utime(file, (old, old))
     assert look().endswith("15:00 Them: o preço agora é 9 mil\n\n15:00 Me: Mudei para 9 mil.\n")
     assert look().count("9 mil") == 2  # once each
+
+    gone = {"type": "tool_use", "name": "mcp__plugin_memoria_memoria__memory_forget", "input": {}}
+    with file.open("a") as more:
+        more.write(line("user", "a senha do cofre fica com a Bia") + line("assistant", "Anotado."))
+        more.write(line("user", "esquece isso da Bia"))
+        more.write(line("assistant", "", message={"content": [gone]}) + line("assistant", "Pronto."))
+        more.write(line("user", "que horas são?") + line("assistant", "Dez."))
+    os.utime(file, (old, old))
+    note = look()
+    assert "Bia" not in note and "15:00 Them: (they asked to forget something, and it is forgotten)" in note
+    assert note.endswith("15:00 Them: que horas são?\n\n15:00 Me: Dez.\n")

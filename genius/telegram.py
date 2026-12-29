@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import sqlite3
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -32,6 +33,9 @@ Tapped = Callable[[int, str, int, bool], Awaitable[bool]]  # which request, its 
 API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
 FILES, VOICES = ("audio", "document", "video", "animation"), ("voice", "video_note")
 INSIST = (1.0, 2.0, 5.0, 10.0, 20.0, 40.0)  # and then every 40 s: an answer may be the only copy
+POLL = 25  # seconds to wait for something new. An answer lost on the way costs them this much, so it is short
+REACH = 4  # seconds to get there. A connection that does not open by then never does, and the next one opens
+DAY = 86_400
 ROOM, HEAD, PARTS = 3500, 700, 10  # of the 4096 a message holds, so that what we add still fits
 MARKS = (
     (re.compile(r"^#{1,6} +(.+?) *#*$", re.M), r"<b>\1</b>"),
@@ -101,6 +105,25 @@ def dressed(text: str) -> str:
 
 def album(update: dict[str, Any]) -> str:
     return str((update.get("message") or {}).get("media_group_id") or "")
+
+
+class Way(http.client.HTTPSConnection):
+    """One connection to Telegram, that is quick to find out that it goes nowhere."""
+
+    def connect(self) -> None:
+        patience, self.timeout = self.timeout, REACH
+        super().connect()
+        self.sock.settimeout(patience)
+
+
+class Ways(urllib.request.HTTPSHandler):
+    known = ssl.create_default_context()
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(Way, req, context=self.known)
+
+
+OPEN = urllib.request.build_opener(Ways()).open
 
 
 async def nobody(text: str) -> None: ...
@@ -197,7 +220,8 @@ class Telegram:
         name = re.sub(r'[\r\n"]', "_", path.name)
         head += f'--{mark}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n\r\n'
         body = head.encode() + path.read_bytes() + f"\r\n--{mark}--\r\n".encode()
-        await self._deliver("sendDocument", body, kind=f"multipart/form-data; boundary={mark}")
+        async with self._turn:
+            await self._deliver("sendDocument", body, kind=f"multipart/form-data; boundary={mark}")
         await self.told(f"[{path.name}] {caption}".strip())
 
     # Hearing
@@ -230,7 +254,7 @@ class Telegram:
     async def _whole(self, after: int) -> list[dict[str, Any]]:
         """What is new. An album comes one photo at a time, and the last may still be on its way."""
         ask = {"offset": after + 1}
-        updates: list[dict[str, Any]] = await self._call("getUpdates", ask | {"timeout": 50}, wait=65)
+        updates: list[dict[str, Any]] = await self._call("getUpdates", ask | {"timeout": POLL}, wait=POLL + 8)
         while updates and album(updates[-1]):
             await asyncio.sleep(1)
             more = await self._call("getUpdates", ask | {"timeout": 0})
@@ -309,6 +333,9 @@ class Telegram:
             return f"(they sent {name or 'something'}, and it did not get here: {error})"
         end = Path(inner).suffix
         if voice:
+            for old in self.voice.iterdir():  # by then it was heard, and the words are in the conversation
+                if time.time() - old.stat().st_mtime > DAY:
+                    old.unlink()
             kept = self.voice / f"{message['message_id']}{end}"
             kept.write_bytes(data)
             return f"(voice: {kept.name})"
@@ -332,7 +359,7 @@ class Telegram:
 
     @staticmethod
     def _get(url: str) -> bytes:
-        with urllib.request.urlopen(url, timeout=120) as reply:
+        with OPEN(url, timeout=120) as reply:
             return bytes(reply.read())
 
     async def _deliver(self, method: str, data: dict[str, Any] | bytes, *, kind: str = "") -> Any:
@@ -362,7 +389,7 @@ class Telegram:
             f"{API}/bot{self._token}/{method}", data=body, headers={"Content-Type": kind}
         )
         try:
-            with urllib.request.urlopen(request, timeout=wait) as reply:
+            with OPEN(request, timeout=wait) as reply:
                 return json.load(reply)["result"]
         except urllib.error.HTTPError as error:  # the address carries the token, so it never gets out
             try:

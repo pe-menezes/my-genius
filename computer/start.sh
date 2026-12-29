@@ -15,10 +15,11 @@ export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 # one memory, and it is the person's
 GENIUS_LANGUAGE=$(name language)
 export GENIUS_LANGUAGE PATH=/opt/computer/bin:$PATH
 
-files=$(name files) talks=$(name talks) memory=$HOME/Genius
+files=$(name files) talks=$(name talks) forgot=$(name forgot) memory=$HOME/Genius
 mkdir -p "$memory/.claude" "$HOME/.claude"
-[ -e "$HOME/$files" ] || ln -s "/shared/$files" "$HOME/$files"
-sed -e "s|~/FILES|~/$files|" -e "s|TALKS/|$talks/|" /opt/computer/HOUSE.md > "$HOME/.claude/CLAUDE.md"
+export GENIUS_FILES=$HOME/$files
+[ -d "$GENIUS_FILES" ] || { echo "$GENIUS_FILES is not mounted, and it is the folder that they share" >&2; exit 1; }
+sed -e "s|~/FILES|~/$files|" -e "s|TALKS/|$talks/|" -e "s|FORGOT|$forgot|" /opt/computer/HOUSE.md > "$HOME/.claude/CLAUDE.md"
 
 # The memory is one more copy of the notes of this person, and the engine keeps it in step with the others.
 engine=${GENIUS_MEMORY:-/opt/memory}/scripts/juntar.py

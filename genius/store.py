@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS door(
 CREATE TABLE IF NOT EXISTS inputs(
   id INTEGER PRIMARY KEY, at REAL NOT NULL, origin TEXT NOT NULL, text TEXT NOT NULL, came TEXT UNIQUE,
   taken INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS owed(id INTEGER PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS facts(name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -118,6 +119,16 @@ class Store:
     def heard(self, input_id: int) -> None:
         """Once the harness has it, the text lives in the conversation and in the memory, not here."""
         self.db.execute("UPDATE inputs SET taken=1, text='' WHERE id=?", (input_id,))
+
+    # What the person still has to hear. It stays here until the chat has it.
+    def owe(self, text: str) -> int:
+        return int(self.db.execute("INSERT INTO owed(text) VALUES(?)", (text,)).lastrowid or 0)
+
+    def owed(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM owed ORDER BY id").fetchall()
+
+    def paid(self, owed_id: int) -> None:
+        self.db.execute("DELETE FROM owed WHERE id=?", (owed_id,))
 
     # The log never keeps a body, a query string or a key, only where it went and what was decided.
     def log(self, host: str, method: str, path: str, what: str, status: int | None, keys: list[str]) -> None:

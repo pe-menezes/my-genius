@@ -19,11 +19,11 @@ NAMES = {
     "them": "Them",
     "me": "Me",
     "hidden": "(it looked like a password, and was not kept)",
+    "forgot": "(they asked to forget something, and it is forgotten)",
 }
-
-
-PASSWORD = re.compile(
-    r"(\b(?:senha|password|passcode|contraseña|pin|cvv)\b[^\n]*?(?:[:=]|\bé|\bis|\bes)\s*)(\S+)", re.I
+WORD = r"\b(?:senha|password|passcode|contraseña|pin|cvv)\b[^\n.!?]{0,40}?"
+PASSWORD = re.compile(  # `senha: x`, `a senha é x1`, and `a senha é x.`, but not `a senha é um perigo`
+    rf"({WORD}[:=]\s*)\S+|({WORD}\b(?:é|is|es)\s+)(?:\S*\d\S*|\S+(?=\s*(?:[.,;!?]|$)))", re.I | re.M
 )
 
 
@@ -31,6 +31,10 @@ class Talks:
     def __init__(self, memory: Path, names: Path, engine: Path, place: str = "") -> None:
         self.memory, self.names, self.engine = memory, names, engine
         self.place = f" {place}" if place else ""  # each computer writes in a note of its own
+
+    def forgot(self, at: float | None = None) -> None:
+        """What they said to have something forgotten says what it was."""
+        self.add("them", self._words()["forgot"], at)
 
     def add(self, who: str, text: str, at: float | None = None) -> None:
         """One more thing said, by `them` or by `me`. With no memory there is nowhere to keep it."""
@@ -64,7 +68,7 @@ class Talks:
     def _clean(self, text: str, hidden: str) -> str:
         """No password in the memory. The engine knows how a key, a card and such look, and a note with one
         would not travel."""
-        text = PASSWORD.sub(rf"\1{hidden}", text)
+        text = PASSWORD.sub(lambda found: (found[1] or found[2]) + hidden, text)
         if not (scripts := self.engine / "scripts").is_dir():
             return text
         if str(scripts) not in sys.path:

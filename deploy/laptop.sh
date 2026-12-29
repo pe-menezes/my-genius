@@ -4,7 +4,11 @@
 #
 #   laptop.sh on  ~/Files  ~/.genius/ssh/config     make it, and keep it in step once a minute
 #   laptop.sh off ~/Files                           stop. The files stay where they are
+#
+# With MEMORY=~/Genius WAY=~/.genius NAMES=names.json, what is said to the assistant in the folder of the memory
+# goes into the memory too, as what is said in the chat does.
 set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:?on or off}; folder=${2:?the folder}; name=$(basename "$folder")
 label=my-genius.files.$name; agent=$HOME/Library/LaunchAgents/$label.plist; state=$HOME/.local/state/my-genius/$name
 launchctl bootout "gui/$UID/$label" 2>/dev/null || true
@@ -12,18 +16,36 @@ if [ "$what" = off ]; then rm -f "$agent"; echo "off. $folder stays as it is"; e
 
 config=${3:?the ssh configuration of the notes}; host=$(awk 'tolower($1) == "host" {print $2; exit}' "$config")
 rclone=$(command -v rclone) || { echo "it needs rclone (brew install rclone)"; exit 1; }
-mkdir -p "$folder" "$state"
+mkdir -p "$folder" "$state/gone"
+# A file that never changes, on both sides. Without it a round stops: the folder is not the one it was.
+echo "This folder is the same on your computer and on your assistant's." > "$folder/.same-folder"
+touch -t 202601010000 "$folder/.same-folder"
+talks=":"
+if [ "${MEMORY:-}" ]; then
+  mkdir -p "$state/talks"/{deploy,computer}; cp "$here/deploy/laptop_talks.py" "$state/talks/deploy/"
+  cp "$here/computer/talks.py" "$state/talks/computer/"; cp "${NAMES:?}" "$state/names.json"
+  engine=$(sed -n 's/^engine=//p' "${WAY:?}/bin/gate.conf")
+  talks="/usr/bin/python3 '$state/talks/deploy/laptop_talks.py' '$MEMORY' '$engine' '$state/names.json' '$state/talks.json' Mac"
+  talks="$talks >/dev/null 2>&1 && '$WAY/bin/gate' run codex-send >/dev/null 2>&1"
+fi
 cat > "$state/run.sh" <<R
 #!/bin/bash
 # Written by deploy/laptop.sh. One round: what changed here goes there, and what changed there comes here.
-# Two edits of the same file both stay, with the older one renamed. Nothing is sent if half of it vanished.
-export RCLONE_SFTP_SSH='ssh -F $config $host' RCLONE_SFTP_SERVER_COMMAND=my-genius-files RCLONE_CONFIG=/dev/null
+# Two edits of the same file both stay, with the older one renamed. What it takes from here, because it was
+# deleted or changed there, stays for thirty days in $state/gone.
+export RCLONE_CONFIG=/dev/null RCLONE_SFTP_SERVER_COMMAND=my-genius-files RCLONE_SFTP_SHELL_TYPE=none
+export RCLONE_SFTP_KNOWN_HOSTS_FILE=none # it is ssh that knows the server, by the configuration of the notes
+export RCLONE_SFTP_DISABLE_HASHCHECK=true RCLONE_SFTP_SSH='ssh -F $config -o ControlMaster=auto -o ControlPersist=90 -o ControlPath=/tmp/my-genius-%C $host'
 round=("$rclone" bisync "$folder" ":sftp:/files" --workdir "$state" --resilient --recover --max-lock 2m \\
-  --compare size,modtime --conflict-resolve newer --conflict-loser num --conflict-suffix outra --max-delete 50 \\
+  --compare size,modtime --conflict-resolve newer --conflict-loser num --conflict-suffix outra \\
+  --max-delete 100 --backup-dir1 "$state/gone/\$(date +%F-%H%M)" \\
   --create-empty-src-dirs --exclude .DS_Store --exclude '~\$*' --exclude '.~lock*' --exclude '*.partial' \\
   --timeout 30s --contimeout 10s --retries 1 --log-level NOTICE)
-ls "$state"/*.lst >/dev/null 2>&1 || first=(--resync --resync-mode newer)
-"\${round[@]}" "\${first[@]+"\${first[@]}"}" >> "$state/log" 2>&1
+$talks
+how=(--check-access --check-filename .same-folder)
+ls "$state"/*.path1.lst >/dev/null 2>&1 || how=(--resync --resync-mode newer) # there is no past to compare with
+find "$state/gone" -mindepth 1 -mtime +30 -delete 2>/dev/null
+"\${round[@]}" "\${how[@]}" >> "$state/log" 2>&1
 code=\$?; tail -c 200000 "$state/log" > "$state/log.new" && mv "$state/log.new" "$state/log"; exit \$code
 R
 chmod 700 "$state/run.sh"

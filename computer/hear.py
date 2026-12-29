@@ -22,7 +22,7 @@ MEMORY = Path(os.environ.get("GENIUS_FOLDER", str(Path.home() / "Genius")))
 RATE = 16_000
 WINDOW, SEARCH = 600, 5  # seconds at a time, so that memory stays flat, and where to look for a pause
 SHORT, LEAST, FRAMES = 28, 10, 100  # seconds of a short note, the least to look at, and frames in each
-AGAIN, DOUBT = -0.5, -0.7  # how sure it has to be of its words, not to hear again and not to be guessing
+AGAIN, DOUBT = -0.35, -0.7  # how sure it has to be of its words, not to hear again and not to be guessing
 FFMPEG = "ffmpeg -v error -i {} -vn -ac 1 -ar 16000 -f s16le -"
 
 Piece = tuple[float, float, str, float]  # from when to when, the words, and how sure it is of them
@@ -82,9 +82,15 @@ class Ears:
 
     def quick(self, sound: Any) -> list[Piece]:
         """The model always looks at thirty seconds. To look only at what there is takes a quarter of the
-        time, and is as good most of the times: it says itself when it was not."""
-        from faster_whisper import transcribe  # type: ignore[import-not-found,unused-ignore]
+        time, and is as good most of the times: it says itself when it was not. The silence goes first,
+        because it hears words in there."""
+        import numpy as np  # type: ignore[import-not-found,unused-ignore]
+        from faster_whisper import transcribe, vad  # type: ignore[import-not-found,unused-ignore]
 
+        spoken = [sound[one["start"] : one["end"]] for one in vad.get_speech_timestamps(sound)]
+        if not spoken:
+            return []
+        sound = np.concatenate(spoken)
         whole, size = transcribe.pad_or_trim, max(LEAST, len(sound) // RATE + 2) * FRAMES
         transcribe.pad_or_trim = lambda sound, length=0, *, axis=-1: whole(sound, size, axis=axis)
         try:

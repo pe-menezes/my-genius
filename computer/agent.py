@@ -26,6 +26,7 @@ from computer.talks import Talks  # noqa: E402
 STATE, SHARED = HOME / ".genius", Path(os.environ.get("GENIUS_SHARED", "/shared"))
 FOLDER = Path(os.environ.get("GENIUS_FOLDER", str(HOME / "Genius")))  # the memory
 ENGINE = Path(os.environ.get("GENIUS_MEMORY", "/opt/memory"))  # what keeps it, when it is there
+FILES = Path(os.environ.get("GENIUS_FILES", str(HOME / "Files")))  # the folder that the two share
 WAYS = {8080: "door.sock", 7071: "tools.sock"}  # what speaks HTTP finds the service here
 LIMIT = 64 * 1024 * 1024
 VOICE = re.compile(r"\(voice: ([\w.-]+)\)$")
@@ -56,6 +57,7 @@ class Claude:
         self.session, self.seed = STATE / "claude", STATE / "seed"  # which it is, and how the next begins
         self.run: asyncio.subprocess.Process | None = None
         self.given: dict[str, str] = {}  # handed over, and not yet taken into the conversation
+        self.front: set[str] = set()  # the calls it is standing in front of, and that ran for a while
         self.error, self.until = "", 0.0  # of the model: what it last failed with, and when a limit ends
 
     def _command(self) -> list[str]:
@@ -129,12 +131,20 @@ class Claude:
             elif kind == "assistant" and line.get("error"):
                 self.error = line["error"]
             elif kind == "system" and line.get("subtype") == "task_started":
+                self.front.add(line.get("tool_use_id", ""))
                 yield {"type": "job", "job": line["task_id"]}
             elif kind == "system" and line.get("subtype") == "task_notification":
-                yield {"type": "job_ended", "job": line["task_id"]}
+                # What ran in front of it ends in its own result, and nobody comes back to tell.
+                yield {
+                    "type": "job_ended",
+                    "job": line["task_id"],
+                    "front": line.get("tool_use_id", "") in self.front,
+                }
             elif kind == "user" and (line.get("origin") or {}).get("kind") == "task-notification":
                 for job in re.findall(r"<task-id>([^<]+)</task-id>", str(line["message"]["content"])):
                     yield {"type": "job_told", "job": job}
+            elif kind == "user" and (done := results(line)):
+                self.front -= done
             elif kind == "user" and self.given.pop(line.get("uuid", ""), None) is not None:
                 yield {"type": "took", "mark": line["uuid"]}
             elif kind == "user" and line.get("isSynthetic") and "hook feedback" in str(line["message"])[:120]:
@@ -176,6 +186,16 @@ class Claude:
         self.session.unlink(missing_ok=True)
         for kept in ("projects", "file-history") if burn else ():
             shutil.rmtree(HOME / ".claude" / kept, ignore_errors=True)
+
+
+def results(line: dict[str, Any]) -> set[str]:
+    """The calls that this line answers."""
+    content = line["message"]["content"]
+    return {
+        block["tool_use_id"]
+        for block in (content if isinstance(content, list) else [])
+        if block.get("type") == "tool_result"
+    }
 
 
 HARNESSES = {"claude": Claude}
@@ -228,7 +248,9 @@ class Speech:
         elif kind == "job":
             self.jobs[event["job"]] = self.asked
         elif kind == "job_ended":
-            self.ended[event["job"]] = self.jobs.pop(event["job"], True)
+            waits = self.jobs.pop(event["job"], True)
+            if not event.get("front"):
+                self.ended[event["job"]] = waits
         elif kind == "job_told":
             self.asked = self.ended.pop(event["job"], True) or self.asked
         elif kind == "idle":
@@ -297,10 +319,11 @@ class Ears:
         self.run.stdin.write(f"{path}\n".encode())
         await self.run.stdin.drain()
         said: dict[str, Any] = json.loads(await self.run.stdout.readline())
+        print(f"heard in {said.get('took')} s, and sure {said.get('sure')} of it", flush=True)
         self.used = time.time()
         return said
 
-    async def rest(self, after: float = 900) -> None:
+    async def rest(self, after: float = 3600) -> None:
         while True:
             await asyncio.sleep(60)
             idle = not self.turn.locked() and time.time() - self.used > after
@@ -380,6 +403,7 @@ class Agent:
         """A new conversation: where they left off, when it was the memory that closed this one."""
         forgot, self.next, self.renewing = self.next == "forgot", "", True
         self.ready.clear()
+        self.speech.forget()  # nothing is cut in the middle: that turn was over
         seed = BEFORE.format(last=self.talks.last()) if forgot else ASKED
         await self.harness.renew(seed, burn=forgot)
 
@@ -402,6 +426,8 @@ class Agent:
                 kind = event["type"]
                 if kind in ("took", "text", "tool", "job_told", "idle", "stale"):
                     self.turning = kind not in ("idle", "stale")
+                if kind == "idle" or (kind == "tool" and event["name"].endswith("send_file")):
+                    lend(FILES)
                 if kind == "tool" and event["name"].endswith("memory_forget"):
                     self.next = "forgot"
                 elif kind == "stale":
@@ -483,7 +509,6 @@ class Agent:
             elif message["type"] == "fresh":
                 self.next = self.next or "asked"
                 if not self.turning and not self.renewing:
-                    self.speech.forget()
                     self.is_back()
                     await self.begin_again()
 
@@ -501,6 +526,15 @@ class Agent:
             self.out = None
             await asyncio.sleep(1)
         speaking.result()
+
+
+def lend(folder: Path) -> None:
+    """Many programs save a file that only its owner can read, and this folder has two owners."""
+    for path in folder.rglob("*"):
+        with suppress(OSError):
+            mode, both = path.stat().st_mode, 0o777 if path.is_dir() else 0o666
+            if mode & both != both:
+                path.chmod(mode | both)
 
 
 Client = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]

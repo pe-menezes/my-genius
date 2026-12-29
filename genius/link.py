@@ -46,6 +46,11 @@ class Link:
         """Open a new conversation, as soon as nothing is running in this one."""
         await self._send({"type": "fresh"})
 
+    async def settle(self) -> None:
+        """What was on its way to the person when the service fell."""
+        for row in self.store.owed():
+            await self._say(row["text"], row["id"])
+
     async def _input(self, row: sqlite3.Row) -> None:
         await self._send({"type": "input"} | {name: row[name] for name in ("id", "at", "origin", "text")})
 
@@ -86,13 +91,15 @@ class Link:
             if message.get("asked"):
                 await self._say(self._trouble(message))
 
-    async def _say(self, text: str) -> None:
+    async def _say(self, text: str, owed: int = 0) -> None:
+        owed = owed or self.store.owe(text)
         try:
             await self.to_person(text)
         except OSError as error:  # the chat did not want it, and they have to know that there was something
             LOG.warning("the chat refused an answer: %s", error)
             with suppress(OSError):
                 await self.to_person(self.words["refused"].format(why=error))
+        self.store.paid(owed)
 
     def _trouble(self, message: dict[str, Any]) -> str:
         """What went wrong, for the person. The harness says why, and the words are ours."""

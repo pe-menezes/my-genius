@@ -14,6 +14,7 @@ import json
 import re
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -33,17 +34,35 @@ def words(line: dict[str, Any]) -> str:
     return "" if line.get("isMeta") or line.get("isSidechain") else NOISE.sub("", content).strip()
 
 
-def turns(lines: list[dict[str, Any]]) -> list[tuple[int, float, str, str]]:
-    """Each thing the person said and the last thing it was answered, with the line where it begins."""
-    found: list[tuple[int, float, str, str]] = []
+@dataclass
+class Turn:
+    """What the person said and the last thing it was answered, with the line where it begins."""
+
+    number: int
+    at: float
+    theirs: str
+    answer: str = ""
+    forgot: bool = False
+
+
+def forgets(line: dict[str, Any]) -> bool:
+    content = (line.get("message") or {}).get("content") or ""
+    return any(
+        block.get("type") == "tool_use" and block["name"].endswith("memory_forget")
+        for block in (content if isinstance(content, list) else [])
+    )
+
+
+def turns(lines: list[dict[str, Any]]) -> list[Turn]:
+    found: list[Turn] = []
     for number, line in enumerate(lines):
-        if not (text := words(line)):
-            continue
-        if line.get("type") == "user":
-            at = datetime.fromisoformat(line["timestamp"]).timestamp()
-            found.append((number, at, text, ""))
+        text = words(line)
+        if line.get("type") == "user" and text:
+            at = datetime.fromisoformat(line["timestamp"].replace("Z", "+00:00")).timestamp()
+            found.append(Turn(number, at, text))
         elif line.get("type") == "assistant" and found:
-            found[-1] = (*found[-1][:3], text)
+            found[-1].answer = text or found[-1].answer
+            found[-1].forgot = found[-1].forgot or forgets(line)
     return found
 
 
@@ -59,13 +78,17 @@ def main() -> int:
         lines = [json.loads(raw) for raw in file.read_text(encoding="utf-8").splitlines() if raw[:1] == "{"]
         said = turns(lines)
         if said and time.time() - file.stat().st_mtime < QUIET:
-            lines = lines[: said[-1][0]]  # the last one may still be going on
+            lines = lines[: said[-1].number]  # the last one may still be going on
             said.pop()
-        for number, at, theirs, answer in said:
-            if number >= seen.get(file.name, 0) and not begins:  # what was there before this is the past
-                talks.add("them", theirs, at)
-                talks.add("me", answer, at)
-                new += 1
+        since = len(lines) if begins else seen.get(file.name, 0)  # what was there before this is the past
+        fresh = [turn for turn in said if turn.number >= since]
+        for number, turn in enumerate(fresh):
+            if turn.forgot:
+                talks.forgot(turn.at)
+            elif not any(later.forgot for later in fresh[number:]):  # it may be what they had forgotten
+                talks.add("them", turn.theirs, turn.at)
+                talks.add("me", turn.answer, turn.at)
+        new += len(fresh)
         seen[file.name] = len(lines)
     kept.write_text(json.dumps(seen))
     print(new)

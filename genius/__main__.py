@@ -52,7 +52,7 @@ async def main() -> None:
     rules = Rules.load(Path(os.environ.get("GENIUS_CONNECTORS", "/connectors")))
     servers = json.dumps(mcp_servers(rules, keys))
     (shared / "mcp.json").write_text(servers, encoding="utf-8")
-    names = {name: words[name] for name in ("talks", "them", "me", "hidden")}
+    names = {name: words[name] for name in ("talks", "them", "me", "hidden", "forgot")}
     names |= {"files": files.name, "language": language} | {"them": person.get("name", words["them"])}
     (shared / "names.json").write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
 
@@ -105,6 +105,7 @@ async def main() -> None:
         for server in doors:
             group.create_task(server.serve_forever())
         group.create_task(door.recover())
+        group.create_task(link.settle())
         group.create_task(chat.listen(heard, door.decide))
         group.create_task(typing())
         group.create_task(tidy())

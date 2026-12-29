@@ -5,6 +5,7 @@ where the real one does. It speaks the same lines as Claude Code 2.1.356."""
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -41,6 +42,14 @@ for raw in sys.stdin:
         file.write(text + "\n")
     if "forget" in text:
         assistant(type="tool_use", name="mcp__plugin_memoria_memoria__memory_forget", input={})
+    if text in ("in front", "behind"):  # a command that takes a while, and where it runs
+        assistant(type="tool_use", name="Bash", id="call", input={})
+        put(type="system", subtype="task_started", task_id="1", tool_use_id="call")
+        over = {"type": "system", "subtype": "task_notification", "task_id": "1", "tool_use_id": "call"}
+        result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "call"}]}}
+        for said in (over, result) if text == "in front" else (result, over):
+            put(**said)
+    time.sleep(0.4 if "slowly" in text else 0)
     knows = " after what was said" if "begins here" in before else " in a new one" if before else ""
     assistant(type="text", text=f"heard{knows}: {text}")
     if "forget" in text:  # what the memory asks for when a turn ends

@@ -52,7 +52,8 @@ what may run at the same time.
 - **Nothing is lost.** A message is written down before the chat is told that it arrived, and stays until the
   harness says it took it in. If the computer falls, it comes back, resumes the same conversation, gets what
   it missed and finishes what it was doing, looking first at what may be done already. If it falls again in
-  the middle of the same thing, it stops and says so. An answer insists until the chat takes it.
+  the middle of the same thing, it stops and says so. An answer is written down too, and insists until the chat
+  takes it, also after a fall of the service.
 - **When the model is out.** The harness tries again by itself. After a few seconds the person is told, once
   and in their language, that the message is kept, and the turn goes on when the model is back.
 - **Who asked.** A turn the person opened is answered in the chat, and so is one that a tap on a card opened.
@@ -144,6 +145,15 @@ An alarm has two kinds. `remind` sends its text at the minute, without a model. 
 with a note, and it decides whether to speak. It leaves the clock only after it got there: with the chat down
 it waits, and a late one says what time it was for.
 
+## The voice
+
+A voice note is heard inside the computer (`computer/hear.py`), and nothing of it leaves. The model that hears
+gets the names of the notes along, and that is how it writes the name of a friend right. It cuts the silence,
+because it hears words in there, then looks only at what was said, and looks again with more care when it is
+not sure. A note costs three to five seconds, and ten more when nothing was heard for an hour. The answer is
+to the voice itself: what was understood is only said when it was hard to hear. `hear FILE` does the same with
+a recording or a video, of any length, and the harness calls it as any other program.
+
 ## The memory
 
 The memory is a folder of plain text, with the rules of how to use it. The harness opens it as its working
@@ -160,6 +170,8 @@ for the memory this computer is one more computer of the person, and nothing of 
 - **To forget** is to take something out of the notes, the talks too. The harness keeps its own record of each
   conversation, so after a forget that record is burned, and the conversation goes on from the note. When they
   forget something on the laptop, the engine does not let the old conversation go on, and the same happens.
+  What they wrote to ask for it leaves whole: "forget the one about gluten" without its object seemed, later,
+  to be about what was left, and a good fact went away.
 - **The engine is its own project.** It is mounted from outside, at `/opt/memory`. Without it, the memory is still
   a folder of notes, and only here.
 
@@ -167,7 +179,9 @@ for the memory this computer is one more computer of the person, and nothing of 
 
 There is one folder of files, and it is the same on both sides: what they send in the chat arrives in it, what
 the assistant makes for them stays in it, and `send_file` takes from it and from nowhere else. The laptop keeps
-its copy in step by itself (`deploy/laptop.sh`), through the same way in as the notes.
+its copy in step by itself (`deploy/laptop.sh`), through the same way in as the notes. It is mounted in the home
+of the computer. It was a link once, `find` does not walk into a link, and the assistant said that a file they
+had sent did not exist.
 
 ## The person's hands
 
@@ -193,11 +207,22 @@ account, with requests nobody rehearsed.
 | To archive an e-mail | Gmail asked for a confirmation, the door gave it, and it was archived |
 | A photo of a menu, with a rule in the small print | the right sum, and the rule |
 | A long research, and then "never mind" | it stopped its own helper in three seconds |
+| "The price is now 9,800", said to the assistant of the laptop, and in a new conversation of the chat, "send me the final version" | the right file, with the new price |
+| A voice note: who has the key, and a new line in that proposal | the file changed, sent, and the same on the laptop in a minute |
+| A recording of a meeting, "what was agreed?" | who does what and by when, and that the proposal was now out of date |
+| "Forget the one about gluten" | gone from the notes and from the conversation, and the rest stayed |
+| A video by its link, and a page six seconds later | both answered, and it said that of the video it could only open the title |
 
 Each of these broke something that a scripted model never would, and the fix has a test: notes to itself
 reaching the chat, the answer of a background job going nowhere, a command that kept it deaf, Markdown shown
 raw, the word of the door thrown away because Gmail promises the shape of its answers, and the harness
-saying no, in the name of the person, to what Gmail asked.
+saying no, in the name of the person, to what Gmail asked. On the server came others: a connection to the chat
+that is born dead and was waited for a minute, words heard in the silence, a folder that looked empty, and an
+answer to nobody after a restart.
+
+**By old conversations.** An earlier assistant had a set of conversations it had to pass. The ones about the
+memory, the files, the voice and the way it talks ran again here, with the real model and the real engine, a
+fake chat, and a second computer in the place of the laptop. Someone has to read them: there is no judge.
 
 **By `tests/rig`**, with the same Claude Code and a scripted model, on every push: no way out except the door, the
 real key only on its own site, a yes sent once by the door and answered again when the account asks, a card
@@ -209,8 +234,9 @@ silence on events, and the same conversation after a restart.
 - **Gmail asking about somebody else.** The real one has only asked about what was on the card. The copy that
   changes places and the answer about another call were made up, in `tests/test_genius.py`.
 - **The harness with every permission.** So far it runs with a list of allowed tools.
-- **The memory folder**, which is still a page.
-- **Voice notes.** They arrive as a file, and the computer has nothing to hear them with yet.
+- **A real voice.** The ones it heard were made by a program.
+- **Days of use**, and a conversation so long that the harness has to sum it up.
+- **A reboot of the server.** What was tried is each side falling, and the whole container engine with it.
 - **Signing in to Google from the chat.** The key used here came from an earlier sign in.
 - **The browser through the door.** It worked in an earlier trial, not with this code.
 - **Codex and OpenCode.**
@@ -221,7 +247,7 @@ silence on events, and the same conversation after a restart.
 ## In what order
 
 1. Done: one person, one chat, a real model and Gmail. Requests that nobody planned for.
-2. The server, with voice notes and the memory folder.
+2. Done: the server, with voice notes, the memory and one folder of files.
 3. The accounts, complete: Gmail, Calendar, the person's finance program and GitHub, so that it can develop software.
 4. It speaks first: events from the accounts and from WhatsApp, repeating reminders and to-dos.
 5. The browser in the person's hand, passwords, the sites with a sign in, and the panel.

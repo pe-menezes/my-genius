@@ -11,6 +11,7 @@ talks = "Conversas"
 them = "Pessoa"
 me = "Eu"
 hidden = "(parecia uma senha, e não foi guardado)"
+forgot = "(pediu para esquecer uma coisa, e ela está esquecida)"
 
 # On a card. A long request comes before the buttons, in parts.
 part = "{title} (parte {number} de {parts})"

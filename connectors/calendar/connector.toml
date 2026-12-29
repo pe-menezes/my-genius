@@ -1,0 +1,10 @@
+# Google's own Calendar server (MCP). Looking is free, and every change waits until events with no
+# guests can be told apart from the ones that reach someone.
+name = "calendar"
+title = "Agenda"
+hosts = ["calendarmcp.googleapis.com"]
+mcp = "https://calendarmcp.googleapis.com/mcp/v1"
+
+[tools]
+free = ["list_calendars", "list_events", "get_event", "search_events", "suggest_time"]
+titles = { create_event = "Marcar?", update_event = "Mudar este compromisso?", delete_event = "Apagar este compromisso?", respond_to_event = "Responder a este convite?" }

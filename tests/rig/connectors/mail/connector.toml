@@ -1,0 +1,8 @@
+name = "mail"
+title = "E-mail"
+hosts = ["mail.test"]
+mcp = "https://mail.test/mcp"
+
+[tools]
+free = ["search"]
+titles = { send_message = "Mandar este e-mail?" }

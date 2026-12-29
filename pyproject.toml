@@ -1,0 +1,25 @@
+[project]
+name = "my-genius"
+version = "0.0.1"
+description = "A personal assistant around a free harness: the Genius only does what no harness does alone."
+requires-python = ">=3.14"
+dependencies = ["cryptography>=50"]
+
+[dependency-groups]
+dev = ["mypy>=1.19", "pytest>=9", "ruff>=0.14"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/rig/*" = ["E501"]
+
+[tool.mypy]
+strict = true
+files = ["genius", "computer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,30 @@
+# Code. Cloning, branches and pull requests are free. What reaches the main branch waits.
+name = "github"
+title = "GitHub"
+hosts = ["github.com", "api.github.com"]
+
+[[http]]
+method = "POST"
+path = "/git-receive-pack$"
+body = "refs/heads/(main|master)\\b"
+act = "ask"
+title = "Subir no ramo principal?"
+
+[[http]]
+method = "PUT"
+path = "^/repos/[^/]+/[^/]+/pulls/\\d+/merge$"
+act = "ask"
+title = "Juntar este pull request?"
+
+[[http]]
+method = "POST"
+path = "^/graphql"
+body = "mergePullRequest|enablePullRequestAutoMerge|delete[A-Z]"
+act = "ask"
+title = "GitHub"
+
+[[http]]
+method = "DELETE"
+path = "^/"
+act = "ask"
+title = "Apagar no GitHub?"

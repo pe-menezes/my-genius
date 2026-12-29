@@ -1,0 +1,8 @@
+# What the Genius itself says to the person. Everything else is the assistant speaking.
+yes = "Sim"
+no = "Não"
+open = "Abrir"
+cut = "(é maior que isto, e o resto não coube aqui)"
+was_yes = "Você disse sim."
+was_no = "Você disse não."
+was_expired = "Passou de um dia, e não saiu."

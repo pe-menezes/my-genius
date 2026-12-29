@@ -1,0 +1,23 @@
+# One person: the service, which has the keys, and the computer, which has no other way out.
+services:
+  genius:
+    build: {context: .., dockerfile: genius/Dockerfile}
+    restart: always
+    environment: [TELEGRAM_TOKEN]
+    volumes: ["data:/data", "shared:/shared"]
+    networks: [inside, outside]
+  computer:
+    build: {context: .., dockerfile: computer/Dockerfile}
+    restart: always
+    depends_on: [genius]
+    environment: [TZ, HARNESS, ANTHROPIC_AUTH_TOKEN]
+    volumes: ["home:/home/sol", "shared:/shared"]
+    networks: [inside]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 1024
+    mem_limit: 4g
+volumes: {data: {}, shared: {}, home: {}}
+networks:
+  inside: {internal: true}
+  outside: {}

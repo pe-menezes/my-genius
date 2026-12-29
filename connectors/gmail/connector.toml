@@ -1,0 +1,14 @@
+# Google's own Gmail server (MCP). Reading and organizing are free, what reaches someone waits.
+name = "gmail"
+title = "Gmail"
+hosts = ["gmailmcp.googleapis.com"]
+mcp = "https://gmailmcp.googleapis.com/mcp/v1"
+
+[tools]
+free = [
+  "search_threads", "get_thread", "get_message", "list_labels", "list_drafts", "get_draft", "list_filters",
+  "create_draft", "update_draft", "create_label", "update_label", "label_thread", "unlabel_thread",
+  "label_message", "unlabel_message", "update_message_labels", "untrash_thread", "untrash_message",
+  "unmark_thread_spam", "unmark_message_spam",
+]
+titles = { send_message = "Mandar este e-mail?", reply = "Mandar esta resposta?", forward = "Encaminhar este e-mail?", trash_thread = "Pôr na lixeira?", trash_message = "Pôr na lixeira?", create_filter = "Criar este filtro?" }

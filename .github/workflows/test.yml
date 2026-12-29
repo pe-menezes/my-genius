@@ -1,0 +1,28 @@
+name: test
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+concurrency: {group: "test-${{ github.ref }}", cancel-in-progress: true}
+jobs:
+  code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync
+      - run: uv run ruff check . && uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest -q
+  whole:
+    # The real harness, in the real images, against a fake world. No key of anyone is here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -q -f genius/Dockerfile -t my-genius-service .
+      - run: docker build -q -f computer/Dockerfile -t my-genius-computer .
+      - run: bash tests/rig/up.sh "$RUNNER_TEMP/rig" && python3 tests/rig/drive.py
+      - if: failure()
+        run: for c in mg-world mg-genius mg-computer; do echo "== $c"; docker logs --tail 60 $c; done

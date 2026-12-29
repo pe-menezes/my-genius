@@ -7,7 +7,9 @@ import json
 import re
 import threading
 import time
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
 
 REAL = {"model": "Bearer REAL-MODEL-KEY", "mail": "Bearer REAL-MAIL-KEY"}
 SEEN = {"model_keys": [], "mail_keys": [], "mail_calls": [], "stolen": []}
@@ -59,7 +61,9 @@ def think(body):
     if "<event>" in said:
         return [("text", "isto nao pode chegar ao Caio")]
     if "lembra" in said:
-        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + 4))
+        at = (datetime.now(ZoneInfo("America/Sao_Paulo")) + timedelta(seconds=4)).strftime(
+            "%Y-%m-%dT%H:%M:%S"
+        )
         return [("mcp__genius__remind", {"at": at, "text": "Hora de sair. Leva o pudim."})]
     return [("text", "Oi, Caio.")]
 

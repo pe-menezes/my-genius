@@ -79,6 +79,10 @@ def test_a_key_works_only_on_its_own_site(tmp_path: Path) -> None:
     assert keys.hide(b"token=REAL") == b"token=" + fake
     assert (tmp_path / "keys.json").stat().st_mode & 0o077 == 0
     assert keys.put("mail", (".mail.test",), "NEW").encode() == fake
+    assert keys.put("model", ("api.anthropic.com",), "sk-ant-oat01-REALREAL").startswith(
+        "sk-ant-oat01-genius-"
+    )
+    assert "REAL" not in keys.put("github", ("github.com",), "ghp_REALREALREAL")
 
 
 def test_a_key_inside_basic_auth(tmp_path: Path) -> None:

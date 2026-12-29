@@ -10,3 +10,4 @@ keys.json
 person.toml
 .env
 .DS_Store
+*.env

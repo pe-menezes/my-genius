@@ -7,11 +7,15 @@ import json
 import os
 import re
 import secrets
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from genius.rules import on
 
+PREFIX = re.compile(
+    r"[a-z]{2,}(?:[-_][a-z0-9]{2,6}){0,2}[-_]"
+)  # sk-ant-oat01-, ghp_: public, and some programs look
 BASIC = re.compile(rb"(?im)^(authorization: *basic +)([A-Za-z0-9+/=]+)")
 
 
@@ -42,7 +46,8 @@ class Keys:
     def put(self, name: str, hosts: tuple[str, ...], real: str) -> str:
         """Keep a key and answer its fake. A new value for the same name keeps the same fake."""
         old = next((k for k in self.all if k.name == name), None)
-        fake = old.fake if old else f"genius-{name}-{secrets.token_urlsafe(24)}"
+        shape = found[0] if (found := PREFIX.match(real)) else ""
+        fake = old.fake if old else f"{shape}genius-{name}-{secrets.token_urlsafe(24)}"
         self.all = [k for k in self.all if k.name != name] + [Key(name, hosts, fake, real)]
         part = self.path.with_suffix(".part")
         handle = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -78,3 +83,16 @@ class Keys:
         for key in self.all:
             data = data.replace(key.real.encode(), key.fake.encode())
         return data
+
+
+def main() -> None:
+    """`python -m genius.keys NAME HOST...` keeps the key it reads and answers the fake one."""
+    name, *hosts = sys.argv[1:]
+    real = sys.stdin.readline().strip()
+    if not hosts or len(real) < 8:
+        raise SystemExit("usage: python -m genius.keys NAME HOST... < key")
+    print(Keys(Path(os.environ.get("GENIUS_DATA", "/data")) / "keys.json").put(name, tuple(hosts), real))
+
+
+if __name__ == "__main__":
+    main()

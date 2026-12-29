@@ -10,7 +10,7 @@ services:
     build: {context: .., dockerfile: computer/Dockerfile}
     restart: always
     depends_on: [genius]
-    environment: [TZ, HARNESS, ANTHROPIC_AUTH_TOKEN]
+    environment: [TZ, HARNESS, CLAUDE_CODE_OAUTH_TOKEN]
     volumes: ["home:/home/sol", "shared:/shared"]
     networks: [inside]
     cap_drop: [ALL]

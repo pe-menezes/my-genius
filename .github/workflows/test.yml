@@ -24,5 +24,12 @@ jobs:
       - run: docker build -q -f genius/Dockerfile -t my-genius-service .
       - run: docker build -q -f computer/Dockerfile -t my-genius-computer .
       - run: bash tests/rig/up.sh "$RUNNER_TEMP/rig" && python3 tests/rig/drive.py
+      - name: the setup a person runs, with keys that open nothing
+        run: |
+          printf '42\n\n000:none\nsk-ant-oat01-none-of-this-is-real\n' | TELEGRAM_API=http://127.0.0.1:9 bash deploy/setup.sh ci
+          logs() { docker compose -p ci --env-file deploy/ci.env -f deploy/compose.yaml logs "$@"; }
+          for _ in $(seq 40); do logs genius | grep -q "the computer is on" && ok=1 && break; sleep 1; done
+          [ "${ok:-}" ] || { logs; exit 1; }
+          if grep -r "none-of-this-is-real" deploy; then exit 1; fi
       - if: failure()
         run: for c in mg-world mg-genius mg-computer; do echo "== $c"; docker logs --tail 60 $c; done

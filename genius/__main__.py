@@ -33,6 +33,7 @@ async def main() -> None:
     words = tomllib.loads((HERE / "words" / f"{language}.toml").read_text(encoding="utf-8"))
     for folder in ("inbox", "outbox", "ca"):
         (shared / folder).mkdir(parents=True, exist_ok=True)
+    (shared / "outbox").chmod(0o777)  # the one place where the computer writes for us
 
     store = Store(data / "genius.db")
     chat = Telegram(os.environ["TELEGRAM_TOKEN"], int(person["telegram"]), store, shared / "inbox", words)

@@ -11,4 +11,22 @@ free = [
   "label_message", "unlabel_message", "update_message_labels", "untrash_thread", "untrash_message",
   "unmark_thread_spam", "unmark_message_spam",
 ]
-titles = { send_message = "Mandar este e-mail?", reply = "Mandar esta resposta?", forward = "Encaminhar este e-mail?", trash_thread = "Pôr na lixeira?", trash_message = "Pôr na lixeira?", create_filter = "Criar este filtro?" }
+titles = { send_message = "Mandar este e-mail?", trash_thread = "Pôr na lixeira?", trash_message = "Pôr na lixeira?", create_filter = "Criar este filtro?" }
+
+[tools.labels]
+to = "Para"
+cc = "Cópia"
+bcc = "Cópia oculta"
+subject = "Assunto"
+attachments = "Anexo"
+replyToMessageId = "Vai como resposta, na mesma conversa."
+replyThreadId = "Vai como resposta, na mesma conversa."
+includeSignature = "Com a sua assinatura no fim."
+body = ""
+
+# The card must show who gets what. These would show only an id, so the assistant is told another way.
+[tools.instead]
+reply = "Use send_message with replyToMessageId, to, subject and body."
+forward = "Use send_message with to, subject and body, and quote what is needed."
+"send_message.draftId" = "Fill to, subject and body instead of draftId."
+"send_message.htmlBody" = "Write it in body, as plain text."

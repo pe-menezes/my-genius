@@ -35,14 +35,21 @@ One pair per person. Two people never share a computer, a key or a database.
 
 ## One conversation
 
-`computer/agent.py` opens the harness once and keeps it open. `genius/link.py` hands it whatever arrives
-and passes on what it says, as it says it. That is why it can answer "noon" while a job is running: a
-new message reaches the harness in the middle of its work, and the harness decides what to do with it.
-There is no queue of jobs, no split between who talks and who works, and no list of what may run at the
-same time.
+`computer/agent.py` opens the harness once and keeps it open, and `genius/link.py` hands it whatever
+arrives. That is why it can answer "noon" while a job is running: a message from the person sends what is
+running to the background, as Ctrl+B does in the terminal, and the harness hears it at once and decides
+what to do with it. There is no queue of jobs, no split between who talks and who works, and no list of
+what may run at the same time.
+
+- **What reaches the person.** What it writes before its first tool, and the last text of the turn. What
+  it writes between two tools is a note to itself and stays in the computer: a real model does write "shorten
+  the title, then send" there. In the middle of a work it speaks with `say`.
+- **Work in the background still answers.** When a job ends, the harness wakes up by itself, and the agent
+  remembers whether the person was waiting for that job.
 
 - **Nothing is lost.** A message is written down before anything else and stays until the harness says it
-  took it in. If the computer falls, it comes back, resumes the same conversation and gets what it missed.
+  took it in. If the computer falls, it comes back, resumes the same conversation, gets what it missed and
+  finishes what it was doing. An answer insists until the chat takes it.
 - **Who asked.** A turn the person opened is answered in the chat. A turn an event opened (`<event>`) is
   silent, and the assistant speaks with its `say` tool if it finds it worth it. This is what lets it look
   at a hundred things and mention one.
@@ -82,7 +89,10 @@ any account. Take the folder away and the account is gone, with all that came wi
 
 - **Accounts with an MCP server** (Gmail and Calendar have official ones) are used by the harness directly, as
   it uses any other. The rule names the tools that are free. **A tool nobody ruled waits for the yes**, so a
-  power that appeared yesterday never starts free.
+  power that appeared yesterday never starts free. A call that the card could not show, like sending a draft
+  by its number, is refused with the way to do it in the open.
+- **An account that signs in** keeps in the service what renews its key. The door asks for the next one a
+  little before the old one ends, and the computer goes on with the same fake.
 - **Accounts with a plain API** (GitHub) are ruled by address. Cloning, branches and pull requests are free;
   what reaches the main branch waits.
 - **The brake is never the connector's.** It says what each action is, the service decides. A connector that
@@ -115,22 +125,34 @@ proven on a real site, by hand.*
 
 ## What is proven
 
-By `tests/rig`, with Claude Code in a container and a scripted model:
+**For real**, on 29 December 2026: a real bot, a real model (Opus 5.6 in Claude Code 2.1.356) and a real Gmail
+account, with requests nobody rehearsed.
 
-| | |
+| Asked | What happened |
 |---|---|
-| The harness works with no internet, only through the door, and the model gets the real key | yes |
-| Same conversation from message to message, and after the computer restarts | yes |
-| A message in the middle of a job reaches the harness before the job is delivered | yes |
-| A free tool runs, a sending waits, a quick yes goes on, a slow yes is sent by the door, once | yes |
-| A stolen key does not leave, and there is no network around the door | yes |
-| An event stays silent, and the assistant can speak first | yes |
+| The last bus today, and what day carnival is, five seconds later | one answer with both, and the sources |
+| A deck of four slides, and a reminder in the middle of it | file in under a minute, reminder on the minute |
+| Three speed tests with pauses, and lunch ideas meanwhile | lunch answered while it ran, average at the end |
+| A spreadsheet, with the computer turned off halfway | it came back and delivered |
+| The last e-mail | read with a key that renewed itself, seen by the computer only as a fake |
+| An e-mail to someone | stops at the card, which shows all that would go out |
+| A photo of a menu, with a rule in the small print | the right sum, and the rule |
+| A long research, and then "never mind" | it stopped its own helper in three seconds |
+
+Each of these broke something that a scripted model never would, and the fix has a test: notes to itself
+reaching the chat, the answer of a background job going nowhere, a command that kept it deaf, Markdown shown
+raw, and the word of the door thrown away because Gmail promises the shape of its answers.
+
+**By `tests/rig`**, with the same Claude Code and a scripted model, on every push: no way out except the door, the
+real key only on its own site, a slow yes sent once by the door, a stolen key stopped, silence on events, and
+the same conversation after a restart.
 
 ## What is not
 
-- **The harness with every permission.** The rig runs it with a list of allowed tools.
-- **A real model making the choices**, with a memory and requests nobody rehearsed. The next step.
-- **Real sign in to Google**, and renewing it.
+- **The harness with every permission.** So far it runs with a list of allowed tools.
+- **The memory folder**, which is still a page.
+- **Voice notes.** They arrive as a file, and the computer has nothing to hear them with yet.
+- **Signing in to Google from the chat.** The key used here came from an earlier sign in.
 - **The browser through the door.** It worked in an earlier trial, not with this code.
 - **Codex and OpenCode.**
 - **Escaping the container.** Nobody tried. A stronger wall (gVisor or a small virtual machine) fits in the
@@ -139,8 +161,8 @@ By `tests/rig`, with Claude Code in a container and a scripted model:
 
 ## In what order
 
-1. One person, one chat, a real model, no account. Requests that nobody planned for.
-2. The memory folder.
-3. Gmail and Calendar, with events. This is when it starts to speak first.
+1. Done: one person, one chat, a real model and Gmail. Requests that nobody planned for.
+2. The server, with voice notes and the memory folder.
+3. Events, from Gmail and Calendar first. This is when it starts to speak first.
 4. The person's browser, passwords and the sites with a sign in.
 5. The other accounts, the backup, the second harness.

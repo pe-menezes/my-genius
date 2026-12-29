@@ -6,6 +6,7 @@ The bot learns who its person is once, from a code that only they were shown.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import logging
 import os
@@ -14,6 +15,8 @@ import secrets
 import urllib.error
 import urllib.request
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from html import escape
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -23,6 +26,31 @@ from genius.store import Store
 LOG = logging.getLogger("telegram")
 API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
 FILES = ("voice", "audio", "document", "video", "video_note", "animation")
+INSIST = (
+    1.0,
+    2.0,
+    5.0,
+    10.0,
+    20.0,
+    40.0,
+)  # an answer may be the only copy, so a bad connection is not the end of it
+MARKS = (
+    (re.compile(r"^#{1,6} +(.+?) *#*$", re.M), r"<b>\1</b>"),
+    (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), r"<b>\1</b>"),
+    (re.compile(r"~~(?=\S)(.+?)(?<=\S)~~"), r"<s>\1</s>"),
+    (re.compile(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])"), r"<i>\1</i>"),
+    (re.compile(r"(?<!\w)_(?=\S)([^_\n]+?)(?<=\S)_(?!\w)"), r"<i>\1</i>"),
+    (re.compile(r"^( *)[-*+] +", re.M), r"\1• "),
+)
+
+
+class Refused(OSError):
+    """Telegram got the request and did not want it."""
+
+    def __init__(self, method: str, code: int, about: dict[str, Any]) -> None:
+        super().__init__(f"{method}: {code} {about.get('description', '')}")
+        self.code = code
+        self.wait = float((about.get("parameters") or {}).get("retry_after", 0))
 
 
 def pieces(text: str, size: int = 4000) -> list[str]:
@@ -35,6 +63,29 @@ def pieces(text: str, size: int = 4000) -> list[str]:
     return [*out, text] if text.strip() else out
 
 
+def dressed(text: str) -> str:
+    """The Markdown a model writes, as the little HTML Telegram shows. What is not known stays as it is."""
+    kept: list[str] = []
+
+    def keep(shape: str) -> Callable[[re.Match[str]], str]:
+        def put(found: re.Match[str]) -> str:
+            kept.append(shape.format(*(escape(part or "") for part in found.groups())))
+            return f"\0{len(kept) - 1}\0"
+
+        return put
+
+    text = text.replace("\0", "")
+    text = re.sub(r"```[\w+-]*\n?(.*?)\n?```", keep("<pre>{0}</pre>"), text, flags=re.S)
+    text = re.sub(r"`([^`\n]+)`", keep("<code>{0}</code>"), text)
+    link = r"\[([^\]\n]+)\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)"
+    text = re.sub(link, keep('<a href="{1}">{0}</a>'), text)
+    text = re.sub(r"(https?://[^\s<>]+)", keep("{0}"), text)
+    text = escape(text, quote=False)
+    for mark, shape in MARKS:
+        text = mark.sub(shape, text)
+    return re.sub(r"\0(\d+)\0", lambda found: kept[int(found[1])], text)
+
+
 class Telegram:
     def __init__(self, token: str, code: str, store: Store, inbox: Path, words: dict[str, str]) -> None:
         self._token, self.code, self.store, self.inbox, self.words = token, code, store, inbox, words
@@ -44,11 +95,19 @@ class Telegram:
     async def say(self, text: str, link: str = "", label: str = "") -> None:
         parts = pieces(text)
         for number, part in enumerate(parts, 1):
-            extra: dict[str, Any] = {}
+            message: dict[str, Any] = {"chat_id": self.owner, "link_preview_options": {"is_disabled": True}}
             if link.startswith("https://") and number == len(parts):
                 button = {"text": label or self.words["open"], "url": link}
-                extra["reply_markup"] = {"inline_keyboard": [[button]]}
-            await self._call("sendMessage", {"chat_id": self.owner, "text": part} | extra)
+                message["reply_markup"] = {"inline_keyboard": [[button]]}
+            try:
+                await self._deliver("sendMessage", message | {"text": dressed(part), "parse_mode": "HTML"})
+            except Refused as error:  # better plain than not at all
+                LOG.warning("said it plain: %s", error)
+                await self._deliver("sendMessage", message | {"text": part})
+
+    async def typing(self) -> None:
+        with suppress(OSError):
+            await self._call("sendChatAction", {"chat_id": self.owner, "action": "typing"})
 
     async def card(self, ask_id: int, title: str, detail: str) -> None:
         """The whole request, as it will go out. If it does not fit, it says so and shows the start."""
@@ -57,7 +116,7 @@ class Telegram:
             {"text": self.words["yes"], "callback_data": f"yes:{ask_id}"},
             {"text": self.words["no"], "callback_data": f"no:{ask_id}"},
         ]
-        await self._call(
+        await self._deliver(
             "sendMessage",
             {
                 "chat_id": self.owner,
@@ -75,7 +134,7 @@ class Telegram:
         name = re.sub(r'[\r\n"]', "_", path.name)
         head += f'--{mark}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n\r\n'
         body = head.encode() + path.read_bytes() + f"\r\n--{mark}--\r\n".encode()
-        await self._call("sendDocument", body, kind=f"multipart/form-data; boundary={mark}")
+        await self._deliver("sendDocument", body, kind=f"multipart/form-data; boundary={mark}")
 
     # Hearing
     async def listen(
@@ -128,7 +187,7 @@ class Telegram:
         text = message.get("text") or message.get("caption") or ""
         if quoted := (message.get("reply_to_message") or {}).get("text"):
             text = f"(answering your “{quoted[:300]}”) {text}"
-        await self._call("sendChatAction", {"chat_id": self.owner, "action": "typing"})
+        await self.typing()
         if path := await self._download(message):
             text = f"{text}\n(file: ~/inbox/{path.name})".strip()
         if text:
@@ -167,6 +226,20 @@ class Telegram:
         with urllib.request.urlopen(url, timeout=120) as reply:
             return bytes(reply.read())
 
+    async def _deliver(self, method: str, data: dict[str, Any] | bytes, *, kind: str = "") -> None:
+        for pause in INSIST:
+            try:
+                await self._call(method, data, kind=kind, wait=60)
+                return
+            except Refused as error:
+                if error.code != 429 and error.code < 500:
+                    raise
+                pause = max(pause, error.wait)
+            except OSError as error:
+                LOG.warning("%s, again in %ss", error, pause)
+            await asyncio.sleep(pause)
+        await self._call(method, data, kind=kind, wait=60)
+
     async def _call(
         self, method: str, data: dict[str, Any] | bytes, *, kind: str = "", wait: int = 30
     ) -> Any:
@@ -181,6 +254,11 @@ class Telegram:
             with urllib.request.urlopen(request, timeout=wait) as reply:
                 return json.load(reply)["result"]
         except urllib.error.HTTPError as error:  # the address carries the token, so it never gets out
-            raise OSError(f"{method}: {error.code}") from None
-        except urllib.error.URLError:
-            raise OSError(f"{method}: no connection") from None
+            try:
+                about = json.load(error)
+            except ValueError:
+                about = {}
+            raise Refused(method, error.code, about) from None
+        except (OSError, http.client.HTTPException) as error:
+            reason = getattr(error, "reason", error)
+            raise OSError(f"{method}: no connection ({type(reason).__name__})") from None

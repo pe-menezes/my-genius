@@ -8,6 +8,7 @@ import logging
 import os
 import tomllib
 from pathlib import Path
+from typing import Any
 
 from genius import clock
 from genius.ca import Authority
@@ -20,6 +21,16 @@ from genius.telegram import Telegram
 from genius.tools import Tools
 
 HERE = Path(__file__).parent
+
+
+def mcp_servers(rules: Rules, keys: Keys) -> dict[str, Any]:
+    """Our tools and the linked accounts, in the shape every harness reads. The keys are the fake ones."""
+    servers: dict[str, Any] = {"genius": {"type": "http", "url": "http://genius:7071/mcp"}}
+    for connector in rules.connectors:
+        if connector.mcp and (key := keys.named(connector.name)):
+            headers = {"Authorization": f"Bearer {key.fake}"}
+            servers[connector.name] = {"type": "http", "url": connector.mcp, "headers": headers}
+    return {"mcpServers": servers}
 
 
 async def main() -> None:
@@ -35,13 +46,18 @@ async def main() -> None:
         (shared / folder).mkdir(parents=True, exist_ok=True)
     (shared / "outbox").chmod(0o777)  # the one place where the computer writes for us
 
+    keys = Keys(data / "keys.json")
+    rules = Rules.load(Path(os.environ.get("GENIUS_CONNECTORS", "/connectors")))
+    servers = json.dumps(mcp_servers(rules, keys))
+    (shared / "mcp.json").write_text(servers, encoding="utf-8")
+
     store = Store(data / "genius.db")
     chat = Telegram(os.environ["TELEGRAM_TOKEN"], person["code"], store, shared / "inbox", words)
-    link = Link(store, chat.say)
+    link = Link(store, words, chat.say)
     door = Door(
         Authority(data, shared / "ca"),
-        Keys(data / "keys.json"),
-        Rules.load(Path(os.environ.get("GENIUS_CONNECTORS", "/connectors"))),
+        keys,
+        rules,
         store,
         chat.card,
         lambda text: link.tell("event", text),
@@ -58,18 +74,25 @@ async def main() -> None:
         else:
             await link.tell("person", text)
 
+    async def typing() -> None:
+        while True:
+            if link.busy:
+                await chat.typing()
+            await asyncio.sleep(4)
+
     async def expired(ask_id: int, title: str) -> None:
         await link.tell("event", f"Nobody answered request {ask_id} ({title}) in a day. It did not go out.")
 
-    servers = [
+    doors = [
         await door.serve("0.0.0.0", 8080),
         await link.serve("0.0.0.0", 7070),
         await tools.serve("0.0.0.0", 7071),
     ]
     async with asyncio.TaskGroup() as group:
-        for server in servers:
+        for server in doors:
             group.create_task(server.serve_forever())
         group.create_task(chat.listen(heard, door.decide))
+        group.create_task(typing())
         group.create_task(
             clock.run(store, chat.say, lambda text: link.tell("event", f"Alarm: {text}"), expired)
         )

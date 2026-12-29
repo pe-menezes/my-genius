@@ -5,15 +5,17 @@ import json
 import ssl
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from computer.agent import Speech
 from genius.ca import Authority
 from genius.door import Door
 from genius.keys import Keys, Leak
 from genius.rules import Rules
 from genius.store import Store
-from genius.telegram import pieces
+from genius.telegram import dressed, pieces
 
 ROOT = Path(__file__).parent.parent
 MAIL = """
@@ -23,10 +25,14 @@ mcp = "https://mail.test/mcp"
 [tools]
 free = ["search"]
 deny = ["wipe"]
+labels = { to = "Para", bcc = "Cópia oculta", files = "Anexo", thread = "Vai como resposta.", body = "" }
+[tools.instead]
+reply = "Use send_message with to."
+"send_message.draft" = "Fill to and body."
 """
 
 
-def call(name: str, arguments: dict[str, str] | None = None) -> bytes:
+def call(name: str, arguments: dict[str, Any] | None = None) -> bytes:
     params = {"name": name, "arguments": arguments or {}}
     return json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params}).encode()
 
@@ -51,9 +57,22 @@ def test_only_what_a_connector_calls_free_goes_without_asking(rules: Rules) -> N
 
 
 def test_the_card_shows_every_argument(rules: Rules) -> None:
-    body = call("send_message", {"to": "ana@example.com", "bcc": "someone@example.com"})
-    detail = rules.judge("mail.test", "POST", "/mcp", body).detail
-    assert detail == "to: ana@example.com\nbcc: someone@example.com"
+    file = {"filename": "a.pdf", "content": "A" * 8192}
+    given = {"body": "Oi.", "to": ["ana@example.com"], "bcc": ["x@example.com"], "files": [file]}
+    detail = rules.judge(
+        "mail.test", "POST", "/mcp", call("send_message", given | {"thread": "1a", "odd": 3})
+    )
+    lines = ["Para: ana@example.com", "Cópia oculta: x@example.com", "Anexo: a.pdf (6 KB)"]
+    assert detail.detail == "\n".join([*lines, "Vai como resposta.", "odd: 3", "", "Oi."])
+
+
+def test_what_the_card_cannot_show_goes_another_way(rules: Rules) -> None:
+    for body, hint in (
+        (call("reply", {"id": "1"}), "Use send_message with to."),
+        (call("send_message", {"to": "ana", "draft": "9"}), "Fill to and body."),
+    ):
+        verdict = rules.judge("mail.test", "POST", "/mcp", body)
+        assert (verdict.act, verdict.detail) == ("deny", hint)
 
 
 def test_the_connectors_of_the_house() -> None:
@@ -97,6 +116,30 @@ def test_a_key_inside_basic_auth(tmp_path: Path) -> None:
         keys.swap("evil.com", b"GET / HTTP/1.1\r\n" + line, b"")
 
 
+def test_an_account_gets_its_next_key_by_itself(tmp_path: Path) -> None:
+    asked: list[bytes] = []
+
+    async def account(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        asked.append(await reader.readuntil(b"refresh_token=OLD"))
+        body = b'{"access_token": "SECOND", "refresh_token": "ROTATED", "expires_in": 3600}'
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        writer.close()
+
+    async def go() -> None:
+        server = await asyncio.start_server(account, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/token"
+        keys = Keys(tmp_path / "keys.json")
+        fake = keys.put("mail", ("mail.test",), "FIRST", {"url": url, "form": {"refresh_token": "OLD"}})
+        assert [key.name for key in keys.stale("mail.test")] == ["mail"] and keys.stale("other.test") == []
+        await asyncio.to_thread(keys.renew, keys.stale("mail.test")[0])
+        again = Keys(tmp_path / "keys.json")
+        assert again.stale("mail.test") == [] and len(asked) == 1
+        assert again.swap("mail.test", b"Bearer " + fake.encode(), b"")[0] == b"Bearer SECOND"
+        assert again.all[0].renew["form"] == {"refresh_token": "ROTATED"}
+
+    asyncio.run(go())
+
+
 def test_a_request_is_settled_once(tmp_path: Path) -> None:
     store = Store(tmp_path / "db")
     ask = store.ask("Send?", "to: ana", {})
@@ -121,6 +164,51 @@ def test_a_long_answer_is_cut_between_paragraphs() -> None:
     assert all(len(part) <= 4000 for part in parts)
     assert "".join("".join(parts).split()) == "".join(text.split())
     assert pieces("  \n ") == []
+
+
+def test_the_chat_shows_what_the_model_marked() -> None:
+    assert dressed("às **22h**, *já* e `a<b`") == "às <b>22h</b>, <i>já</i> e <code>a&lt;b</code>"
+    assert (
+        dressed("[Site](https://a.com/x_y_z?a=1&b=2)") == '<a href="https://a.com/x_y_z?a=1&amp;b=2">Site</a>'
+    )
+    assert dressed("- um\n  - dois\n## Três") == "• um\n  • dois\n<b>Três</b>"
+    for plain in ("2 * 3 * 4", "nome_do_arquivo", "https://a.com/_x_/"):
+        assert dressed(plain) == plain
+    assert dressed("```py\n**a**\n```") == "<pre>**a**</pre>"
+
+
+def heard(speech: Speech, *events: dict[str, Any]) -> list[str]:
+    return [text for event in events for text in speech.hear(event)]
+
+
+def test_what_it_writes_between_two_tools_stays_with_it(tmp_path: Path) -> None:
+    speech, tool, idle = Speech(tmp_path / "waiting"), {"type": "tool", "name": "x"}, {"type": "idle"}
+
+    def text(words: str) -> dict[str, Any]:
+        return {"type": "text", "text": words}
+
+    speech.took("person")
+    turn = [text("Já faço."), tool, text("shorten the title"), tool, text("Pronto."), idle]
+    assert heard(speech, *turn) == ["Já faço.", "Pronto."]
+    speech.took("event")
+    assert heard(speech, text("a"), tool, text("b"), idle) == []
+    speech.took("person")
+    assert heard(speech, tool, text("NOTHING"), idle) == []
+
+
+def test_work_that_ends_in_the_background_still_answers(tmp_path: Path) -> None:
+    speech, idle = Speech(tmp_path / "waiting"), {"type": "idle"}
+    for origin, reaches in (("person", ["Terminou."]), ("event", [])):
+        speech.took(origin)
+        heard(speech, {"type": "tool", "name": "x"}, {"type": "job", "job": "1"}, idle)
+        assert not speech.asked
+        end = [{"type": "job_done", "job": "1"}, {"type": "text", "text": "Terminou."}, idle]
+        assert heard(speech, *end) == reaches
+
+
+def test_a_restart_does_not_forget_who_waits(tmp_path: Path) -> None:
+    Speech(tmp_path / "waiting").took("person")
+    assert Speech(tmp_path / "waiting").asked
 
 
 class World:
@@ -197,7 +285,7 @@ def test_nothing_goes_out_before_the_yes_and_then_it_goes_once(tmp_path: Path, r
         await house.open()
         held = await house.post("mail.test", call("send_message", {"to": "ana"}))
         assert b"Held as request 1" in held and house.world.got == []
-        assert house.cards == [(1, "mail: send_message", "to: ana")]
+        assert house.cards == [(1, "mail: send_message", "Para: ana")]
         assert await house.door.decide(1, True) == "yes"
         assert await house.door.decide(1, True) == "yes"  # the second tap reads the state and sends nothing
         assert len(house.world.got) == 1 and b'"to": "ana"' in house.world.got[0]

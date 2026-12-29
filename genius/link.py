@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Literal
@@ -16,20 +17,21 @@ Origin = Literal["person", "event"]
 
 
 class Link:
-    """Everything the assistant hears comes through `tell`. What it writes back goes to the person,
-    unless nobody asked: a turn an event opened is silent, and it speaks with its `say` tool."""
+    """Everything the assistant hears comes through `tell`, and what comes back is for the person: the
+    computer keeps to itself what they are not waiting for."""
 
-    def __init__(self, store: Store, to_person: Callable[[str], Awaitable[None]]) -> None:
-        self.store, self.to_person = store, to_person
+    def __init__(
+        self, store: Store, words: dict[str, str], to_person: Callable[[str], Awaitable[None]]
+    ) -> None:
+        self.store, self.words, self.to_person = store, words, to_person
         self._out: asyncio.StreamWriter | None = None
-        self._answering = False  # the person is waiting for the turn that is open
+        self.busy = False  # the person is waiting, and it is working on it
 
     async def serve(self, host: str, port: int) -> asyncio.Server:
         return await asyncio.start_server(self._computer, host, port, limit=16 * 1024 * 1024)
 
     async def tell(self, origin: Origin, text: str) -> None:
-        input_id = self.store.hear(origin, text)
-        await self._send({"type": "input", "id": input_id, "origin": origin, "text": text})
+        await self._input(self.store.hear(origin, text))
 
     async def stop(self) -> None:
         """Stop what is running now. The conversation goes on."""
@@ -38,6 +40,9 @@ class Link:
     async def fresh(self) -> None:
         """Open a new conversation. What matters is already in the memory."""
         await self._send({"type": "fresh"})
+
+    async def _input(self, row: sqlite3.Row) -> None:
+        await self._send({"type": "input"} | {name: row[name] for name in ("id", "at", "origin", "text")})
 
     async def _send(self, message: dict[str, object]) -> None:
         if self._out is not None:
@@ -51,7 +56,7 @@ class Link:
         self._out = writer
         LOG.info("the computer is on")
         for row in self.store.unheard():
-            await self._send({"type": "input", "id": row["id"], "origin": row["origin"], "text": row["text"]})
+            await self._input(row)
         try:
             while line := await reader.readline():
                 await self._heard(json.loads(line))
@@ -59,7 +64,7 @@ class Link:
             LOG.warning("the line dropped: %s", type(error).__name__)
         finally:
             if self._out is writer:
-                self._out = None
+                self._out, self.busy = None, False
                 LOG.info("the computer is off")
             writer.close()
 
@@ -67,13 +72,11 @@ class Link:
         kind = message.get("type")
         if kind == "took":
             self.store.heard(int(str(message["id"])))
-            self._answering = self._answering or message.get("origin") == "person"
-        elif kind == "text" and self._answering:
+        elif kind in ("busy", "idle"):
+            self.busy = kind == "busy"
+        elif kind == "text":
             await self.to_person(str(message["text"]))
-        elif kind == "idle":
-            self._answering = False
         elif kind == "trouble":
             LOG.warning("harness: %s", message.get("text"))
-            if self._answering:
-                self._answering = False
-                await self.to_person(str(message.get("told") or message.get("text")))
+            if message.get("asked"):
+                await self.to_person(f"{self.words['trouble']} {message.get('text')}")

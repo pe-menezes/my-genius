@@ -29,7 +29,7 @@ docker create --name mg-genius --network mg-out -v "$root/genius:/app/genius:ro"
   "$service" python3 -u -m genius >/dev/null
 docker network connect --alias genius mg-in mg-genius; docker start mg-genius >/dev/null
 docker run -d --name mg-computer --network mg-in -e HOME=/home/sol -e TZ=America/Sao_Paulo \
-  -v "$work/home:/home/sol" -v "$work/shared:/shared" -v "$root/computer:/opt/computer:ro" -v "$here/mcp.json:/etc/genius/mcp.json:ro" \
-  -e ANTHROPIC_AUTH_TOKEN=genius-model-FAKE -e MAIL_KEY=genius-mail-FAKE -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+  -v "$work/home:/home/sol" -v "$work/shared:/shared" -v "$root/computer:/opt/computer:ro" \
+  -e ANTHROPIC_AUTH_TOKEN=genius-model-FAKE -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
   -e CLAUDE_FLAGS="--permission-mode dontAsk --allowedTools Bash,Read,Write,Edit,Glob,Grep,mcp__genius,mcp__mail" \
   ${extra[@]+"${extra[@]}"} "$computer" ${start[@]+"${start[@]}"} >/dev/null

@@ -20,7 +20,8 @@ TEXT = {"type": "string"}
 
 def tool(name: str, about: str, need: dict[str, Any], may: dict[str, Any] | None = None) -> dict[str, Any]:
     schema = {"type": "object", "properties": need | (may or {}), "required": list(need)}
-    return {"name": name, "description": about, "inputSchema": schema}
+    at_hand = {"anthropic/alwaysLoad": True}  # no harness has to look these up before using them
+    return {"name": name, "description": about, "inputSchema": schema, "_meta": at_hand}
 
 
 AT = TEXT | {"description": "Local time of the person, like 2026-12-29T19:40"}
@@ -28,8 +29,9 @@ EVERY = {"type": "number", "description": "Repeat every this many hours"}
 TOOLS = [
     tool(
         "say",
-        "Speak to the person first, when an event or an alarm woke you and it is worth telling. "
-        "When the person wrote to you, just answer, without this tool. A link opens as a button.",
+        "Speak to the person now. Use it when an event or an alarm woke you and it is worth telling, "
+        "and in the middle of a work, to answer what they just wrote or to tell something that cannot "
+        "wait for the end. Otherwise just answer, without this tool. A link opens as a button.",
         {"text": TEXT},
         {"link": TEXT, "label": TEXT | {"description": "The text of the button"}},
     ),

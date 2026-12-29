@@ -8,8 +8,12 @@ import os
 import re
 import secrets
 import sys
-from dataclasses import dataclass
+import time
+import urllib.request
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
 
 from genius.rules import on
 
@@ -29,10 +33,12 @@ class Key:
     hosts: tuple[str, ...]
     fake: str
     real: str
+    renew: dict[str, Any] = field(default_factory=dict)  # an account that signs in: {url, form}
+    until: float = 0
 
 
 class Keys:
-    """`keys.json`, readable by the Genius alone: `[{name, hosts, fake, real}]`."""
+    """`keys.json`, readable by the Genius alone: a list of `Key`."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -41,20 +47,45 @@ class Keys:
 
     def load(self) -> None:
         raw = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else []
-        self.all = [Key(k["name"], tuple(k["hosts"]), k["fake"], k["real"]) for k in raw]
+        self.all = [Key(**(k | {"hosts": tuple(k["hosts"])})) for k in raw]
 
-    def put(self, name: str, hosts: tuple[str, ...], real: str) -> str:
+    def named(self, name: str) -> Key | None:
+        return next((k for k in self.all if k.name == name), None)
+
+    def put(
+        self,
+        name: str,
+        hosts: tuple[str, ...],
+        real: str,
+        renew: dict[str, Any] | None = None,
+        until: float = 0,
+    ) -> str:
         """Keep a key and answer its fake. A new value for the same name keeps the same fake."""
-        old = next((k for k in self.all if k.name == name), None)
+        old = self.named(name)
         shape = found[0] if (found := PREFIX.match(real)) else ""
         fake = old.fake if old else f"{shape}genius-{name}-{secrets.token_urlsafe(24)}"
-        self.all = [k for k in self.all if k.name != name] + [Key(name, hosts, fake, real)]
+        new = Key(name, hosts, fake, real, renew or {}, until)
+        self.all = [k for k in self.all if k.name != name] + [new]
         part = self.path.with_suffix(".part")
         handle = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(handle, "w", encoding="utf-8") as file:
             json.dump([vars(k) | {"hosts": list(k.hosts)} for k in self.all], file)
         part.replace(self.path)
         return fake
+
+    def stale(self, host: str) -> list[Key]:
+        """The keys of this site that end in a moment and know how to get the next one."""
+        soon = time.time() + 120
+        return [k for k in self.all if k.renew and k.until < soon and on(host, k.hosts)]
+
+    def renew(self, key: Key) -> None:
+        """Ask the account for its next key. The computer notices nothing, the fake is the same."""
+        form = urlencode(key.renew["form"]).encode()
+        with urllib.request.urlopen(key.renew["url"], form, timeout=20) as reply:
+            got = json.load(reply)
+        rotated = {"refresh_token": got["refresh_token"]} if got.get("refresh_token") else {}
+        renew = key.renew | {"form": key.renew["form"] | rotated}
+        self.put(key.name, key.hosts, got["access_token"], renew, time.time() + got.get("expires_in", 3600))
 
     def swap(self, host: str, head: bytes, body: bytes) -> tuple[bytes, bytes, list[str]]:
         """Put the real keys in a request to their own site. Anywhere else, the request stops."""
@@ -86,12 +117,18 @@ class Keys:
 
 
 def main() -> None:
-    """`python -m genius.keys NAME HOST...` keeps the key it reads and answers the fake one."""
+    """`python -m genius.keys NAME HOST...` keeps the key it reads and answers the fake one.
+
+    For an account that signs in, what it reads is `{"url": …, "form": {"refresh_token": …, …}}`.
+    """
     name, *hosts = sys.argv[1:]
-    real = sys.stdin.readline().strip()
+    real, renew = sys.stdin.readline().strip(), None
     if not hosts or len(real) < 8:
         raise SystemExit("usage: python -m genius.keys NAME HOST... < key")
-    print(Keys(Path(os.environ.get("GENIUS_DATA", "/data")) / "keys.json").put(name, tuple(hosts), real))
+    if real.startswith("{"):
+        real, renew = secrets.token_urlsafe(32), json.loads(real)  # the first request gets the true one
+    keys = Keys(Path(os.environ.get("GENIUS_DATA", "/data")) / "keys.json")
+    print(keys.put(name, tuple(hosts), real, renew))
 
 
 if __name__ == "__main__":

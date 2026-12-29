@@ -7,7 +7,6 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
 RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code
 RUN useradd --create-home --uid 1001 --shell /bin/bash sol
 COPY computer /opt/computer
-COPY computer/mcp.json /etc/genius/mcp.json
 USER sol
 WORKDIR /home/sol
 ENV DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1

@@ -83,9 +83,10 @@ class Store:
         return self.db.execute("UPDATE alarms SET live=0 WHERE id=? AND live=1", (alarm_id,)).rowcount == 1
 
     # What the assistant still has to hear. It stays here until its computer says it took it.
-    def hear(self, origin: str, text: str) -> int:
-        row = self.db.execute("INSERT INTO inputs(at,origin,text) VALUES(?,?,?)", (time.time(), origin, text))
-        return int(row.lastrowid or 0)
+    def hear(self, origin: str, text: str) -> sqlite3.Row:
+        made = "INSERT INTO inputs(at,origin,text) VALUES(?,?,?) RETURNING *"
+        row: sqlite3.Row = self.db.execute(made, (time.time(), origin, text)).fetchone()
+        return row
 
     def unheard(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM inputs WHERE taken=0 ORDER BY id").fetchall()

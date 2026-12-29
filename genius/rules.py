@@ -49,6 +49,8 @@ class Connector:
     free: frozenset[str] = frozenset()
     deny: frozenset[str] = frozenset()
     titles: dict[str, str] = field(default_factory=dict)
+    labels: dict[str, str] = field(default_factory=dict)
+    instead: dict[str, str] = field(default_factory=dict)
     http: tuple[Http, ...] = ()
 
     @staticmethod
@@ -63,6 +65,8 @@ class Connector:
             free=frozenset(tools.get("free", ())),
             deny=frozenset(tools.get("deny", ())),
             titles=dict(tools.get("titles", {})),
+            labels=dict(tools.get("labels", {})),
+            instead=dict(tools.get("instead", {})),
             http=tuple(
                 Http(
                     r["method"],
@@ -81,14 +85,26 @@ def on(host: str, hosts: tuple[str, ...]) -> bool:
     return any(host == h or (h[0] == "." and (host == h[1:] or host.endswith(h))) for h in hosts)
 
 
-def readable(arguments: Any) -> str:
-    """The very arguments that will go out, one per line. Nothing is summed up, so nothing hides."""
+def plain(value: Any) -> str:
+    if isinstance(value, list):
+        return ", ".join(plain(item) for item in value)
+    if isinstance(value, dict) and isinstance(value.get("content"), str) and value.get("filename"):
+        return f"{value['filename']} ({max(1, len(value['content']) * 3 // 4096)} KB)"  # a file, in base64
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def readable(arguments: Any, labels: dict[str, str] | None = None) -> str:
+    """The very arguments that will go out, in the words of the connector. Nothing is summed up, so
+    nothing hides. A label that ends in a dot tells it all, and an empty one lets the text speak."""
     if not isinstance(arguments, dict):
         return json.dumps(arguments, ensure_ascii=False)
-    lines = []
-    for name, value in arguments.items():
-        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        lines.append(f"{name}: {text}")
+    lines, labels = [], labels or {}
+    for name, value in sorted(arguments.items(), key=lambda pair: labels.get(pair[0]) == ""):
+        if value in (None, "", False, [], {}):
+            continue
+        label = labels.get(name, name)
+        text = f"\n{plain(value)}" if not label else label if label[-1] == "." else f"{label}: {plain(value)}"
+        lines.append(text)
     return "\n".join(lines)
 
 
@@ -126,6 +142,9 @@ class Rules:
         name, call = str(params.get("name", "")), message.get("id")
         if message.get("method") != "tools/call" or name in connector.free:
             return Verdict("pass")
-        title = connector.titles.get(name, f"{connector.title}: {name}")
+        title, given = connector.titles.get(name, f"{connector.title}: {name}"), params.get("arguments") or {}
+        for blind in (name, *(f"{name}.{argument}" for argument in given)):
+            if blind in connector.instead:  # the card would not show what goes out, or to whom
+                return Verdict("deny", title, connector.instead[blind], call)
         act: Act = "deny" if name in connector.deny else "ask"
-        return Verdict(act, title, readable(params.get("arguments", {})), call)
+        return Verdict(act, title, readable(given, connector.labels), call)

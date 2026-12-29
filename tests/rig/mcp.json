@@ -1,4 +1,0 @@
-{"mcpServers": {
-  "genius": {"type": "http", "url": "http://genius:7071/mcp"},
-  "mail": {"type": "http", "url": "https://mail.test/mcp", "headers": {"Authorization": "Bearer ${MAIL_KEY}"}}
-}}

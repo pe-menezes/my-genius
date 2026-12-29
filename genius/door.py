@@ -87,7 +87,9 @@ def answer(status: int, text: str, kind: str = "text/plain; charset=utf-8", extr
 
 
 def tool_result(call: object, text: str) -> bytes:
-    result = {"content": [{"type": "text", "text": text}]}
+    """Our word in the place of the account's. Marked as an error because the call did not go through,
+    and because a tool that promises a shape for its answer has any other one thrown away."""
+    result = {"content": [{"type": "text", "text": text}], "isError": True}
     message = {"jsonrpc": "2.0", "id": call, "result": result}
     return answer(200, json.dumps(message, ensure_ascii=False), "application/json")
 
@@ -109,6 +111,7 @@ class Door:
         self.card, self.told, self.patience = card, told, patience
         self.reroute = reroute or {}  # tests only: host -> http://address
         self._waiting: dict[int, asyncio.Future[bool]] = {}
+        self._renewing = asyncio.Lock()
 
     async def serve(self, host: str, port: int) -> asyncio.Server:
         return await asyncio.start_server(self._client, host, port, limit=HEAD)
@@ -247,6 +250,16 @@ class Door:
     async def _open(
         self, scheme: str, host: str, port: int, head: bytes, body: bytes, upgrade: bool
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, list[str]]:
+        if self.keys.stale(host):
+            async with self._renewing:
+                for key in self.keys.stale(host):
+                    try:
+                        await asyncio.to_thread(self.keys.renew, key)
+                    except (OSError, ValueError, KeyError) as error:
+                        self.store.log(host, "", "", f"{key.name} not renewed, {error}", None, [])
+                        raise Refused(
+                            502, f"the account {key.name} wants the person to sign in again"
+                        ) from None
         try:
             head, body, used = self.keys.swap(host, head, body)
         except Leak as leak:

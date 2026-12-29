@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from pathlib import Path
@@ -19,8 +20,8 @@ HOME = Path.home()
 STATE = HOME / ".genius"
 LIMIT = 64 * 1024 * 1024
 FELL = (
-    "(Your computer went off in the middle of this. See what is done and go on from there. The person "
-    "is still waiting, and the last thing you write reaches them.)"
+    "(Your computer went off, and what was running stopped. See what is done and go on from there. The "
+    "person is still waiting, and the last thing you write reaches them.)"
 )
 
 
@@ -90,7 +91,10 @@ class Claude:
             elif kind == "system" and line.get("subtype") == "task_started":
                 yield {"type": "job", "job": line["task_id"]}
             elif kind == "system" and line.get("subtype") == "task_notification":
-                yield {"type": "job_done", "job": line["task_id"]}
+                yield {"type": "job_ended", "job": line["task_id"]}
+            elif kind == "user" and (line.get("origin") or {}).get("kind") == "task-notification":
+                for job in re.findall(r"<task-id>([^<]+)</task-id>", str(line["message"]["content"])):
+                    yield {"type": "job_told", "job": job}
             elif kind == "user" and self.given.pop(line.get("uuid", ""), None) is not None:
                 yield {"type": "took", "mark": line["uuid"]}
             elif kind == "assistant" and not line.get("parent_tool_use_id") and not line.get("error"):
@@ -103,7 +107,7 @@ class Claude:
                 stopped = str(line.get("terminal_reason")).startswith("aborted")  # the person asked it to
                 if line.get("is_error") and not stopped:
                     yield {"type": "trouble", "text": str(line.get("result") or line.get("subtype"))[:500]}
-                yield {"type": "idle"}
+                yield {"type": "idle", "own": bool(line.get("origin"))}
         yield {"type": "closed", "text": (await errors).decode("utf-8", "replace")[-500:]}
 
     async def close(self, *, forget: bool = False) -> None:
@@ -124,49 +128,60 @@ class Speech:
 
     def __init__(self, waiting: Path) -> None:
         self.waiting = waiting  # a file, so that a restart in the middle does not forget them
+        self.asked = waiting.exists()  # the person is waiting for this turn
         self.begun = False  # it has used a tool in this turn
         self.held: list[str] = []
         self.jobs: dict[str, bool] = {}  # what runs in the background, and whether they wait for it
-
-    @property
-    def asked(self) -> bool:
-        """The person is waiting for this turn."""
-        return self.waiting.exists()
-
-    @asked.setter
-    def asked(self, yes: bool) -> None:
-        if yes:
-            self.waiting.touch()
-        else:
-            self.waiting.unlink(missing_ok=True)
+        self.ended: dict[str, bool] = {}  # the same, for what ended and it was not told about yet
 
     def took(self, origin: str) -> None:
         self.asked = self.asked or origin == "person"
+        self._keep()
 
     def hear(self, event: dict[str, Any]) -> list[str]:
         """Learn from one event of the harness, and answer what goes to the person now."""
-        kind = event["type"]
+        kind, out = event["type"], []
         if kind == "text":
             if event["text"].strip().strip(".") == "NOTHING":
-                return []
-            if self.asked and not self.begun:
-                return [event["text"]]
-            self.held.append(event["text"])
+                pass
+            elif self.asked and not self.begun:
+                out = [event["text"]]
+            else:
+                self.held.append(event["text"])
         elif kind == "tool":
             self.begun = True
             self.held.clear()
         elif kind == "job":
             self.jobs[event["job"]] = self.asked
-        elif kind == "job_done":  # its end wakes the harness, and nobody writes to it first
-            self.asked = self.jobs.pop(event["job"], True) or self.asked
+        elif kind == "job_ended":
+            self.ended[event["job"]] = self.jobs.pop(event["job"], True)
+        elif kind == "job_told":
+            self.asked = self.ended.pop(event["job"], True) or self.asked
         elif kind == "idle":
-            out, self.held, self.begun = self.held if self.asked else [], [], False
-            self.asked = False
-            return out
-        elif kind == "closed":
+            if event["own"]:  # nobody wrote: work that ended opened this turn, and who asked for it waits
+                self.asked = any(self.ended.values() or [True]) or self.asked
+                self.ended.clear()
+            out = self.held if self.asked else []
+            self.held, self.begun, self.asked = [], False, False
+        elif kind == "closed":  # what ran in the background fell with it
+            self.asked = self.asked or any([*self.jobs.values(), *self.ended.values()])
             self.held, self.begun = [], False
             self.jobs.clear()
-        return []
+            self.ended.clear()
+        self._keep()
+        return out
+
+    def forget(self) -> None:
+        self.asked = False
+        self.jobs.clear()
+        self.ended.clear()
+        self._keep()
+
+    def _keep(self) -> None:
+        if self.asked or any([*self.jobs.values(), *self.ended.values()]):
+            self.waiting.touch()
+        else:
+            self.waiting.unlink(missing_ok=True)
 
 
 class Agent:
@@ -242,7 +257,7 @@ class Agent:
             elif message["type"] == "stop":
                 await self.harness.stop()
             elif message["type"] == "fresh":
-                self.speech.asked = False
+                self.speech.forget()
                 await self.harness.close(forget=True)
 
     async def main(self) -> None:

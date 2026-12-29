@@ -177,38 +177,63 @@ def test_the_chat_shows_what_the_model_marked() -> None:
     assert dressed("```py\n**a**\n```") == "<pre>**a**</pre>"
 
 
+def text(words: str) -> dict[str, Any]:
+    return {"type": "text", "text": words}
+
+
+def job(what: str, name: str = "1") -> dict[str, Any]:
+    return {"type": what, "job": name}
+
+
+TOOL, IDLE, WOKE = (
+    {"type": "tool", "name": "x"},
+    {"type": "idle", "own": False},
+    {"type": "idle", "own": True},
+)
+
+
 def heard(speech: Speech, *events: dict[str, Any]) -> list[str]:
-    return [text for event in events for text in speech.hear(event)]
+    return [words for event in events for words in speech.hear(event)]
 
 
 def test_what_it_writes_between_two_tools_stays_with_it(tmp_path: Path) -> None:
-    speech, tool, idle = Speech(tmp_path / "waiting"), {"type": "tool", "name": "x"}, {"type": "idle"}
-
-    def text(words: str) -> dict[str, Any]:
-        return {"type": "text", "text": words}
-
+    speech = Speech(tmp_path / "waiting")
     speech.took("person")
-    turn = [text("Já faço."), tool, text("shorten the title"), tool, text("Pronto."), idle]
+    turn = [text("Já faço."), TOOL, text("shorten the title"), TOOL, text("Pronto."), IDLE]
     assert heard(speech, *turn) == ["Já faço.", "Pronto."]
     speech.took("event")
-    assert heard(speech, text("a"), tool, text("b"), idle) == []
+    assert heard(speech, text("a"), TOOL, text("b"), IDLE) == []
     speech.took("person")
-    assert heard(speech, tool, text("NOTHING"), idle) == []
+    assert heard(speech, TOOL, text("NOTHING"), IDLE) == []
 
 
-def test_work_that_ends_in_the_background_still_answers(tmp_path: Path) -> None:
-    speech, idle = Speech(tmp_path / "waiting"), {"type": "idle"}
-    for origin, reaches in (("person", ["Terminou."]), ("event", [])):
-        speech.took(origin)
-        heard(speech, {"type": "tool", "name": "x"}, {"type": "job", "job": "1"}, idle)
-        assert not speech.asked
-        end = [{"type": "job_done", "job": "1"}, {"type": "text", "text": "Terminou."}, idle]
-        assert heard(speech, *end) == reaches
+@pytest.mark.parametrize(("origin", "reaches"), [("person", ["Terminou."]), ("event", [])])
+def test_work_that_ends_in_the_background_still_answers(
+    tmp_path: Path, origin: str, reaches: list[str]
+) -> None:
+    speech = Speech(tmp_path / "waiting")
+    speech.took(origin)  # it ends when nothing else is going on
+    heard(speech, TOOL, job("job"), IDLE)
+    assert heard(speech, job("job_ended"), text("Terminou."), WOKE) == reaches
+    speech.took(origin)  # it ends while another answer is going out, and is only told in the next turn
+    heard(speech, TOOL, job("job"), IDLE)
+    speech.took("person")
+    assert heard(speech, job("job_ended"), text("São 56."), IDLE) == ["São 56."]
+    assert heard(speech, text("Terminou."), WOKE) == reaches
+    speech.took(origin)  # it is told in the middle of a turn that nobody waits for
+    heard(speech, TOOL, job("job"), IDLE)
+    speech.took("event")
+    assert heard(speech, TOOL, job("job_ended"), job("job_told"), text("Terminou."), IDLE) == reaches
 
 
 def test_a_restart_does_not_forget_who_waits(tmp_path: Path) -> None:
-    Speech(tmp_path / "waiting").took("person")
+    speech = Speech(tmp_path / "waiting")
+    speech.took("person")
     assert Speech(tmp_path / "waiting").asked
+    heard(speech, TOOL, job("job"), text("Te aviso."), IDLE)
+    assert Speech(tmp_path / "waiting").asked  # the turn is over, and the work they wait for is not
+    heard(speech, job("job_ended"), text("Terminou."), WOKE)
+    assert not Speech(tmp_path / "waiting").asked
 
 
 class World:

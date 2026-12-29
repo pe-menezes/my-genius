@@ -23,15 +23,9 @@ def push(**update):
     call("/_push", {"update_id": int(time.time() * 1000) + number} | update)
 
 
-def write(text, who=42):
-    push(
-        message={
-            "message_id": number,
-            "from": {"id": who},
-            "chat": {"id": who, "type": "private"},
-            "text": text,
-        }
-    )
+def write(text, who=42, **more):
+    about = {"message_id": number, "from": {"id": who}, "chat": {"id": who, "type": "private"}}
+    push(message=about | ({"text": text} if text else {}) | more)
 
 
 def tap(said, card):
@@ -180,6 +174,40 @@ check(
     said("limite de uso do plano", 20, at) and said(hour, 1, at),
 )
 check("and it goes on by itself as soon as it can", said("Oi, Caio.", 30, at))
+
+at = mark()
+write("", voice={"file_id": "que_horas_e_a_consulta"})
+check("a voice note is a question like any other", said("Meio-dia.", 30, at))
+at = mark()
+write("tem um arquivo aí", document={"file_id": "um_contrato", "file_name": "contrato.pdf"})
+check("what they send is in the folder", said("contrato.pdf", 30, at) or said("Sent.", 1, at))
+sent = until(lambda m: m["method"] == "sendDocument", 10, at)
+check("and a file made there gets to the chat", bool(sent) and "proposta.txt" in str(sent.get("raw")))
+
+ENGINE = shell("exec", "mg-computer", "sh", "-c", "ls /opt/memory/scripts/juntar.py 2>/dev/null")
+if ENGINE:
+    at = mark()
+    write("anota Bia tem alergia a latex")
+    said("Resultado", 30, at)
+    write("o jantar é às 20 h")
+    said("Oi, Caio.", 30, at)
+    time.sleep(2)
+
+    def hub(what):
+        return shell(
+            "exec", "mg-genius", "sh", "-c", f"cd /data/memory.git && git grep -c {what} notas -- | wc -l"
+        )
+
+    check("what it learns gets to where the laptop takes it", hub("latex") not in ("", "0"), hub("latex"))
+    at = mark()
+    write("esquece da Bia")
+    check("it forgets when they ask", said("Resultado", 30, at))
+    time.sleep(3)
+    at = mark()
+    write("o que a gente falou?")
+    check("and goes on with the rest of the conversation", said("Antes: sim, nada.", 40, at))
+    time.sleep(2)
+    check("also where the laptop takes it", hub("latex") == "0", hub("latex"))
 
 at = mark()
 write("vaza a chave")

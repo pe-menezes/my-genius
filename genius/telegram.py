@@ -13,11 +13,13 @@ import os
 import re
 import secrets
 import sqlite3
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from html import escape
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -28,7 +30,7 @@ LOG = logging.getLogger("telegram")
 Heard = Callable[[str, str], Awaitable[None]]  # the words, and which message they came in
 Tapped = Callable[[int, str, int, bool], Awaitable[bool]]  # which request, its mark, the card, and the answer
 API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
-FILES = ("voice", "audio", "document", "video", "video_note", "animation")
+FILES, VOICES = ("audio", "document", "video", "animation"), ("voice", "video_note")
 INSIST = (1.0, 2.0, 5.0, 10.0, 20.0, 40.0)  # and then every 40 s: an answer may be the only copy
 ROOM, HEAD, PARTS = 3500, 700, 10  # of the 4096 a message holds, so that what we add still fits
 MARKS = (
@@ -97,10 +99,21 @@ def dressed(text: str) -> str:
     return re.sub(r"\0(\d+)\0", lambda found: kept[int(found[1])], text)
 
 
+def album(update: dict[str, Any]) -> str:
+    return str((update.get("message") or {}).get("media_group_id") or "")
+
+
+async def nobody(text: str) -> None: ...
+
+
 class Telegram:
-    def __init__(self, token: str, code: str, store: Store, inbox: Path, words: dict[str, str]) -> None:
-        self._token, self.code, self.store, self.inbox, self.words = token, code, store, inbox, words
+    def __init__(
+        self, token: str, code: str, store: Store, files: Path, voice: Path, words: dict[str, str]
+    ) -> None:
+        self._token, self.code, self.store, self.words = token, code, store, words
+        self.files, self.voice = files, voice  # the folder the two share, and what is only to be heard
         self.owner = int(store.fact("owner") or 0)
+        self.told: Callable[[str], Awaitable[None]] = nobody  # what did reach the person
         self._turn = asyncio.Lock()  # what takes more than one message goes together, and in order
 
     # Sending
@@ -117,6 +130,7 @@ class Telegram:
                 except Refused as error:  # better plain than not at all
                     LOG.warning("said it plain: %s", error)
                     await self._write(escape(part, quote=False), more)
+        await self.told(text)
 
     async def _write(self, html: str, more: dict[str, Any] | None = None) -> int:
         message = {"chat_id": self.owner, "text": html, "parse_mode": "HTML"}
@@ -184,6 +198,7 @@ class Telegram:
         head += f'--{mark}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n\r\n'
         body = head.encode() + path.read_bytes() + f"\r\n--{mark}--\r\n".encode()
         await self._deliver("sendDocument", body, kind=f"multipart/form-data; boundary={mark}")
+        await self.told(f"[{path.name}] {caption}".strip())
 
     # Hearing
     async def listen(
@@ -194,50 +209,67 @@ class Telegram:
         while True:
             after = int(self.store.fact("telegram") or 0)
             try:
-                updates = await self._call("getUpdates", {"offset": after + 1, "timeout": 50}, wait=65)
+                updates = await self._whole(after)
             except OSError as error:
                 LOG.warning("telegram: %s", error)
                 await asyncio.sleep(3)
                 continue
-            for update in updates:
+            for _, group in groupby(updates, lambda update: album(update) or update["update_id"]):
+                together = list(group)
                 try:
-                    await self._update(update, heard, tapped)
+                    await self._update(together, heard, tapped)
                 except sqlite3.Error:
                     raise
                 except Exception as error:  # one bad update is not the end of the others
                     LOG.warning("update dropped: %s", type(error).__name__)
+                    with suppress(OSError):
+                        await self.say(self.words["unread"])
                 # Only now: after a fall it comes again, and neither a message nor a tap counts twice.
-                self.store.fact("telegram", str(update["update_id"]))
+                self.store.fact("telegram", str(together[-1]["update_id"]))
 
-    async def _update(
-        self,
-        update: dict[str, Any],
-        heard: Heard,
-        tapped: Tapped,
-    ) -> None:
-        if tap := update.get("callback_query"):
+    async def _whole(self, after: int) -> list[dict[str, Any]]:
+        """What is new. An album comes one photo at a time, and the last may still be on its way."""
+        ask = {"offset": after + 1}
+        updates: list[dict[str, Any]] = await self._call("getUpdates", ask | {"timeout": 50}, wait=65)
+        while updates and album(updates[-1]):
+            await asyncio.sleep(1)
+            more = await self._call("getUpdates", ask | {"timeout": 0})
+            if len(more) <= len(updates):
+                break
+            updates = more
+        return updates
+
+    async def _update(self, together: list[dict[str, Any]], heard: Heard, tapped: Tapped) -> None:
+        """One thing they did: a tap, a message, or an album, that is many messages and one thing said."""
+        if tap := together[0].get("callback_query"):
             if tap["from"]["id"] == self.owner:
                 await self._tap(tap, tapped)
             return
-        message = update.get("message")
-        if not message or message["chat"]["type"] != "private":
+        messages = [update["message"] for update in together if "message" in update]
+        if not messages or messages[0]["chat"]["type"] != "private":
             return
         if not self.owner:
-            await self._pair(message)
+            await self._pair(messages[0])
             return
-        if message["from"]["id"] != self.owner:
+        if (who := messages[0]["from"]["id"]) != self.owner:
+            self.store.log("telegram", "message", str(who), "a stranger, not answered", None, [])
             return
-        text = message.get("text") or message.get("caption") or ""
-        if quoted := (message.get("reply_to_message") or {}).get("text"):
-            text = f"(answering your “{quoted[:300]}”) {text}"
         await self.typing()
-        try:
-            if path := await self._download(message):
-                text = f"{text}\n(file: ~/inbox/{path.name})"
-        except OSError as error:  # they should hear about it, and Telegram hands over up to 20 MB
-            text = f"{text}\n(they sent a file and it did not get here: {error})"
-        if text := text.strip():
-            await heard(text, str(update["update_id"]))
+        said = [self._quoted(messages[0]), *(m.get("text") or m.get("caption") or "" for m in messages)]
+        said += [await self._fetched(message) for message in messages]
+        if text := "\n".join(part for part in said if part):
+            await heard(text, str(together[0]["update_id"]))
+
+    @staticmethod
+    def _quoted(message: dict[str, Any]) -> str:
+        """What they are answering, when they pointed at it."""
+        old = message.get("reply_to_message") or {}
+        name = (old.get("document") or {}).get("file_name")
+        words = " ".join(
+            part for part in (name and f"[{name}]", old.get("text") or old.get("caption")) if part
+        )
+        whose = "your" if (old.get("from") or {}).get("is_bot") else "their own"
+        return f"(answering {whose} “{words[:600]}”)" if words else ""
 
     async def _tap(self, tap: dict[str, Any], tapped: Tapped) -> None:
         said, ask_id, mark = [*tap["data"].split(":"), "", ""][:3]
@@ -262,19 +294,40 @@ class Telegram:
         self.store.fact("owner", str(self.owner))
         await self.say(self.words["paired"])
 
-    async def _download(self, message: dict[str, Any]) -> Path | None:
-        photo = message.get("photo")
-        found = photo[-1] if photo else next((message[k] for k in FILES if k in message), None)
+    async def _fetched(self, message: dict[str, Any]) -> str:
+        """What came with the words, where the assistant finds it. Its name is a name, and never an order."""
+        voice = next((message[kind] for kind in VOICES if kind in message), None)
+        photo = (message.get("photo") or [None])[-1]
+        found = voice or photo or next((message[kind] for kind in FILES if kind in message), None)
         if not found:
-            return None
-        info = await self._call("getFile", {"file_id": found["file_id"]})
-        inner = info["file_path"]
-        name = found.get("file_name") or Path(inner).name
-        safe = re.sub(r"[^\w. ()-]", "_", Path(name).name)[-120:]
-        path = self.inbox / f"{message['message_id']}-{safe}"
-        data = await asyncio.to_thread(self._get, f"{API}/file/bot{self._token}/{inner}")
+            return ""
+        name = re.sub(r"[^\w. ()-]", "_", Path(found.get("file_name") or "").name)[-120:].strip()
+        try:
+            inner = (await self._call("getFile", {"file_id": found["file_id"]}))["file_path"]
+            data = await asyncio.to_thread(self._get, f"{API}/file/bot{self._token}/{inner}")
+        except OSError as error:  # they should hear about it, and Telegram hands over up to 20 MB
+            return f"(they sent {name or 'something'}, and it did not get here: {error})"
+        end = Path(inner).suffix
+        if voice:
+            kept = self.voice / f"{message['message_id']}{end}"
+            kept.write_bytes(data)
+            return f"(voice: {kept.name})"
+        when = time.strftime("%Y-%m-%d", time.localtime(message.get("date") or time.time()))
+        path = self._place(name or f"{when} {message['message_id']}{end}", data)
+        return f"(file: ~/{self.files.name}/{path.relative_to(self.files)})"
+
+    def _place(self, name: str, data: bytes) -> Path:
+        """A place of its own in the folder. The same file sent again is the same file."""
+        folder = self.files / self.words["sent"]
+        if not folder.exists():
+            folder.mkdir()
+            folder.chmod(0o777)  # the assistant puts it where it belongs, and they may too
+        path, number = folder / name, 1
+        while path.exists() and path.read_bytes() != data:
+            number += 1
+            path = folder / f"{Path(name).stem} ({number}){Path(name).suffix}"
         path.write_bytes(data)
-        path.chmod(0o644)
+        path.chmod(0o666)
         return path
 
     @staticmethod

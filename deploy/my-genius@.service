@@ -1,0 +1,43 @@
+# The service of one person, on a server where each account has its own rootless Docker. PERSON-keys runs
+# this and sees the keys. PERSON-agent runs the computer, in a container with no network. They meet in
+# /srv/my-genius/PERSON, that nobody else can enter.
+[Unit]
+Description=my-genius of %i: the chat, the keys and the door
+Wants=network-online.target
+After=network-online.target nftables.service
+# A bot has one voice.
+Conflicts=genius@%i.service
+
+[Service]
+User=%i-keys
+Group=%i-keys
+WorkingDirectory=/opt/my-genius/app
+EnvironmentFile=/home/%i-keys/my-genius/env
+Environment=GENIUS_DATA=/home/%i-keys/my-genius GENIUS_SHARED=/srv/my-genius/%i/shared
+Environment=GENIUS_CONNECTORS=/opt/my-genius/app/connectors LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/my-genius/venv/bin/python -u -m genius
+Restart=always
+RestartSec=5
+
+UMask=0022
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths=/home/%i-keys/my-genius /home/%i-keys/memory.git
+ReadWritePaths=/srv/my-genius/%i
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

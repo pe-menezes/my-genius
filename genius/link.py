@@ -8,13 +8,16 @@ import logging
 import sqlite3
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from pathlib import Path
 from typing import Any, Literal
 
 from genius.clock import spoken
 from genius.store import Store
+from genius.wall import opening
 
 LOG = logging.getLogger("link")
-Origin = Literal["person", "answer", "event"]  # their words, their tap on a card, and what nobody waits for
+# Their words, their tap on a card, what nobody waits for, and what reached them, for its memory.
+Origin = Literal["person", "answer", "event", "said"]
 
 
 class Link:
@@ -28,8 +31,8 @@ class Link:
         self._out: asyncio.StreamWriter | None = None
         self.busy = False  # the person is waiting, and it is working on it
 
-    async def serve(self, host: str, port: int) -> asyncio.Server:
-        return await asyncio.start_server(self._computer, host, port, limit=16 * 1024 * 1024)
+    async def serve(self, path: Path) -> asyncio.Server:
+        return await opening(path, self._computer, 16 * 1024 * 1024)
 
     async def tell(self, origin: Origin, text: str, came: str | None = None) -> None:
         if row := self.store.hear(origin, text, came):
@@ -40,7 +43,7 @@ class Link:
         await self._send({"type": "stop"})
 
     async def fresh(self) -> None:
-        """Open a new conversation. What matters is already in the memory."""
+        """Open a new conversation, as soon as nothing is running in this one."""
         await self._send({"type": "fresh"})
 
     async def _input(self, row: sqlite3.Row) -> None:
@@ -77,11 +80,19 @@ class Link:
         elif kind in ("busy", "idle"):
             self.busy = kind == "busy"
         elif kind == "text":
-            await self.to_person(str(message["text"]))
+            await self._say(str(message["text"]))
         elif kind == "trouble":
             LOG.warning("harness: %s %s", message.get("why"), message.get("text", ""))
             if message.get("asked"):
-                await self.to_person(self._trouble(message))
+                await self._say(self._trouble(message))
+
+    async def _say(self, text: str) -> None:
+        try:
+            await self.to_person(text)
+        except OSError as error:  # the chat did not want it, and they have to know that there was something
+            LOG.warning("the chat refused an answer: %s", error)
+            with suppress(OSError):
+                await self.to_person(self.words["refused"].format(why=error))
 
     def _trouble(self, message: dict[str, Any]) -> str:
         """What went wrong, for the person. The harness says why, and the words are ours."""

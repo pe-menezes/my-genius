@@ -54,13 +54,43 @@ def think(body):
     results = [
         b for m in turn if isinstance(m["content"], list) for b in m["content"] if b["type"] == "tool_result"
     ]
-    said = re.sub(r"<system-reminder>.*?</system-reminder>", "", "\n".join(map(words, turn)), flags=re.S)
+    said = re.sub(
+        r"<system-reminder>.*?</system-reminder>",
+        "",
+        "\n".join(words(m) for m in turn if m["role"] == "user"),
+        flags=re.S,
+    )
+    before = (
+        json.dumps(body["system"], ensure_ascii=False) if "begins here" in str(body.get("system")) else ""
+    )
+    if "o que a gente" in said:
+        knows = ["sim" if word in before else "nada" for word in ("jantar", "latex")]
+        return [("text", f"Antes: {', '.join(knows)}.")]
     if "horas" in said:
         return [("text", "Meio-dia.")]
+    if "<event>" in said and "said yes" in said:
+        return [("text", "O e-mail foi." if "it is done" in said else "Não deu certo.")]
+    if "<event>" in said and "said no" in said:
+        return [("text", "Entendi, não mando.")]
     if results:
         got = results[-1]["content"]
         got = got if isinstance(got, str) else " ".join(b.get("text", "") for b in got)
+        blocks = [b for m in body["messages"] if isinstance(m["content"], list) for b in m["content"]]
+        did = [b["name"] for b in blocks if b["type"] == "tool_use"]
+        if did[-1].endswith("memory_forget"):
+            clean = "cd ~/Genius && sed -i /latex/d Bia.md Conversas/*.md; grep -rl latex . --include=*.md; echo limpo"
+            return [("Bash", {"command": clean, "description": "take it out"})]
+        if "contrato.pdf" in got:
+            return [("mcp__genius__send_file", {"path": "proposta.txt"})]
         return [("text", f"Resultado: {got.strip()[:300]}")]
+    if "anota" in said:
+        note = {"file_path": "/home/sol/Genius/Bia.md", "content": f"{said.strip()[6:]}\n"}
+        return [("Write", note)]
+    if "esquece" in said:
+        return [("mcp__plugin_memoria_memoria__memory_forget", {"trechos": ["Bia tem alergia a latex"]})]
+    if "arquivo" in said:
+        code = "cd ~/Sol && ls Do*/ && echo novo > proposta.txt"
+        return [("Bash", {"command": code, "description": "files"})]
     if "trabalha" in said:
         return [
             ("text", "Deixa comigo."),
@@ -86,10 +116,6 @@ def think(body):
     if "direto" in said:
         code = "import socket\ntry: socket.create_connection(('1.1.1.1',443),4); print('saiu')\nexcept OSError as e: print('sem rede')"
         return [("Bash", {"command": f'python3 -c "{code}"', "description": "direct"})]
-    if "<event>" in said and "said yes" in said:
-        return [("text", "O e-mail foi." if "it is done" in said else "Não deu certo.")]
-    if "<event>" in said and "said no" in said:
-        return [("text", "Entendi, não mando.")]
     if "<event>" in said and "voo" in said:
         return [("mcp__genius__say", {"text": "Mudaram o seu voo para 6h10."})]
     if "<event>" in said:
@@ -177,6 +203,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(SENT)
         if self.path == "/_seen":
             return self.reply(SEEN)
+        if self.path.startswith("/file/"):
+            return self.reply(self.path.rsplit("/", 1)[1].replace("_", " "), kind="text/plain")
         self.reply("nothing here", 404, kind="text/plain")
 
     def do_POST(self):
@@ -284,6 +312,8 @@ class Handler(BaseHTTPRequestHandler):
                 ):
                     LOCK.wait(1)
             return self.reply({"ok": True, "result": new})
+        if method == "getFile":
+            return self.reply({"ok": True, "result": {"file_path": f"x/{body['file_id']}"}})
         if method not in ("sendChatAction", "answerCallbackQuery"):
             SENT.append(
                 {"t": round(time.time(), 2), "id": len(SENT) + 1, "method": method}

@@ -15,6 +15,7 @@ from genius.ca import Authority
 from genius.door import Door
 from genius.keys import Keys
 from genius.link import Link
+from genius.notes import Notes
 from genius.rules import Rules
 from genius.store import Store
 from genius.telegram import Telegram
@@ -25,7 +26,7 @@ HERE = Path(__file__).parent
 
 def mcp_servers(rules: Rules, keys: Keys) -> dict[str, Any]:
     """Our tools and the linked accounts, in the shape every harness reads. The keys are the fake ones."""
-    servers: dict[str, Any] = {"genius": {"type": "http", "url": "http://genius:7071/mcp"}}
+    servers: dict[str, Any] = {"genius": {"type": "http", "url": "http://127.0.0.1:7071/mcp"}}
     for connector in rules.connectors:
         if connector.mcp and (key := keys.named(connector.name)):
             headers = {"Authorization": f"Bearer {key.fake}"}
@@ -42,18 +43,23 @@ async def main() -> None:
     person = tomllib.loads((data / "person.toml").read_text(encoding="utf-8"))
     zone, language = person["zone"], person.get("language", "pt-BR")
     words: dict[str, str] = tomllib.loads((HERE / "words" / f"{language}.toml").read_text(encoding="utf-8"))
-    for folder in ("inbox", "outbox", "ca"):
-        (shared / folder).mkdir(parents=True, exist_ok=True)
-    (shared / "outbox").chmod(0o777)  # the one place where the computer writes for us
+    files, run = shared / person.get("files", words["files"]), shared / "run"
+    for folder in (files, run, shared / "voice", shared / "ca"):
+        folder.mkdir(parents=True, exist_ok=True)
+    files.chmod(0o777)  # the one place where both write
 
     keys = Keys(data / "keys.json")
     rules = Rules.load(Path(os.environ.get("GENIUS_CONNECTORS", "/connectors")))
     servers = json.dumps(mcp_servers(rules, keys))
     (shared / "mcp.json").write_text(servers, encoding="utf-8")
+    names = {name: words[name] for name in ("talks", "them", "me", "hidden")}
+    names |= {"files": files.name, "language": language} | {"them": person.get("name", words["them"])}
+    (shared / "names.json").write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
 
     store = Store(data / "genius.db")
-    chat = Telegram(os.environ["TELEGRAM_TOKEN"], person["code"], store, shared / "inbox", words)
+    chat = Telegram(os.environ["TELEGRAM_TOKEN"], person["code"], store, files, shared / "voice", words)
     link = Link(store, words, zone, chat.say)
+    chat.told = lambda text: link.tell("said", text)
     door = Door(
         Authority(data, shared / "ca"),
         keys,
@@ -64,7 +70,8 @@ async def main() -> None:
         lambda text, there: link.tell("answer" if there else "event", text),
         reroute=json.loads(os.environ.get("GENIUS_REROUTE", "{}")),
     )
-    tools = Tools(store, zone, shared / "outbox", chat.say, chat.file, door.withdraw)
+    tools = Tools(store, zone, files, chat.say, chat.file, door.withdraw, link.fresh)
+    notes = Notes(Path(person.get("hub", data / "memory.git")))
 
     async def heard(text: str, came: str) -> None:
         if text == "/stop":
@@ -89,9 +96,10 @@ async def main() -> None:
         return words["late"].format(time=clock.spoken(due, zone, words))
 
     doors = [
-        await door.serve("0.0.0.0", 8080),
-        await link.serve("0.0.0.0", 7070),
-        await tools.serve("0.0.0.0", 7071),
+        await door.serve(run / "door.sock"),
+        await link.serve(run / "link.sock"),
+        await tools.serve(run / "tools.sock"),
+        await notes.serve(run / "notes.sock"),
     ]
     async with asyncio.TaskGroup() as group:
         for server in doors:

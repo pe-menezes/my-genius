@@ -1,0 +1,5 @@
+{
+  "identidade": {"nome_instancia": "Genius"},
+  "camadas": {"dir_regras": "Regras", "formato_diario": ""},
+  "contrato_cache": {"teto_tokens": 1500}
+}

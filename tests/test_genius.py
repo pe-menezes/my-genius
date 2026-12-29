@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import ssl
+import tempfile
 import time
 import tomllib
 from collections.abc import Awaitable, Callable
@@ -388,9 +389,11 @@ class World:
 class Chat(Telegram):
     """The real chat, with a Telegram that only writes down what it gets."""
 
-    def __init__(self, store: Store, inbox: Path) -> None:
+    def __init__(self, store: Store, folder: Path) -> None:
         store.fact("owner", "42")
-        super().__init__("token", "code", store, inbox, WORDS)
+        super().__init__("token", "code", store, folder / "Sol", folder / "voice", WORDS)
+        for place in (self.files, self.voice):
+            place.mkdir(exist_ok=True)
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.breaks: Callable[[str, dict[str, Any]], None] = lambda method, data: None
 
@@ -434,7 +437,7 @@ class House:
     async def tap(self, said: str, card: int = -1, who: int = 42) -> None:
         data = self.chat.cards()[card]["reply_markup"]["inline_keyboard"][0][said == "no"]["callback_data"]
         tap = {"id": "1", "from": {"id": who}, "data": data, "message": {"message_id": 1}}
-        await self.chat._update({"update_id": 1, "callback_query": tap}, self.nobody, self.door.decide)
+        await self.chat._update([{"update_id": 1, "callback_query": tap}], self.nobody, self.door.decide)
         await self.quiet()
 
     async def quiet(self) -> None:
@@ -451,10 +454,11 @@ class House:
     async def open(self) -> None:
         address = await self.world.serve()
         self.door.reroute = {"mail.test": address, "evil.test": address}
-        self.port = (await self.door.serve("127.0.0.1", 0)).sockets[0].getsockname()[1]
+        self.wall = Path(tempfile.mkdtemp(dir="/tmp")) / "door"  # the path of a socket has to be short
+        await self.door.serve(self.wall)
 
     async def post(self, host: str, body: bytes) -> bytes:
-        reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
+        reader, writer = await asyncio.open_unix_connection(self.wall)
         writer.write(f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
         assert b"200" in await reader.readuntil(b"\r\n\r\n")
         await writer.start_tls(
@@ -738,7 +742,7 @@ def test_a_message_that_comes_again_after_a_fall_counts_once(tmp_path: Path) -> 
         about = {"message_id": 5, "from": {"id": 42}, "chat": {"id": 42, "type": "private"}}
         video = {"update_id": 9, "message": about | {"caption": "Vê isso?", "video": {"file_id": "x"}}}
         for _ in range(2):
-            await chat._update(video, heard, lambda *_: asyncio.sleep(0, True))
+            await chat._update([video], heard, lambda *_: asyncio.sleep(0, True))
 
     asyncio.run(go())
     assert "Vê isso?" in said[0][0] and "file is too big" in said[0][0]

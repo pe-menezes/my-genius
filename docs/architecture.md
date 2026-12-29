@@ -14,19 +14,21 @@ new account.
 
 ```
    person                    service                                 computer
-  ┌────────┐   chat   ┌──────────────────────┐    one line     ┌──────────────────────┐
+  ┌────────┐   chat   ┌──────────────────────┐   socket files  ┌──────────────────────┐
   │Telegram│ ◄──────► │ link      telegram   │ ◄─────────────► │ agent ─► harness     │
-  └────────┘   cards  │ clock     tools      │                 │ the memory folder    │
-                      │ keys      store      │   the only way  │ projects, browser,   │
-                      │ door ◄───────────────┼──── out ─────── │ terminal, files      │
-                      └──────────┬───────────┘                 └──────────────────────┘
-                                 ▼                              no key, no other network
-                 sites, Gmail, Calendar, GitHub, the model
+  └────────┘   cards  │ clock     tools      │                 │ hear     projects    │
+                      │ keys      store      │   the only way  │ browser  terminal    │
+                      │ door ◄───────────────┼──── out ─────── │                      │
+  ┌────────┐          └──────────┬───────────┘                 │ the memory           │
+  │ laptop │ ◄── notes, files ───┼────────────────────────────►│ the shared folder    │
+  └────────┘                     ▼                             └──────────────────────┘
+                 sites, Gmail, Calendar, GitHub, the model       no key, and no network
 ```
 
-**The computer** (`computer/`) is a container with a disk that lasts. The harness runs in it with every
-permission, because the limit is the container and not a list of commands. It has no route to the
-internet: its only network has the service on it.
+**The computer** (`computer/`) is a container with a disk that lasts. The harness works in it as it would on
+a laptop, because the limit is the container and not a list of commands. It has no network at all, not even
+an inner one: what it can reach are a few socket files, and each of them is a door of the service
+(`genius/wall.py`).
 
 **The service** (`genius/`) has the keys, the chat and the door. It never runs anything the assistant
 wrote, and it treats all that comes from the computer as something a stranger could have said.
@@ -56,8 +58,12 @@ what may run at the same time.
 - **Who asked.** A turn the person opened is answered in the chat, and so is one that a tap on a card opened.
   A turn that an event opened (`<event>`) is silent, and the assistant speaks with its `say` tool if it finds
   it worth it. This is what lets it look at a hundred things and mention one.
-- **The end of the day.** A new conversation opens once a day, after the memory settled what mattered.
-  *Not built yet.*
+- **It does not end by itself.** When it gets long the harness sums up what is behind, as it does on a laptop.
+  When they ask for a new one, `new_conversation` closes this one at the end of the turn.
+- **By voice.** A voice note becomes text here, in the computer (`computer/hear.py`), with the names of the
+  notes of the memory at hand, and the assistant answers it like anything else. It listens to a short note
+  quickly, and once more, with care, when it was not sure. It says when it was hard to hear, and only then
+  does the assistant show what it understood. What they write meanwhile does not wait.
 
 ### Another harness
 
@@ -140,9 +146,28 @@ it waits, and a late one says what time it was for.
 
 ## The memory
 
-The memory is a folder of plain text, with the rules of how to use it inside. The harness opens it as its
-working folder, on the server and on a laptop alike, so for the memory the assistant's computer is one more
-computer of the person. It is kept by its own engine, in its own repository. *Not connected yet.*
+The memory is a folder of plain text, with the rules of how to use it. The harness opens it as its working
+folder, here and on a laptop alike. Every copy of it meets the others in one git repository, that stays in the
+service, and the engine of the memory does the meeting: before each thing they say and after each answer. So
+for the memory this computer is one more computer of the person, and nothing of ours had to be written for it.
+
+- **The way in** (`genius/notes.py`) takes two git commands, and a history that only moves forward. Nothing
+  that happens in the computer can take from the person what they had already taught. The engine calls `ssh`,
+  and here `ssh` is twenty lines that go to that door (`computer/bin/ssh`), so there is no key either.
+- **The conversation is in it.** `computer/talks.py` keeps one note a day with what they said and what did reach
+  them. That is what makes it one assistant: what was said in the chat is there on the laptop, and a
+  conversation that begins here begins knowing the last one.
+- **To forget** is to take something out of the notes, the talks too. The harness keeps its own record of each
+  conversation, so after a forget that record is burned, and the conversation goes on from the note. When they
+  forget something on the laptop, the engine does not let the old conversation go on, and the same happens.
+- **The engine is its own project.** It is mounted from outside, at `/opt/memory`. Without it, the memory is still
+  a folder of notes, and only here.
+
+## The files
+
+There is one folder of files, and it is the same on both sides: what they send in the chat arrives in it, what
+the assistant makes for them stays in it, and `send_file` takes from it and from nowhere else. The laptop keeps
+its copy in step by itself (`deploy/laptop.sh`), through the same way in as the notes.
 
 ## The person's hands
 

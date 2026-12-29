@@ -1,0 +1,17 @@
+#!/bin/sh
+# git runs this before it keeps anything of a push, with one "old new ref" line for each branch. One line
+# passes: the branch of the notes, moving forward from where it is. The engine also keeps here, once and
+# for good, the key of the marks of what was forgotten.
+read -r old new ref || exit 1
+read -r another && exit 1
+case "$new" in *[!0]*) ;; *) exit 1 ;; esac
+[ "$old" != "$new" ] || exit 1
+now=$(git rev-parse --verify --quiet "$ref") || now=0000000000000000000000000000000000000000
+[ "$old" = "$now" ] || exit 1
+case "$ref $old" in
+    "refs/heads/notas "*[!0]*) exec git merge-base --is-ancestor "$old" "$new" ;;
+    "refs/heads/notas "*) ;;
+    "refs/memoria/chave "*[!0]*) exit 1 ;;
+    "refs/memoria/chave "*) ;;
+    *) exit 1 ;;
+esac

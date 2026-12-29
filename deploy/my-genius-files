@@ -1,0 +1,11 @@
+#!/bin/sh
+# The way in of a laptop to the folder that its person shares with the assistant. sshd forces it, on the key
+# of that laptop, as PERSON-keys. It speaks SFTP, and of this server it sees that folder and nothing else.
+set -eu
+person=$(/usr/bin/id -un)
+shared=/srv/my-genius/${person%-keys}/shared
+name=$(/usr/bin/python3 -Ic 'import json, sys; print(json.load(open(sys.argv[1]))["files"])' "$shared/names.json")
+exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/bwrap --unshare-all --die-with-parent --new-session \
+    --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
+    --ro-bind /etc/passwd /etc/passwd --dev /dev --bind "$shared/$name" /files --chdir /files \
+    /usr/lib/openssh/sftp-server -d /files -u 0000 -e

@@ -20,6 +20,7 @@ import ssl
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -27,12 +28,13 @@ from genius.ca import Authority
 from genius.keys import Keys, Leak
 from genius.rules import Outcome, Rules
 from genius.store import Store
+from genius.wall import copy, opening
 
 LOG = logging.getLogger("door")
 HEAD, BODY = 256 * 1024, 200 * 1024 * 1024
 OURS = {b"proxy-connection", b"proxy-authorization", b"connection", b"keep-alive", b"expect"}
 SIZED = {b"content-length", b"transfer-encoding"}
-SLOW, DAY, FELL = 300, 24 * 3600, "this service fell"
+SLOW, DIAL, DAY, FELL = 300, 8, 24 * 3600, "this service fell"
 HELD = (
     "Held as request {id}. The person sees all of it on a card, and it goes only with their yes. Do not ask "
     "for it again, nor write it again in the chat. You will be told how it ends, so go on with anything "
@@ -94,18 +96,11 @@ async def read_body(reader: asyncio.StreamReader, head: dict[bytes, bytes]) -> b
     return await reader.readexactly(size) if size else b""
 
 
-async def copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    while data := await reader.read(64 * 1024):
-        writer.write(data)
-        await writer.drain()
-
-
-async def outside(host: str, port: int) -> str:
-    """The address to dial. The computer cannot use the door to look around the inner network."""
+async def outside(host: str, port: int) -> list[str]:
+    """The addresses to dial. The computer cannot use the door to look around the inner network."""
     found = await asyncio.get_running_loop().getaddrinfo(host, port, type=1)
-    for *_, address in found:
-        if ipaddress.ip_address(address[0]).is_global:
-            return str(address[0])
+    if addresses := [str(at[0]) for *_, at in found if ipaddress.ip_address(at[0]).is_global]:
+        return addresses
     raise Refused(403, "that address is inside the house")
 
 
@@ -157,8 +152,8 @@ class Door:
         self._going: set[asyncio.Task[None]] = set()
         self._renewing = asyncio.Lock()
 
-    async def serve(self, host: str, port: int) -> asyncio.Server:
-        return await asyncio.start_server(self._client, host, port, limit=HEAD)
+    async def serve(self, path: Path) -> asyncio.Server:
+        return await opening(path, self._client, HEAD)
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -353,11 +348,21 @@ class Door:
         if host in self.reroute:
             to = urlsplit(self.reroute[host])
             return await asyncio.open_connection(to.hostname, to.port, limit=HEAD)
-        address = await outside(host, port)
-        if scheme == "http":
-            return await asyncio.open_connection(address, port, limit=HEAD)
-        context = ssl.create_default_context()
-        return await asyncio.open_connection(address, port, ssl=context, server_hostname=host, limit=HEAD)
+        ways: list[tuple[int, dict[str, Any]]] = [(port, {})]
+        safe = {"ssl": ssl.create_default_context(), "server_hostname": host}
+        if scheme == "https":
+            ways = [(port, safe)]
+        elif port == 80:  # few sites answer only there, and where this runs it may be closed
+            ways.append((443, safe))
+        last: OSError = OSError("nowhere to go")
+        for address in await outside(host, port):
+            for number, how in ways:
+                try:
+                    async with asyncio.timeout(DIAL):
+                        return await asyncio.open_connection(address, number, limit=HEAD, **how)
+                except OSError as error:
+                    last = error
+        raise last
 
     async def _open(
         self, scheme: str, host: str, port: int, head: bytes, body: bytes, upgrade: bool

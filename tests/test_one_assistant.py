@@ -1,0 +1,462 @@
+"""One assistant on every computer of the person: the memory, the conversation, the files and the voice."""
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from computer import agent as computer
+from computer.talks import Talks
+from genius import telegram
+from genius.link import Link
+from genius.notes import Notes
+from genius.store import Store
+from genius.telegram import Refused, Telegram
+from genius.tools import Tools
+
+ROOT = Path(__file__).parent.parent
+ENGINE = Path(os.environ.get("GENIUS_MEMORY", "/opt/memory"))
+WORDS = tomllib.loads((ROOT / "genius/words/pt-BR.toml").read_text(encoding="utf-8"))
+with_engine = pytest.mark.skipif(
+    not (ENGINE / "scripts").is_dir(), reason="the engine of the memory is not here"
+)
+
+
+@pytest.fixture
+def short() -> Path:
+    return Path(tempfile.mkdtemp(dir="/tmp"))  # the path of a socket has to be short
+
+
+# The memory
+def git(where: Path, *words: str, door: Path) -> tuple[int, str]:
+    env = {"PATH": f"{ROOT / 'computer/bin'}:{os.environ['PATH']}", "GENIUS_NOTES": str(door), "HOME": "/tmp"}
+    env |= {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_SSH_VARIANT": "ssh"}
+    who = ("-c", "user.name=x", "-c", "user.email=x@x")
+    run = subprocess.run(
+        ["git", *who, *words], cwd=where, env=env, capture_output=True, text=True, timeout=20
+    )
+    return run.returncode, run.stdout + run.stderr
+
+
+def test_the_history_of_the_memory_only_moves_forward(short: Path) -> None:
+    door, one = short / "notes", short / "one"
+
+    async def life() -> None:
+        async with await Notes(short / "hub.git").serve(door):
+            await asyncio.to_thread(steps)
+            reader, writer = await asyncio.open_unix_connection(door)
+            writer.write(b"git-upload-archive 'notes'\n")
+            assert await reader.read() == b""  # two commands, and nothing else
+
+    def steps() -> None:
+        def push(what: str, *more: str) -> int:
+            return git(one, "push", *more, "notes@genius:notes", what, door=door)[0]
+
+        subprocess.run(["git", "init", "-q", "-b", "notas", str(one)], check=True)
+        for number in ("one", "two"):
+            (one / "Bia.md").write_text(number)
+            git(one, "add", ".", door=door)
+            git(one, "commit", "-m", number, door=door)
+            assert push("notas") == 0
+        assert push("notas:refs/heads/other") and push(":notas")
+        assert push("notas:refs/memoria/chave") == 0  # the engine keeps its key here, once
+        git(one, "commit", "--amend", "-m", "another past", door=door)
+        assert push("notas", "--force") and push("notas:refs/memoria/chave", "--force")
+        assert git(short, "clone", "-b", "notas", "notes@genius:notes", "two", door=door)[0] == 0
+        assert (short / "two/Bia.md").read_text() == "two"
+
+    asyncio.run(life())
+
+
+@with_engine
+def test_what_one_computer_learns_the_other_knows(short: Path) -> None:
+    def engine(copy: Path, *words: str) -> None:
+        env = {"HOME": str(copy), "XDG_STATE_HOME": str(copy / "state"), "GENIUS_NOTES": str(short / "notes")}
+        env |= {"PATH": f"{ROOT / 'computer/bin'}:{os.environ['PATH']}", "TMPDIR": "/tmp"}
+        command = [
+            sys.executable,
+            "-B",
+            str(ENGINE / "scripts/juntar.py"),
+            *words,
+            "--pasta",
+            f"{copy}/Genius",
+        ]
+        subprocess.run(command, env=env, check=True, capture_output=True, timeout=30)
+
+    def steps() -> None:
+        here, laptop = short.resolve() / "here", short.resolve() / "laptop"
+        for copy in (here, laptop):
+            (copy / "Genius/.claude").mkdir(parents=True)
+            (copy / "Genius/.claude/memoria-config.json").write_text(
+                '{"identidade": {"nome_instancia": "x"}}'
+            )
+            engine(copy, "ligar", "--hub", "notes@genius:notes")
+        (here / "Genius/Bia.md").write_text("The birthday of Bia is on March 3.\n")
+        engine(here, "passada")
+        engine(laptop, "passada")
+        (laptop / "Genius/Bia.md").write_text("The birthday of Bia is on March 5.\n")
+        engine(laptop, "passada")
+        engine(here, "passada")
+        assert "March 5" in (here / "Genius/Bia.md").read_text()
+
+    async def life() -> None:
+        async with await Notes(short / "hub.git").serve(short / "notes"):
+            await asyncio.to_thread(steps)
+
+    asyncio.run(life())
+
+
+def test_the_conversation_is_a_note_a_day_and_the_next_one_begins_from_it(tmp_path: Path) -> None:
+    talks, monday = Talks(tmp_path, tmp_path / "names.json", tmp_path / "none"), 1798545600.0
+    (tmp_path / "names.json").write_text(json.dumps({"talks": "Conversas", "them": "Caio", "me": "Eu"}))
+    talks.add("them", "a proposta fica em 12 mil", monday)
+    talks.add("me", "Anotado.\nMando amanhã.", monday + 60)
+    talks.add("them", "bom dia", monday + 86400)
+    notes = sorted((tmp_path / "Conversas").iterdir())
+    assert len(notes) == 2 and "Caio: a proposta fica em 12 mil" in notes[0].read_text()
+    assert talks.last().index("12 mil") < talks.last().index("Mando amanhã") < talks.last().index("bom dia")
+    assert "12 mil" not in talks.last(60) and talks.last(60).endswith("bom dia\n")
+
+
+@with_engine
+def test_a_password_said_in_the_chat_is_not_kept(tmp_path: Path) -> None:
+    talks = Talks(tmp_path, tmp_path / "none", ENGINE)
+    talks.add("them", "o wifi novo\nsenha: maracuja\né da sala. A senha do banco é Xk29!")
+    talks.add("them", "cartão\n4111 1111 1111 1111\nvence em maio")
+    kept = talks.last()
+    assert not any(secret in kept for secret in ("maracuja", "Xk29", "4111"))
+    assert all(words in kept for words in ("o wifi novo", "é da sala", "vence em maio"))
+
+
+# The computer, with a harness that has no model
+class Desk:
+    """The assistant's computer with the service in front of it, as `genius/link.py` sees it."""
+
+    def __init__(self, home: Path, monkeypatch: pytest.MonkeyPatch, **env: str) -> None:
+        for name in ("Genius", "shared/run", "shared/voice", ".genius", "bin"):
+            (home / name).mkdir(parents=True)
+        (home / "bin/claude").symlink_to(ROOT / "tests/fake_claude.py")
+        for name, value in ({"HOME": str(home), "PATH": f"{home}/bin:{os.environ['PATH']}"} | env).items():
+            monkeypatch.setenv(name, value)
+        places = {
+            "HOME": home,
+            "STATE": home / ".genius",
+            "SHARED": home / "shared",
+            "FOLDER": home / "Genius",
+        }
+        for name, place in (places | {"ENGINE": home / "none", "WAYS": {}}).items():
+            monkeypatch.setattr(computer, name, place)
+        self.home, self.said, self.store = home, list[str](), Store(home / "db")
+
+        async def chat(text: str) -> None:
+            self.said.append(text)
+            await self.link.tell("said", text)
+
+        self.link = Link(self.store, WORDS, "America/Sao_Paulo", chat)
+
+    async def until(self, words: str) -> str:
+        for _ in range(400):
+            if found := next((text for text in self.said if words in text), None):
+                return found
+            await asyncio.sleep(0.02)
+        raise AssertionError(f"never said {words}: {self.said}")
+
+    def run(self, life: Callable[[], Awaitable[None]]) -> None:
+        async def go() -> None:
+            server = await self.link.serve(self.home / "shared/run/link.sock")
+            agent = computer.Agent()
+            work = asyncio.create_task(agent.main())
+            try:
+                await asyncio.wait_for(life(), 15)
+            finally:
+                work.cancel()
+                server.close()
+                for run in (agent.harness.run, agent.ears.run):
+                    if run and run.returncode is None:
+                        run.kill()
+
+        asyncio.run(go())
+
+
+def test_a_voice_note_is_heard_and_what_comes_next_does_not_wait(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ears = short / "ears.py"
+    ears.write_text(
+        "import json, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    time.sleep(0.6)\n"
+        "    said = {'1.oga': {'text': 'marca com o Tavinho'}, '2.oga': {'text': 'xis', 'doubt': True}}\n"
+        "    print(json.dumps(said.get(line.strip().rsplit('/', 1)[1], {'error': 'broken'})), flush=True)\n"
+    )
+    desk = Desk(short, monkeypatch, GENIUS_HEAR=f"{sys.executable} {ears}")
+
+    async def life() -> None:
+        await desk.link.tell("person", "(voice: 1.oga)", "1")
+        await desk.link.tell("person", "que horas são?", "2")
+        await desk.until("(by voice) marca com o Tavinho")
+        assert "que horas são?" in desk.said[0]
+        await desk.link.tell("person", "olha\n(voice: 2.oga)", "3")
+        assert "may be wrong) xis" in await desk.until("xis")
+        await desk.link.tell("person", "(voice: 3.oga)", "4")
+        assert "could not be heard: broken" in await desk.until("broken")
+        await asyncio.sleep(0.1)
+        kept = computer.Agent().talks.last()
+        assert "Them: 🎤 marca com o Tavinho" in kept and "Me: heard: que horas são?" in kept
+        assert desk.store.unheard() == []
+
+    desk.run(life)
+
+
+def test_after_a_forget_the_conversation_goes_on_without_it(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk = Desk(short, monkeypatch)
+
+    async def life() -> None:
+        await desk.link.tell("person", "the lunch is on Thursday", "1")
+        await desk.link.tell("person", "Bia is allergic to latex", "2")
+        await desk.until("latex")
+        await asyncio.sleep(0.1)
+        note = next((short / "Genius/Talks").iterdir())
+        note.write_text("\n".join(line for line in note.read_text().splitlines() if "latex" not in line))
+        await desk.link.tell("person", "forget that", "3")
+        await desk.until("forget that")
+        await desk.link.tell("person", "when is the lunch?", "4")
+        await desk.until("when is the lunch?")
+        assert "after what was said" in desk.said[-1] and "I declared it." not in desk.said
+        (past,) = (short / ".claude/projects/x").iterdir()  # the ones before are gone
+        assert "latex" not in past.read_text()
+        seed = (short / ".genius/seed").read_text()
+        assert "Thursday" in seed and "latex" not in seed
+
+    desk.run(life)
+
+
+def test_what_was_forgotten_on_the_laptop_does_not_stop_the_chat(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk = Desk(short, monkeypatch, FAKE="STALE")
+    (short / ".genius/claude").write_text("old")
+    (short / ".claude/projects/x").mkdir(parents=True)
+    (short / ".claude/projects/x/old.jsonl").write_text("what they forgot")
+
+    async def life() -> None:
+        await desk.link.tell("person", "bom dia", "1")
+        await desk.until("bom dia")
+        assert not (short / ".claude/projects/x/old.jsonl").exists() and len(desk.said) == 1
+
+    desk.run(life)
+
+
+def test_a_new_conversation_when_they_ask(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = Desk(short, monkeypatch)
+
+    async def life() -> None:
+        await desk.link.tell("person", "oi", "1")
+        await desk.until(": oi")
+        before = (short / ".genius/claude").read_text()
+        await desk.link.fresh()
+        await desk.link.tell("person", "de novo", "2")
+        assert "in a new one" in await desk.until("de novo")
+        assert (short / ".genius/claude").read_text() != before
+
+    desk.run(life)
+
+
+# The chat and the folder
+class Chat(Telegram):
+    def __init__(self, home: Path) -> None:
+        self.db = Store(home / "db")
+        self.db.fact("owner", "42")
+        super().__init__("token", "code", self.db, home / "Sol", home / "voice", WORDS)
+        for place in (self.files, self.voice):
+            place.mkdir()
+        self.sent: list[dict[str, Any]] = []
+        self.new: list[list[dict[str, Any]]] = []
+        self.refuse = ""
+        self.heard: list[tuple[str, str]] = []
+
+    def _post(self, method: str, body: bytes, kind: str, wait: int) -> Any:
+        if method == "getUpdates":
+            if len(self.new) > 1:
+                return self.new.pop(0)
+            time.sleep(0.05)
+            after = json.loads(body)["offset"]
+            return [update for update in (self.new or [[]])[0] if update["update_id"] >= after]
+        data = json.loads(body) if kind == "application/json" else {"raw": body}
+        if method == "getFile" and data["file_id"] == "big":
+            raise Refused(method, 400, {"description": "file is too big"})
+        if method == "getFile":
+            return {"file_path": f"x/{data['file_id']}"}
+        if self.refuse and self.refuse in str(data.get("text")):
+            raise Refused(method, 400, {"description": "message is too odd"})
+        self.sent.append(data)
+        return {"message_id": len(self.sent)}
+
+    @staticmethod
+    def _get(url: str) -> bytes:
+        return url.rsplit("/", 1)[1].encode()
+
+    async def hear(self, *updates: dict[str, Any], until: int = 1) -> list[tuple[str, str]]:
+        async def heard(text: str, came: str) -> None:
+            self.heard.append((text, came))
+
+        async def tapped(*_: Any) -> bool:
+            return True
+
+        self.new.append(list(updates))
+        work = asyncio.create_task(self.listen(heard, tapped))
+        for _ in range(300):
+            if len(self.heard) >= until:
+                break
+            await asyncio.sleep(0.02)
+        work.cancel()
+        return self.heard
+
+
+def came(number: int, who: int = 42, **message: Any) -> dict[str, Any]:
+    about = {"message_id": number, "from": {"id": who}, "chat": {"id": who, "type": "private"}}
+    return {"update_id": number, "message": about | {"date": 1798545600} | message}
+
+
+def test_photos_sent_together_are_one_thing_said(tmp_path: Path) -> None:
+    chat = Chat(tmp_path)
+    one = came(
+        1, media_group_id="7", caption="qual fica melhor?", photo=[{"file_id": "s.jpg"}, {"file_id": "a.jpg"}]
+    )
+    two = came(2, media_group_id="7", photo=[{"file_id": "b.jpg"}])
+    three = came(3, text="e aí?")
+
+    async def life() -> None:
+        chat.new = [[one], [one, two]]  # the second was still on its way
+        heard = await chat.hear(one, two, three, until=2)
+        assert (
+            heard[0][0].startswith("qual fica melhor?")
+            and heard[0][0].count("(file: ~/Sol/Do Telegram/") == 2
+        )
+        assert heard[1] == ("e aí?", "3") and len(heard) == 2 and chat.db.fact("telegram") == "3"
+        assert {path.read_text() for path in (chat.files / "Do Telegram").iterdir()} == {"a.jpg", "b.jpg"}
+
+    asyncio.run(life())
+
+
+def test_what_they_send_has_one_place_and_a_name(tmp_path: Path) -> None:
+    chat = Chat(tmp_path)
+    named = {"file_name": "contrato.pdf"}
+
+    async def life() -> None:
+        first = came(1, document=named | {"file_id": "one"})
+        heard = await chat.hear(
+            first,
+            came(2, document=named | {"file_id": "two"}),
+            came(3, document=named | {"file_id": "one"}),  # the same again
+            came(4, video=named | {"file_id": "big"}, caption="vê"),
+            came(5, voice={"file_id": "v.oga"}),
+            came(6, who=99, text="oi"),
+            came(7, text="fim"),
+            until=6,
+        )
+        said = [text for text, _ in heard]
+        assert [text.rsplit("/", 1)[-1] for text in said[:3]] == [
+            "contrato.pdf)",
+            "contrato (2).pdf)",
+            "contrato.pdf)",
+        ]
+        assert "they sent contrato.pdf" in said[3] and "too big" in said[3]
+        assert said[4:] == ["(voice: 5.oga)", "fim"] and (chat.voice / "5.oga").read_text() == "v.oga"
+        assert "stranger" in chat.db.db.execute("SELECT what FROM door").fetchone()[0]
+
+    asyncio.run(life())
+
+
+def test_they_know_when_the_chat_does_not_take_an_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(telegram, "INSIST", (0.0,))
+    chat, told = Chat(tmp_path), list[str]()
+    link = Link(chat.db, WORDS, "America/Sao_Paulo", chat.say)
+
+    async def life() -> None:
+        async def kept(text: str) -> None:
+            told.append(text)
+
+        chat.told, chat.refuse = kept, "an odd"
+        await link._heard({"type": "text", "text": "an odd answer"})
+        await link._heard({"type": "text", "text": "a good one"})
+        assert "too odd" in chat.sent[0]["text"] and chat.sent[1]["text"] == "a good one"
+        assert told == [chat.sent[0]["text"], "a good one"]  # what did not get there was not said
+
+    asyncio.run(life())
+
+
+def test_a_file_goes_from_the_folder_and_from_nowhere_else(tmp_path: Path) -> None:
+    chat, asked = Chat(tmp_path), list[str]()
+    (chat.files / "Propostas").mkdir()
+    (chat.files / "Propostas/final.pptx").write_text("slides")
+    (tmp_path / "keys.json").write_text("secret")
+
+    async def fresh() -> None:
+        asked.append("fresh")
+
+    tools = Tools(
+        chat.db, "America/Sao_Paulo", chat.files, chat.say, chat.file, lambda n: asyncio.sleep(0, ""), fresh
+    )
+
+    async def life() -> None:
+        for path in (
+            "Propostas/final.pptx",
+            "~/Sol/Propostas/final.pptx",
+            "/home/sol/Sol/Propostas/final.pptx",
+        ):
+            assert await tools._call("send_file", {"path": path}) == "Sent."
+        for path in ("../keys.json", "~/keys.json", "nada.pptx"):
+            with pytest.raises(ValueError, match="there is no"):
+                await tools._call("send_file", {"path": path})
+        assert len(chat.sent) == 3 and b'filename="final.pptx"' in chat.sent[0]["raw"]
+        assert "after this turn" in await tools._call("new_conversation", {}) and asked == ["fresh"]
+
+    asyncio.run(life())
+
+
+def test_what_is_said_on_the_laptop_is_in_the_memory_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    memory = tmp_path / "Genius"
+    past = tmp_path / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(memory.resolve()))
+    for folder in (memory, past):
+        folder.mkdir(parents=True)
+
+    def line(kind: str, text: str, **more: Any) -> str:
+        said = {"type": kind, "timestamp": "2026-12-29T18:00:00.000Z", "message": {"content": text}} | more
+        return json.dumps(said) + "\n"
+
+    def look() -> str:
+        script = [sys.executable, str(ROOT / "deploy/laptop_talks.py"), str(memory), "/none", "/none"]
+        env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TZ": "America/Sao_Paulo"}
+        subprocess.run([*script, str(tmp_path / "state"), "Mac"], env=env, check=False)
+        return "".join(note.read_text() for note in memory.rglob("*Mac.md"))
+
+    file, old = past / "one.jsonl", time.time() - 100
+    file.write_text(line("user", "from before") + line("assistant", "ok"))
+    os.utime(file, (old, old))
+    assert look() == ""  # it begins now
+    with file.open("a") as more:
+        more.write(line("user", "o preço agora é 9 mil <system-reminder>x</system-reminder>"))
+        more.write(line("assistant", "Vou abrir o arquivo."))
+        more.write(line("user", "", message={"content": [{"type": "tool_result", "content": "noise"}]}))
+        more.write(line("assistant", "Mudei para 9 mil."))
+    assert look() == ""  # the turn may not be over
+    os.utime(file, (old, old))
+    assert look().endswith("15:00 Them: o preço agora é 9 mil\n\n15:00 Me: Mudei para 9 mil.\n")
+    assert look().count("9 mil") == 2  # once each

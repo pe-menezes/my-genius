@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Any
 from genius.clock import moment, told
 from genius.door import answer, fields, read_body, read_head
 from genius.store import Store
+from genius.wall import opening
 
 LOG = logging.getLogger("tools")
 TEXT = {"type": "string"}
@@ -37,8 +39,8 @@ TOOLS = [
     ),
     tool(
         "send_file",
-        "Send the person a file from ~/outbox. Copy it there first.",
-        {"name": TEXT},
+        "Send the person, in the chat, a file of the folder that the two of you share.",
+        {"path": TEXT | {"description": "Where it is inside that folder"}},
         {"caption": TEXT},
     ),
     tool(
@@ -59,6 +61,12 @@ TOOLS = [
         "and you will ask again. Until you do, a yes on that card still sends the old one.",
         {"request": {"type": "integer"}},
     ),
+    tool(
+        "new_conversation",
+        "Begin a new conversation when they ask for one. This one closes at the end of your turn, and what "
+        "was said in it stays in your memory.",
+        {},
+    ),
     tool("alarms", "What is set on the clock.", {}),
     tool("cancel_alarm", "Take one off the clock.", {"id": {"type": "integer"}}),
 ]
@@ -69,16 +77,17 @@ class Tools:
         self,
         store: Store,
         zone: str,
-        outbox: Path,
+        files: Path,
         say: Callable[[str, str, str], Awaitable[None]],
         send_file: Callable[[Path, str], Awaitable[None]],
         withdraw: Callable[[int], Awaitable[str]],
+        fresh: Callable[[], Awaitable[None]],
     ) -> None:
-        self.store, self.zone, self.outbox = store, zone, outbox.resolve()
-        self.say, self.send_file, self.withdraw = say, send_file, withdraw
+        self.store, self.zone, self.files = store, zone, files.resolve()
+        self.say, self.send_file, self.withdraw, self.fresh = say, send_file, withdraw, fresh
 
-    async def serve(self, host: str, port: int) -> asyncio.Server:
-        return await asyncio.start_server(self._client, host, port, limit=256 * 1024)
+    async def serve(self, path: Path) -> asyncio.Server:
+        return await opening(path, self._client, 256 * 1024)
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -122,9 +131,10 @@ class Tools:
             await self.say(given["text"], given.get("link", ""), given.get("label", ""))
             return "Said."
         if name == "send_file":
-            path = (self.outbox / given["name"]).resolve()
-            if not path.is_relative_to(self.outbox) or not path.is_file():
-                raise ValueError("not a file of ~/outbox")
+            asked = re.sub(rf"^(~|/home/\w+)/{re.escape(self.files.name)}/", "", given["path"])
+            path = (self.files / asked).resolve()
+            if not path.is_relative_to(self.files) or not path.is_file():
+                raise ValueError(f"there is no {asked} in ~/{self.files.name}. Put it there first")
             await self.send_file(path, given.get("caption", ""))
             return "Sent."
         if name in ("remind", "wake_me"):
@@ -137,6 +147,9 @@ class Tools:
             return f"Set as {made}, for {told(due, self.zone)} ({self.zone})."
         if name == "withdraw":
             return await self.withdraw(int(given["request"]))
+        if name == "new_conversation":
+            await self.fresh()
+            return "It begins after this turn. Answer them first."
         if name == "alarms":
             rows = self.store.alarms()
             lines = [f"{r['id']}: {told(r['due'], self.zone)}, {r['mode']}, {r['text']}" for r in rows]

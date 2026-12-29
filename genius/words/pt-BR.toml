@@ -4,6 +4,14 @@ no = "Não"
 open = "Abrir"
 paired = "Pronto, agora eu sei que é você. Pode falar comigo por aqui."
 
+# The folder that the two share, what they send in the chat, and the conversation kept in the memory.
+files = "Arquivos"
+sent = "Do Telegram"
+talks = "Conversas"
+them = "Pessoa"
+me = "Eu"
+hidden = "(parecia uma senha, e não foi guardado)"
+
 # On a card. A long request comes before the buttons, in parts.
 part = "{title} (parte {number} de {parts})"
 above = "O texto inteiro está aqui em cima, em {parts} partes."
@@ -26,6 +34,8 @@ account = "A conta do modelo não está me deixando entrar, e isso não volta so
 limit = "Cheguei ao limite de uso do plano, e ele volta {time}. Guardei a sua mensagem e respondo assim que voltar."
 fell = "Caí duas vezes no meio disso e parei, para não ficar repetindo. Se ainda quiser, me pede de novo."
 trouble = "Travei aqui e não consegui terminar. O erro foi este:"
+refused = "O Telegram não aceitou a minha resposta. O motivo foi este: {why}"
+unread = "Chegou uma mensagem sua que eu não consegui ler. Pode mandar de novo?"
 
 late = "(era {time}, e eu estava fora do ar)"
 hour = "às %Hh%M"

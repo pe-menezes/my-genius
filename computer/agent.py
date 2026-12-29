@@ -10,22 +10,36 @@ import asyncio
 import json
 import os
 import re
+import shutil
+import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-HOME = Path.home()
-STATE = HOME / ".genius"
+HERE, HOME = Path(__file__).resolve().parent, Path.home()
+sys.path.insert(0, str(HERE.parent))
+from computer.talks import Talks  # noqa: E402
+
+STATE, SHARED = HOME / ".genius", Path(os.environ.get("GENIUS_SHARED", "/shared"))
+FOLDER = Path(os.environ.get("GENIUS_FOLDER", str(HOME / "Genius")))  # the memory
+ENGINE = Path(os.environ.get("GENIUS_MEMORY", "/opt/memory"))  # what keeps it, when it is there
+WAYS = {8080: "door.sock", 7071: "tools.sock"}  # what speaks HTTP finds the service here
 LIMIT = 64 * 1024 * 1024
+VOICE = re.compile(r"\(voice: ([\w.-]+)\)$")
 FELL = (
     "(Your computer went off, and what was running stopped. See what is done and go on from there. What "
     "you had just asked outside may be done, even with no answer here: look before you repeat it, and if "
     "you cannot tell, say so. The person is still waiting, and the last thing you write reaches them.)"
 )
 OUT = "(The model was out, and your last turn was cut. What you had done is done. Go on from there.)"
+BEFORE = (
+    "This conversation begins here, but the two of you go on from before. This is the end of what was said, "
+    "as it is in your memory. It is there for you to know, and it was already answered.\n\n{last}"
+)
+ASKED = "They asked for a new conversation. The ones before are in your memory, if they ask about them."
 ACCOUNT = ("authentication_failed", "oauth_org_not_allowed", "billing_error")  # it does not pass by itself
 PASSING = ("overloaded", "server_error", "rate_limit", "unknown", *ACCOUNT)
 TRIES, QUIET = 4, 300  # failures before they hear that the model is out, and how often they hear it
@@ -39,7 +53,7 @@ class Claude:
     """Claude Code, open for as long as the computer is on. A new message reaches it mid-work."""
 
     def __init__(self) -> None:
-        self.session = STATE / "claude"
+        self.session, self.seed = STATE / "claude", STATE / "seed"  # which it is, and how the next begins
         self.run: asyncio.subprocess.Process | None = None
         self.given: dict[str, str] = {}  # handed over, and not yet taken into the conversation
         self.error, self.until = "", 0.0  # of the model: what it last failed with, and when a limit ends
@@ -48,7 +62,11 @@ class Claude:
         command = ["claude", "--print", "--verbose"]
         command += ["--input-format", "stream-json", "--output-format", "stream-json"]
         command += ["--replay-user-messages"]  # it says when it takes each message in
-        command += ["--mcp-config", os.environ.get("GENIUS_MCP", "/shared/mcp.json")]
+        command += ["--mcp-config", str(SHARED / "mcp.json")]
+        if ENGINE.is_dir():
+            command += ["--plugin-dir", str(ENGINE)]
+        if self.seed.exists():  # it is not something they said, so it does not go with their words
+            command += ["--append-system-prompt-file", str(self.seed)]
         command += os.environ.get("CLAUDE_FLAGS", "--permission-mode bypassPermissions").split()
         if self.session.exists():
             command += ["--resume", self.session.read_text().strip()]
@@ -60,7 +78,7 @@ class Claude:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=os.environ.get("GENIUS_FOLDER", str(HOME / "Genius")),
+            cwd=FOLDER,
             limit=LIMIT,
         )
         for mark, text in list(self.given.items()):  # it fell before taking these in
@@ -119,6 +137,8 @@ class Claude:
                     yield {"type": "job_told", "job": job}
             elif kind == "user" and self.given.pop(line.get("uuid", ""), None) is not None:
                 yield {"type": "took", "mark": line["uuid"]}
+            elif kind == "user" and line.get("isSynthetic") and "hook feedback" in str(line["message"])[:120]:
+                yield {"type": "chores"}
             elif kind == "assistant" and not line.get("parent_tool_use_id"):
                 for block in line["message"]["content"]:
                     if block["type"] == "text" and block["text"].strip():
@@ -127,6 +147,9 @@ class Claude:
                         yield {"type": "tool", "name": block["name"]}
             elif kind == "result":
                 error, self.error, why = self.error, "", str(line.get("terminal_reason"))
+                if not line.get("num_turns") and "blocked by hook" in str(line.get("result")):
+                    yield {"type": "stale"}  # the memory does not let this conversation go on
+                    continue
                 if why == "api_error" and error in PASSING:
                     yield self._out(error) | {"over": True}
                     continue
@@ -142,12 +165,17 @@ class Claude:
         until = self.until if self.until > time.time() else 0.0
         return {"type": "out", "why": "account" if error in ACCOUNT else "out", "until": until}
 
-    async def close(self, *, forget: bool = False) -> None:
+    async def renew(self, seed: str, *, burn: bool) -> None:
+        """Close this conversation, and begin the next one with these words. Burned, nothing stays of the
+        ones before: what they asked to forget may be in the middle of any of them."""
+        self.session.unlink(missing_ok=True)
+        self.seed.write_text(seed, encoding="utf-8")
         if self.run and self.run.returncode is None:
             self.run.terminate()
             await self.run.wait()
-        if forget:
-            self.session.unlink(missing_ok=True)
+        self.session.unlink(missing_ok=True)
+        for kept in ("projects", "file-history") if burn else ():
+            shutil.rmtree(HOME / ".claude" / kept, ignore_errors=True)
 
 
 HARNESSES = {"claude": Claude}
@@ -194,6 +222,9 @@ class Speech:
         elif kind == "tool":
             self.begun = True
             self.held.clear()
+        elif kind == "chores":  # it had answered, and what comes now is between it and its memory
+            out, self.held = (self.held if self.asked else []), []
+            self.asked, self.begun = False, True
         elif kind == "job":
             self.jobs[event["job"]] = self.asked
         elif kind == "job_ended":
@@ -230,11 +261,63 @@ class Speech:
             self.falls = 0
 
 
+class Ears:
+    """The program that hears, at hand only while they use it: it takes seconds to open and two gigabytes
+    to keep."""
+
+    def __init__(self) -> None:
+        own = f"{sys.executable} {HERE / 'hear.py'} --serve"
+        self.command = os.environ.get("GENIUS_HEAR", own).split()
+        self.run: asyncio.subprocess.Process | None = None
+        self.turn = asyncio.Lock()
+        self.used = 0.0
+
+    async def hear(self, name: str) -> tuple[str, str]:
+        """The words of a voice note, and how to hand them to the assistant."""
+        try:
+            async with self.turn:
+                said = await self._ask(SHARED / "voice" / Path(name).name)
+        except (OSError, ValueError) as error:
+            said = {"error": type(error).__name__}
+        words = str(said.get("text", ""))
+        if why := said.get("error"):
+            return "", f"(they sent a voice note, and it could not be heard: {why})"
+        if not words:
+            return "", "(they sent a voice note, and nobody speaks in it)"
+        sure = "by voice, and hard to hear, so some of it may be wrong" if said.get("doubt") else "by voice"
+        return words, f"({sure}) {words}"
+
+    async def _ask(self, path: Path) -> dict[str, Any]:
+        if self.run is None or self.run.returncode is not None:
+            pipe, nowhere = asyncio.subprocess.PIPE, asyncio.subprocess.DEVNULL
+            self.run = await asyncio.create_subprocess_exec(
+                *self.command, stdin=pipe, stdout=pipe, stderr=nowhere, limit=LIMIT
+            )
+        assert self.run.stdin and self.run.stdout
+        self.run.stdin.write(f"{path}\n".encode())
+        await self.run.stdin.drain()
+        said: dict[str, Any] = json.loads(await self.run.stdout.readline())
+        self.used = time.time()
+        return said
+
+    async def rest(self, after: float = 900) -> None:
+        while True:
+            await asyncio.sleep(60)
+            idle = not self.turn.locked() and time.time() - self.used > after
+            if idle and self.run and self.run.returncode is None:
+                self.run.terminate()
+
+
 class Agent:
     def __init__(self) -> None:
         self.harness = HARNESSES[os.environ.get("HARNESS", "claude")]()
         STATE.mkdir(exist_ok=True)
-        self.speech = Speech(STATE / "waiting")
+        self.speech, self.ears = Speech(STATE / "waiting"), Ears()
+        self.talks = Talks(FOLDER, SHARED / "names.json", ENGINE)
+        self.hearing: set[asyncio.Task[None]] = set()
+        self.next = ""  # why a new conversation begins as soon as this one is quiet: asked, or forgot
+        self.turning = self.renewing = False  # a turn is going on, or this conversation is being closed
+        self.stale = 0  # how many times in a row the memory did not let a conversation go on
         self.out: asyncio.StreamWriter | None = None
         self.unsent: list[dict[str, Any]] = []
         self.sending = asyncio.Lock()
@@ -293,11 +376,22 @@ class Agent:
             self.again.cancel()
             self.again = None
 
+    async def begin_again(self) -> None:
+        """A new conversation: where they left off, when it was the memory that closed this one."""
+        forgot, self.next, self.renewing = self.next == "forgot", "", True
+        self.ready.clear()
+        seed = BEFORE.format(last=self.talks.last()) if forgot else ASKED
+        await self.harness.renew(seed, burn=forgot)
+
     async def speak(self) -> None:
         """Pass on what the harness says, and open it again if it falls."""
         falls = 0
         while True:
+            begins = not self.harness.session.exists() and not self.harness.seed.exists()
+            if begins and (last := self.talks.last()):  # it lost the conversation, and the memory did not
+                self.harness.seed.write_text(BEFORE.format(last=last), encoding="utf-8")
             await self.harness.open()
+            self.renewing = self.turning = False
             if self.speech.asked and not self.harness.given:
                 if self.speech.fell():
                     await self.harness.tell(str(uuid4()), FELL)
@@ -306,6 +400,14 @@ class Agent:
             self.ready.set()
             async for event in self.harness.events():
                 kind = event["type"]
+                if kind in ("took", "text", "tool", "job_told", "idle", "stale"):
+                    self.turning = kind not in ("idle", "stale")
+                if kind == "tool" and event["name"].endswith("memory_forget"):
+                    self.next = "forgot"
+                elif kind == "stale":
+                    self.next, self.stale = "forgot", self.stale + 1
+                elif kind == "idle":
+                    self.stale = 0
                 if kind == "took":
                     message = self.marks.pop(event["mark"], None)
                     if message:
@@ -322,8 +424,13 @@ class Agent:
                 for text in self.speech.hear(event):
                     await self.send({"type": "text", "text": text})
                 await self.show()
+                quiet = kind == "stale" or (kind == "idle" and not self.speech.jobs)
+                if quiet and self.next and self.stale < 3:
+                    await self.begin_again()
                 if kind == "closed":
                     self.ready.clear()
+                    if self.renewing:
+                        break
                     falls += 1
                     if falls == 2:
                         await self.send(
@@ -331,7 +438,26 @@ class Agent:
                         )
                     break
                 falls = 0
-            await asyncio.sleep(min(2**falls, 60))
+            if not self.renewing:
+                await asyncio.sleep(min(2**falls, 60))
+
+    async def hand(self, message: dict[str, Any]) -> None:
+        """Something for the harness: their words, their tap on a card, or an event of the service."""
+        mark, theirs, text = str(uuid4()), message["origin"] == "person", str(message["text"])
+        self.marks[mark] = {"type": "took", "id": message["id"], "origin": message["origin"]}
+        if theirs:
+            self.wrote, kept = time.time(), text
+            await self.show()
+            if voice := VOICE.search(text):
+                words, heard = await self.ears.hear(voice[1])
+                before = text[: voice.start()]
+                kept, text = f"{before}🎤 {words or heard}", before + heard
+            self.talks.add("them", kept)
+        await self.ready.wait()
+        if message["origin"] != "event":
+            await self.harness.loosen()
+        await self.harness.tell(mark, text if theirs else f"<event>{text}</event>")
+        await self.show()
 
     async def listen(self, reader: asyncio.StreamReader) -> None:
         while line := await reader.readline():
@@ -341,31 +467,33 @@ class Agent:
                 if came in self.known:
                     continue  # the line dropped and it came again, but the harness has it
                 self.known.add(came)
-                await self.ready.wait()
-                mark, theirs = str(uuid4()), message["origin"] == "person"
-                self.marks[mark] = {"type": "took", "id": message["id"], "origin": message["origin"]}
-                self.wrote = time.time() if theirs else self.wrote
-                if message["origin"] != "event":
-                    await self.harness.loosen()
-                text = message["text"]
-                await self.harness.tell(mark, text if theirs else f"<event>{text}</event>")
-                await self.show()
+                if message["origin"] == "said":  # it did reach them, and this is how the memory knows
+                    self.talks.add("me", message["text"], message["at"])
+                    await self.send({"type": "took", "id": message["id"]})
+                elif VOICE.search(message["text"]):  # to hear it takes a while, and what comes next goes on
+                    self.hearing.add(hearing := asyncio.create_task(self.hand(message)))
+                    hearing.add_done_callback(self.hearing.discard)
+                else:
+                    await self.hand(message)
             elif message["type"] == "stop":
                 await self.harness.stop()
                 if self.again:  # nothing is running, and it would start again by itself
                     self.speech.forget()
                     self.is_back()
             elif message["type"] == "fresh":
-                self.speech.forget()
-                self.is_back()
-                await self.harness.close(forget=True)
+                self.next = self.next or "asked"
+                if not self.turning and not self.renewing:
+                    self.speech.forget()
+                    self.is_back()
+                    await self.begin_again()
 
     async def main(self) -> None:
-        speaking = asyncio.create_task(self.speak())
-        host, _, port = os.environ.get("GENIUS_LINK", "genius:7070").partition(":")
-        while not speaking.done():
+        for port, name in WAYS.items():
+            await asyncio.start_server(way(SHARED / "run" / name), "127.0.0.1", port, limit=LIMIT)
+        speaking, resting = asyncio.create_task(self.speak()), asyncio.create_task(self.ears.rest())
+        while not speaking.done() and not resting.done():
             try:
-                reader, self.out = await asyncio.open_connection(host, int(port), limit=LIMIT)
+                reader, self.out = await asyncio.open_unix_connection(SHARED / "run/link.sock", limit=LIMIT)
                 await self.send({"type": "busy" if self.busy else "idle"})
                 await self.listen(reader)
             except OSError:
@@ -373,6 +501,32 @@ class Agent:
             self.out = None
             await asyncio.sleep(1)
         speaking.result()
+
+
+Client = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
+
+
+def way(path: Path) -> Client:
+    """This computer has no network. What speaks HTTP in it goes through a file, to the service."""
+
+    async def carry(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with suppress(OSError):
+            up, out = await asyncio.open_unix_connection(path, limit=LIMIT)
+            await asyncio.gather(pour(reader, out), pour(up, writer), return_exceptions=True)
+            out.close()
+        writer.close()
+
+    return carry
+
+
+async def pour(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while data := await reader.read(256 * 1024):
+            writer.write(data)
+            await writer.drain()
+    finally:
+        with suppress(OSError):
+            writer.write_eof()
 
 
 if __name__ == "__main__":

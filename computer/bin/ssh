@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""What the engine of the memory finds when it calls `ssh`. This computer has no network and no key: the
+only place it can go is the door to the notes, a socket file, with the git command that it was given."""
+
+import os
+import socket
+import sys
+import threading
+
+DOOR = os.environ.get("GENIUS_NOTES", "/shared/run/notes.sock")
+
+
+def command(words: list[str]) -> str:
+    """What comes after the options and the address."""
+    rest = iter(words)
+    for word in rest:
+        if word in ("-o", "-F", "-p"):
+            next(rest, None)
+        elif not word.startswith("-"):
+            return " ".join(rest)
+    return ""
+
+
+def main() -> int:
+    if "-G" in sys.argv or not (asked := command(sys.argv[1:])):
+        return 1  # it asks how connections are shared here. They are not
+    door = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        door.connect(DOOR)
+    except OSError as error:
+        print(f"ssh: connect to the notes: {error}", file=sys.stderr)
+        return 255
+    door.sendall(asked.encode() + b"\n")
+
+    def hand() -> None:
+        while data := os.read(0, 65536):
+            door.sendall(data)
+        door.shutdown(socket.SHUT_WR)
+
+    threading.Thread(target=hand, daemon=True).start()
+    while data := door.recv(65536):
+        os.write(1, data)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

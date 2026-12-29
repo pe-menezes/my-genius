@@ -1,23 +1,20 @@
-# One person: the service, which has the keys, and the computer, which has no other way out.
+# One person: the service, which has the keys, and the computer, which has no network. They meet in one
+# folder, with the doors of the service and the files that the person shares with the assistant.
 services:
   genius:
     build: {context: .., dockerfile: genius/Dockerfile}
     restart: always
     environment: [TELEGRAM_TOKEN, TELEGRAM_API]
     volumes: ["data:/data", "shared:/shared"]
-    networks: [inside, outside]
   computer:
     build: {context: .., dockerfile: computer/Dockerfile}
     restart: always
     depends_on: [genius]
     environment: [TZ, HARNESS, CLAUDE_CODE_OAUTH_TOKEN]
     volumes: ["home:/home/sol", "shared:/shared"]
-    networks: [inside]
+    network_mode: none
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 1024
     mem_limit: 4g
 volumes: {data: {}, shared: {}, home: {}}
-networks:
-  inside: {internal: true}
-  outside: {}

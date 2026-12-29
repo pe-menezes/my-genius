@@ -1,13 +1,33 @@
 #!/bin/bash
-# Trust the door, which is the only way out, and open the harness.
+# Put the assistant's computer in order and open the harness. It has no network: the way out is a door of
+# the service, a socket file that `agent.py` brings to this address.
 set -euo pipefail
-until [ -s /shared/ca/ca.pem ]; do sleep 1; done
+umask 000 # what it leaves in the folder they share, they can change
+until [ -s /shared/ca/ca.pem ] && [ -s /shared/names.json ]; do sleep 1; done
+name() { python3 -c 'import json, sys; print(json.load(open("/shared/names.json"))[sys.argv[1]])' "$1"; }
+
 cat /etc/ssl/certs/ca-certificates.crt /shared/ca/ca.pem > "$HOME/.ca.pem"
 export NODE_EXTRA_CA_CERTS=/shared/ca/ca.pem SSL_CERT_FILE=$HOME/.ca.pem REQUESTS_CA_BUNDLE=$HOME/.ca.pem \
   CURL_CA_BUNDLE=$HOME/.ca.pem GIT_SSL_CAINFO=$HOME/.ca.pem PIP_CERT=$HOME/.ca.pem
-export HTTPS_PROXY=http://genius:8080 HTTP_PROXY=http://genius:8080 NO_PROXY=genius,localhost,127.0.0.1
+export HTTPS_PROXY=http://127.0.0.1:8080 HTTP_PROXY=http://127.0.0.1:8080 NO_PROXY=localhost,127.0.0.1
 export https_proxy=$HTTPS_PROXY http_proxy=$HTTP_PROXY no_proxy=$NO_PROXY
-mkdir -p "$HOME/Genius" "$HOME/.claude"
-ln -sfn /shared/inbox "$HOME/inbox"; ln -sfn /shared/outbox "$HOME/outbox"
-cp /opt/computer/HOUSE.md "$HOME/.claude/CLAUDE.md"
+export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 # one memory, and it is the person's
+GENIUS_LANGUAGE=$(name language)
+export GENIUS_LANGUAGE PATH=/opt/computer/bin:$PATH
+
+files=$(name files) talks=$(name talks) memory=$HOME/Genius
+mkdir -p "$memory/.claude" "$HOME/.claude"
+[ -e "$HOME/$files" ] || ln -s "/shared/$files" "$HOME/$files"
+sed -e "s|~/FILES|~/$files|" -e "s|TALKS/|$talks/|" /opt/computer/HOUSE.md > "$HOME/.claude/CLAUDE.md"
+
+# The memory is one more copy of the notes of this person, and the engine keeps it in step with the others.
+engine=${GENIUS_MEMORY:-/opt/memory}/scripts/juntar.py
+if [ -f "$engine" ]; then
+  [ -f "$memory/.claude/memoria-config.json" ] || cp /opt/computer/memory.json "$memory/.claude/memoria-config.json"
+  chmod -R go-w "$memory/.claude"
+  until python3 "$engine" passada --pasta "$memory" | grep -vq nao_ligada; do
+    python3 "$engine" ligar --pasta "$memory" --hub notes@genius:notes && break
+    sleep 5
+  done
+fi
 exec python3 -u /opt/computer/agent.py

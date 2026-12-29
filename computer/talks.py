@@ -1,0 +1,75 @@
+"""The conversation, kept in the memory: one note a day with what they said and what reached them.
+
+It is what makes the assistant one on every computer of the person. The notes travel, so what was said in
+the chat is there when they open the folder on their laptop, and a new conversation here begins knowing
+the last one. To forget something said is to take it out of a note, like anything else in the memory.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+from contextlib import suppress
+from pathlib import Path
+
+NAMES = {
+    "talks": "Talks",
+    "them": "Them",
+    "me": "Me",
+    "hidden": "(it looked like a password, and was not kept)",
+}
+
+
+PASSWORD = re.compile(
+    r"(\b(?:senha|password|passcode|contraseña|pin|cvv)\b[^\n]*?(?:[:=]|\bé|\bis|\bes)\s*)(\S+)", re.I
+)
+
+
+class Talks:
+    def __init__(self, memory: Path, names: Path, engine: Path, place: str = "") -> None:
+        self.memory, self.names, self.engine = memory, names, engine
+        self.place = f" {place}" if place else ""  # each computer writes in a note of its own
+
+    def add(self, who: str, text: str, at: float | None = None) -> None:
+        """One more thing said, by `them` or by `me`. With no memory there is nowhere to keep it."""
+        if not self.memory.is_dir() or not text.strip():
+            return
+        words, when = self._words(), time.localtime(at)
+        day = time.strftime("%Y-%m-%d", when) + self.place
+        note = self.memory / words["talks"] / f"{day}.md"
+        note.parent.mkdir(exist_ok=True)
+        new = "" if note.exists() else f"# {day}\n"
+        with note.open("a", encoding="utf-8") as file:
+            said = self._clean(text.strip(), words["hidden"])
+            file.write(f"{new}\n{time.strftime('%H:%M', when)} {words[who]}: {said}\n")
+
+    def last(self, size: int = 8000) -> str:
+        """The end of what was said, today and in the days before, as far as it fits."""
+        text = ""
+        notes = (self.memory / self._words()["talks"]).glob("????-??-??*.md")
+        for note in sorted(notes, key=lambda note: (note.name[:10], note.stat().st_mtime), reverse=True)[:7]:
+            text = note.read_text(encoding="utf-8") + (f"\n{text}" if text else "")
+            if len(text) > size:
+                break
+        return text if len(text) <= size else text[text.find("\n", len(text) - size) + 1 :]
+
+    def _words(self) -> dict[str, str]:
+        with suppress(OSError, ValueError):
+            given: dict[str, str] = json.loads(self.names.read_text(encoding="utf-8"))
+            return NAMES | given
+        return NAMES
+
+    def _clean(self, text: str, hidden: str) -> str:
+        """No password in the memory. The engine knows how a key, a card and such look, and a note with one
+        would not travel."""
+        text = PASSWORD.sub(rf"\1{hidden}", text)
+        if not (scripts := self.engine / "scripts").is_dir():
+            return text
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from juntar import linhas_com_segredo  # type: ignore[import-not-found,unused-ignore]
+
+        secret = {line.decode("utf-8", "replace") for line in linhas_com_segredo(text.encode())}
+        return "\n".join(hidden if line in secret else line for line in text.splitlines())

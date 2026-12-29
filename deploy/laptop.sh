@@ -6,17 +6,34 @@
 #   laptop.sh off ~/Files                           stop. The files stay where they are
 #
 # With MEMORY=~/Genius WAY=~/.genius NAMES=names.json, what is said to the assistant in the folder of the memory
-# goes into the memory too, as what is said in the chat does.
+# goes into the memory too, as what is said in the chat does, and what was said in the chat is here in a minute.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:?on or off}; folder=${2:?the folder}; name=$(basename "$folder")
 label=my-genius.files.$name; agent=$HOME/Library/LaunchAgents/$label.plist; state=$HOME/.local/state/my-genius/$name
 launchctl bootout "gui/$UID/$label" 2>/dev/null || true
-if [ "$what" = off ]; then rm -f "$agent"; echo "off. $folder stays as it is"; exit; fi
+apart() { [ ! -f "$1" ] || sed -i '' '/# my-genius, one way/,/# my-genius, until here/d' "$1"; }
+if [ "$what" = off ]; then
+  [ ! -f "$state/way" ] || apart "$(cat "$state/way")"
+  rm -f "$agent"; echo "off. $folder stays as it is"; exit
+fi
 
 config=${3:?the ssh configuration of the notes}; host=$(awk 'tolower($1) == "host" {print $2; exit}' "$config")
 rclone=$(command -v rclone) || { echo "it needs rclone (brew install rclone)"; exit 1; }
 mkdir -p "$folder" "$state/gone"
+# To open the way takes nine trips to the server, which is three seconds from far away, and at the beginning of a
+# conversation the memory has five to get what was said in the chat. So the round of each minute keeps the way
+# open, and the memory goes by it.
+apart "$config"; echo "$config" > "$state/way"
+cat >> "$config" <<W
+  # my-genius, one way
+  ControlMaster auto
+  ControlPath /tmp/my-genius-%C
+  ControlPersist 90
+  ServerAliveInterval 5
+  ServerAliveCountMax 2
+  # my-genius, until here
+W
 # A file that never changes, on both sides. Without it a round stops: the folder is not the one it was.
 echo "This folder is the same on your computer and on your assistant's." > "$folder/.same-folder"
 touch -t 202601010000 "$folder/.same-folder"
@@ -26,7 +43,8 @@ if [ "${MEMORY:-}" ]; then
   cp "$here/computer/talks.py" "$state/talks/computer/"; cp "${NAMES:?}" "$state/names.json"
   engine=$(sed -n 's/^engine=//p' "${WAY:?}/bin/gate.conf")
   talks="/usr/bin/python3 '$state/talks/deploy/laptop_talks.py' '$MEMORY' '$engine' '$state/names.json' '$state/talks.json' Mac"
-  talks="$talks >/dev/null 2>&1 && '$WAY/bin/gate' run codex-send >/dev/null 2>&1"
+  talks="pass=codex-fetch; $talks >/dev/null 2>&1 && pass=codex-send
+'$WAY/bin/gate' run \$pass >/dev/null 2>&1 </dev/null"
 fi
 cat > "$state/run.sh" <<R
 #!/bin/bash
@@ -35,7 +53,7 @@ cat > "$state/run.sh" <<R
 # deleted or changed there, stays for thirty days in $state/gone.
 export RCLONE_CONFIG=/dev/null RCLONE_SFTP_SERVER_COMMAND=my-genius-files RCLONE_SFTP_SHELL_TYPE=none
 export RCLONE_SFTP_KNOWN_HOSTS_FILE=none # it is ssh that knows the server, by the configuration of the notes
-export RCLONE_SFTP_DISABLE_HASHCHECK=true RCLONE_SFTP_SSH='ssh -F $config -o ControlMaster=auto -o ControlPersist=90 -o ControlPath=/tmp/my-genius-%C $host'
+export RCLONE_SFTP_DISABLE_HASHCHECK=true RCLONE_SFTP_SSH='ssh -F $config $host'
 round=("$rclone" bisync "$folder" ":sftp:/files" --workdir "$state" --resilient --recover --max-lock 2m \\
   --compare size,modtime --conflict-resolve newer --conflict-loser num --conflict-suffix outra \\
   --max-delete 100 --backup-dir1 "$state/gone/\$(date +%F-%H%M)" \\

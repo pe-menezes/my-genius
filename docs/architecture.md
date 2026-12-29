@@ -164,6 +164,9 @@ for the memory this computer is one more computer of the person, and nothing of 
 - **The way in** (`genius/notes.py`) takes two git commands, and a history that only moves forward. Nothing
   that happens in the computer can take from the person what they had already taught. The engine calls `ssh`,
   and here `ssh` is twenty lines that go to that door (`computer/bin/ssh`), so there is no key either.
+- **On the laptop** the engine meets the others at each thing they say, and gives it five seconds. From far away
+  that is not enough to open a way to the server, and the assistant there did not know what had just been said in
+  the chat. So `deploy/laptop.sh` keeps the way open and brings the notes once a minute, with nobody talking.
 - **The conversation is in it.** `computer/talks.py` keeps one note a day with what they said and what did reach
   them. That is what makes it one assistant: what was said in the chat is there on the laptop, and a
   conversation that begins here begins knowing the last one.

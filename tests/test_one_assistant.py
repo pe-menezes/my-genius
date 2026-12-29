@@ -129,6 +129,21 @@ def test_the_conversation_is_a_note_a_day_and_the_next_one_begins_from_it(tmp_pa
     assert "12 mil" not in talks.last(60) and talks.last(60).endswith("bom dia\n")
 
 
+def test_a_memory_that_takes_nothing_does_not_stop_the_chat(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk = Desk(short, monkeypatch)
+    (short / "Genius/Talks").write_text("a file, where the folder should be")
+
+    async def life() -> None:
+        await desk.link.tell("person", "bom dia", "1")
+        await desk.until("bom dia")
+        await asyncio.sleep(0.1)
+        assert desk.store.unheard() == []
+
+    desk.run(life)
+
+
 @with_engine
 def test_a_password_said_in_the_chat_is_not_kept(tmp_path: Path) -> None:
     talks = Talks(tmp_path, tmp_path / "none", ENGINE)

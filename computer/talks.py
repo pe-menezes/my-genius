@@ -43,11 +43,14 @@ class Talks:
         words, when = self._words(), time.localtime(at)
         day = time.strftime("%Y-%m-%d", when) + self.place
         note = self.memory / words["talks"] / f"{day}.md"
-        note.parent.mkdir(exist_ok=True)
-        new = "" if note.exists() else f"# {day}\n"
-        with note.open("a", encoding="utf-8") as file:
-            said = self._clean(text.strip(), words["hidden"])
-            file.write(f"{new}\n{time.strftime('%H:%M', when)} {words[who]}: {said}\n")
+        said = self._clean(text.strip(), words["hidden"])
+        try:
+            note.parent.mkdir(exist_ok=True)
+            new = "" if note.exists() else f"# {day}\n"
+            with note.open("a", encoding="utf-8") as file:
+                file.write(f"{new}\n{time.strftime('%H:%M', when)} {words[who]}: {said}\n")
+        except OSError as error:  # a full disk is not a reason to leave them with no answer
+            print(f"not kept in the talks: {type(error).__name__}", flush=True)
 
     def last(self, size: int = 8000) -> str:
         """The end of what was said, today and in the days before, as far as it fits."""

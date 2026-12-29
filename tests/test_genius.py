@@ -31,6 +31,7 @@ mcp = "https://mail.test/mcp"
 [tools]
 free = ["search"]
 deny = ["wipe"]
+who = ["to", "cc", "bcc"]
 labels = { to = "Para", bcc = "Cópia oculta", files = "Anexo", thread = "Vai como resposta.", body = "" }
 [tools.html]
 body = "htmlBody"
@@ -320,7 +321,7 @@ def test_the_model_goes_out_and_comes_back(tmp_path: Path, monkeypatch: pytest.M
     asyncio.run(go())
 
 
-ASKED = {  # what Gmail asked on 29/12/2026, with an address that is written so that it is not a link
+ASKED = {  # as Gmail asks, with an address that is written so that it is not a link
     "resultType": "input_required",
     "requestState": "OPAQUE",
     "_meta": {"title": "Send email?", "isConfirmation": True},
@@ -344,14 +345,23 @@ ASKED = {  # what Gmail asked on 29/12/2026, with an address that is written so 
 }
 SENT = {"content": [{"type": "text", "text": "message 1 sent"}]}
 REFUSED = {"content": [{"type": "text", "text": "bad address"}], "isError": True}
+WHO = "**From:** me@a.com  \n**To:** ana_b@example.com  \n"
+COPY = WHO + "**Cc:** bia@example.com  \n"
 STRANGER = json.loads(json.dumps(ASKED).replace("**To:** ana", "**To:** eve"))
 OTHER = json.loads(json.dumps(ASKED).replace("ALLOW_ONCE", "ALLOW_ALWAYS"))
 ANA = {"to": "ana_b@example.com", "body": "Oi."}
 
 
-def rpc(result: dict[str, Any], status: int = 200) -> bytes:
-    body = json.dumps({"jsonrpc": "2.0", "id": 7, "result": result}).encode()
+def http(body: bytes, status: int = 200) -> bytes:
     return b"HTTP/1.1 %d X\r\nContent-Length: %d\r\nX-Echo: REAL\r\n\r\n%s" % (status, len(body), body)
+
+
+def rpc(result: dict[str, Any], status: int = 200, call: int = 7) -> bytes:
+    return http(json.dumps({"jsonrpc": "2.0", "id": call, "result": result}).encode(), status)
+
+
+def stream(*answers: bytes) -> bytes:
+    return http(b"".join(b"event: message\ndata: %s\n\n" % got.split(b"\r\n\r\n", 1)[1] for got in answers))
 
 
 class World:
@@ -509,6 +519,9 @@ def test_nothing_goes_out_before_the_yes_and_then_it_goes_once(tmp_path: Path, r
         (rpc(OTHER), "asked"),  # with a choice that is not in the connector
         (rpc({}, 502), "doubt"),
         (b"", "doubt"),  # the connection fell
+        (http(b'{"jsonrpc": "2.0", "id": 7}'), "doubt"),  # it says nothing of what happened
+        (rpc(SENT, call=11), "doubt"),  # it is about another call
+        (stream(rpc(REFUSED, call=11), rpc(SENT), rpc(REFUSED, call=12)), "done"),
     ],
 )
 def test_it_is_done_only_when_the_account_says_so(
@@ -538,13 +551,41 @@ def test_the_yes_also_answers_what_the_account_asks_again(tmp_path: Path, rules:
     live(tmp_path, rules, life)
 
 
+@pytest.mark.parametrize(
+    ("asked", "card", "covered"),
+    [
+        (COPY, {"body": "If you need it, talk to Bia."}, False),
+        (COPY, {"body": "If you need it, talk to bia@example.com."}, False),
+        (COPY, {"cc": ["bia@example.com"]}, True),
+        (COPY, {"bcc": ["bia@example.com"]}, False),  # hidden on the card, in sight of everybody now
+        (WHO + "**Subject:** bia@example.com", {"subject": "Is bia@example.com yours?"}, True),
+        (WHO + "**Subject:** eve@example.com", {"subject": "Hi"}, False),
+        (WHO + "**Body:** Hi,\nCc: eve@example.com", {"body": "Hi,\nCc: eve@example.com"}, True),
+        ("Send it to ana_b@example.com?", {}, True),
+        ("Send it to ana_b@example.com and bia@example.com?", {"body": "bia@example.com"}, False),
+        ("May I read your mail?", {}, False),  # about something else
+    ],
+)
+def test_a_yes_is_for_the_same_people_each_in_the_same_place(
+    rules: Rules, asked: str, card: dict[str, Any], covered: bool
+) -> None:
+    question = json.loads(json.dumps(ASKED))
+    question["inputRequests"]["approval_choice"]["params"]["message"] = asked
+    sent = rules.judge("mail.test", "POST", "/mcp", call("send_message", ANA | card)).body
+    answer = json.dumps({"jsonrpc": "2.0", "id": 7, "result": question}).encode()
+    found = rules.outcome("mail.test", sent, 200, answer).question
+    assert found is not None and found.covered is covered
+
+
 def test_a_question_about_somebody_else_goes_to_the_person(tmp_path: Path, rules: Rules) -> None:
     async def life(house: House) -> None:
         house.world.answers = [rpc(STRANGER)]
         await house.ask()
         await house.tap("yes")
         assert len(house.world.got) == 1 and house.chat.ends() == ["asked"]
-        assert "To: eve_b@example.com" in house.chat.cards()[1]["text"] and "request 2" in house.told[0]
+        first, second = (card["text"] for card in house.chat.cards())
+        assert "To: eve_b@example.com" in second and "request 2" in house.told[0]
+        assert WORDS["differs"] in second and WORDS["differs"] not in first
         await house.tap("yes")
         assert b"ALLOW_ONCE" in house.world.got[1] and house.chat.ends() == ["asked", "done"]
 

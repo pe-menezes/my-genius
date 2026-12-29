@@ -5,6 +5,7 @@ mcp = "https://mail.test/mcp"
 
 [tools]
 free = ["search", "archive"]
+who = ["to", "cc", "bcc"]
 titles = { send_message = "Mandar este e-mail?" }
 labels = { to = "Para", subject = "Assunto", body = "" }
 html = { body = "htmlBody" }

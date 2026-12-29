@@ -282,7 +282,7 @@ class Door:
         try:
             answer = (await self._carry(asked, "sent after the ok")).means
             how, text = answer.how, answer.text[:4000]
-            if how == "asked" and answer.question:  # it names someone who was not on the card
+            if how == "asked" and answer.question:  # and not about what was on the card
                 asked["body"] = answer.question.body.decode("latin1")
                 title = answer.question.title or row["title"]
                 more = self._hold(title, "", answer.question.text, asked, "")

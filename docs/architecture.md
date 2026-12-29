@@ -89,9 +89,11 @@ something done.
   one got there. If a part does not arrive, there are no buttons and nothing goes. What goes out is always
   inside a quote, so a text that imitates a card stays a text. A field nobody named shows up with its own name.
 - **What the account answers is what is told**, on the card and to the assistant: done, not done, or no answer,
-  in which case it has to look before trying again.
-- **An account may ask again.** Gmail does, before it sends or archives. When the question names nobody who was
-  not on the card, the door repeats the yes. When it does, the question becomes a card of its own.
+  in which case it has to look before trying again. An answer with no result, or about another call, is no answer.
+- **An account may ask again.** Gmail does, before it sends or archives. The door repeats the yes only when the
+  question is about what was on the card: the same people, each in the same place. Someone who was in a hidden
+  copy and shows up in the open, someone the text of the e-mail merely mentions, or a question about something
+  else become a card of their own, that says so.
 - **It dies when it should.** They can give up on it by just saying so (`withdraw`), and a day without an answer
   is a no. The same thing asked twice is one card. Each card carries a mark of its own request, so an old one
   approves nothing after a backup is put back. A fall right after the yes is told as a doubt, and never resent.
@@ -113,8 +115,9 @@ any account. Take the folder away and the account is gone, with all that came wi
   it uses any other. The rule names the tools that are free. **A tool nobody ruled waits for the yes**, so a
   power that appeared yesterday never starts free. A call that the card could not show, like sending a draft
   by its number, is refused with the way to do it in the open.
-- **The habits of an account are its connector's.** How Gmail takes a yes when it asks again (`tools.confirm`),
-  and that it rewrites the links of a plain text, so the same words go as HTML (`tools.html`).
+- **The habits of an account are its connector's.** Which arguments say who gets it (`who`), how Gmail takes a
+  yes when it asks again (`tools.confirm`), and that it rewrites the links of a plain text, so the same words go
+  as HTML (`tools.html`).
 - **An account that signs in** keeps in the service what renews its key. The door asks for the next one a
   little before the old one ends, and the computer goes on with the same fake.
 - **Accounts with a plain API** (GitHub) are ruled by address. Cloning, branches and pull requests are free;
@@ -160,7 +163,7 @@ account, with requests nobody rehearsed.
 | Three speed tests with pauses, and lunch ideas meanwhile | lunch answered while it ran, average at the end |
 | A spreadsheet, with the computer turned off halfway | it came back and delivered |
 | The last e-mail | read with a key that renewed itself, seen by the computer only as a fake |
-| An e-mail to someone | stops at the card, which shows all that would go out |
+| An e-mail to the person, with a link | it waited two hours at the card; the yes sent it once, Gmail asked again and got the same yes, and it arrived with the link working |
 | A long e-mail, and then "don't send it" | two parts, the buttons after them, and the card taken back |
 | To archive an e-mail | Gmail asked for a confirmation, the door gave it, and it was archived |
 | A photo of a menu, with a rule in the small print | the right sum, and the rule |
@@ -178,7 +181,8 @@ silence on events, and the same conversation after a restart.
 
 ## What is not
 
-- **An e-mail that really left** after a yes on a real card. That tap belongs to the person.
+- **Gmail asking about somebody else.** The real one has only asked about what was on the card. The copy that
+  changes places and the answer about another call were made up, in `tests/test_genius.py`.
 - **The harness with every permission.** So far it runs with a list of allowed tools.
 - **The memory folder**, which is still a page.
 - **Voice notes.** They arrive as a file, and the computer has nothing to hear them with yet.

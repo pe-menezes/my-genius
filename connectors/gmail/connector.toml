@@ -11,6 +11,9 @@ free = [
   "label_message", "unlabel_message", "update_message_labels", "untrash_thread", "untrash_message",
   "unmark_thread_spam", "unmark_message_spam",
 ]
+# Who gets it. Google's own question uses these same names, and it is about what the person approved only
+# when it puts each one where the card did.
+who = ["to", "cc", "bcc"]
 titles = { send_message = "Mandar este e-mail?", trash_thread = "Pôr na lixeira?", trash_message = "Pôr na lixeira?", create_filter = "Criar este filtro?" }
 
 [tools.labels]

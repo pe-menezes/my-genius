@@ -160,6 +160,8 @@ class Telegram:
     def _face(self, ask: sqlite3.Row) -> str:
         above, facts, text = self._above(ask), ask["facts"], ask["text"]
         lines = [f"<b>{escape(ask['title'])}</b>"]
+        if not ask["same"]:  # the account asks, and not the assistant
+            lines += ["", escape(self.words["differs"])]
         if above and length(facts) > HEAD:
             facts = f"{pieces(facts, HEAD)[0]}…"
         if facts:

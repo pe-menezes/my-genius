@@ -18,7 +18,8 @@ from typing import Any, Literal
 
 Act = Literal["pass", "ask", "deny"]
 How = Literal["done", "failed", "doubt", "asked"]
-ADDRESS = re.compile(r"[\w.+%-]+@[\w-]+(?:\.[\w-]+)+")
+ADDRESS = re.compile(r"[\w.+%-]{1,64}@[\w-]+(?:\.[\w-]+)+")
+LABEL = re.compile(r"\W*(\w+(?: \w+)*)\W*:")
 SPACES = re.compile(r"^ +| {2,}", re.M)
 
 
@@ -40,7 +41,7 @@ class Question:
     title: str
     text: str
     body: bytes
-    covered: bool  # it names nobody the person did not see
+    covered: bool  # the yes was for this too
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ class Connector:
     deny: frozenset[str] = frozenset()
     titles: dict[str, str] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
+    who: tuple[str, ...] = ()
     instead: dict[str, str] = field(default_factory=dict)
     html: dict[str, str] = field(default_factory=dict)
     confirm: dict[str, str] = field(default_factory=dict)
@@ -94,6 +96,7 @@ class Connector:
             deny=frozenset(tools.get("deny", ())),
             titles=dict(tools.get("titles", {})),
             labels=dict(tools.get("labels", {})),
+            who=tuple(tools.get("who", ())),
             instead=dict(tools.get("instead", {})),
             html=dict(tools.get("html", {})),
             confirm=dict(tools.get("confirm", {})),
@@ -108,6 +111,27 @@ class Connector:
                 for r in raw.get("http", ())
             ),
         )
+
+    def covers(self, question: str, given: dict[str, Any]) -> bool:
+        """Whether the yes to a request also answers what its account asks about it. Whoever the question
+        names has to be on the card in that very place: `Cc: bia@...` only when Bia was in `cc`. Under a
+        label that is no place, like a subject, it may be anyone the request names, and the text that goes
+        out may name anybody. A question that names nobody of the card is about something else."""
+        card = {place: addresses(plain(given.get(place, ""))) for place in self.who}
+        everyone = {address for place in card.values() for address in place}
+        anywhere, met = addresses("\n".join(map(plain, given.values()))), set[str]()
+        for line in question.splitlines():
+            label = LABEL.match(line)
+            place = label[1].lower() if label else ""
+            if label and self.labels.get(place) == "":
+                break
+            if place == "from":  # that is the person
+                continue
+            found = addresses(line)
+            if not found <= (card.get(place, anywhere) if label else everyone):
+                return False
+            met |= found
+        return not everyone or bool(met & everyone)
 
 
 def on(host: str, hosts: tuple[str, ...]) -> bool:
@@ -157,10 +181,8 @@ def clear(text: str) -> str:
     return "".join(letter for letter in text if unicodedata.category(letter) != "Cf").replace("**", "")
 
 
-def named(text: str) -> set[str]:
-    """Everyone a text names, but for who it comes from."""
-    lines = [line for line in clear(text).splitlines() if not line.lower().startswith("from:")]
-    return {address.lower() for address in ADDRESS.findall("\n".join(lines))}
+def addresses(text: str) -> set[str]:
+    return {address.lower() for address in ADDRESS.findall(text)}
 
 
 def parsed(body: bytes) -> dict[str, Any] | None:
@@ -179,12 +201,11 @@ def parsed(body: bytes) -> dict[str, Any] | None:
     return message if isinstance(message, dict) else None
 
 
-def spoken(data: bytes) -> dict[str, Any] | None:
-    """The JSON-RPC answer inside a reply, that comes alone or as the last of a stream of events."""
-    if (message := parsed(data)) is not None:
-        return message
-    events = [parsed(line[5:]) for line in data.splitlines() if line.startswith(b"data:")]
-    return next((event for event in reversed(events) if event and event.keys() & {"result", "error"}), None)
+def spoken(data: bytes, call: Any) -> dict[str, Any] | None:
+    """The JSON-RPC answer to this very call, that comes alone or inside a stream of events."""
+    lines = [data, *(line[5:] for line in data.splitlines() if line.startswith(b"data:"))]
+    answers = (message for message in map(parsed, lines) if message and message.keys() & {"result", "error"})
+    return next((message for message in answers if message.get("id") == call), None)
 
 
 class Rules:
@@ -243,7 +264,7 @@ class Rules:
         return Verdict(act, title, facts, text, call, ready, hashlib.sha256(same).hexdigest())
 
     def outcome(self, host: str, sent: bytes, status: int, data: bytes) -> Outcome:
-        """What an answer means. Only the account saying so makes something done."""
+        """What an answer means. Only the account saying so, about this very call, makes something done."""
         text, asked = data.decode("utf-8", "replace"), parsed(sent)
         if status >= 500:
             return Outcome("doubt", f"it answered {status}")
@@ -251,11 +272,11 @@ class Rules:
             return Outcome("failed", f"{status} {text}")
         if asked is None or asked.get("method") != "tools/call":
             return Outcome("done", text)
-        message = spoken(data)
-        if message is None or not isinstance(result := message.get("result", {}), dict):
-            return Outcome("doubt", "it answered something unreadable")
+        message = spoken(data, asked.get("id")) or {}
         if error := message.get("error"):
             return Outcome("failed", str(error.get("message", error) if isinstance(error, dict) else error))
+        if not isinstance(result := message.get("result"), dict):
+            return Outcome("doubt", f"what came does not answer this call: {text}")
         content = [block for block in result.get("content") or [] if isinstance(block, dict)]
         words = "\n".join(str(block["text"]) for block in content if "text" in block)
         if result.get("resultType", "complete") != "complete" or "inputRequests" in result:
@@ -266,20 +287,21 @@ class Rules:
 
     def _question(self, host: str, asked: dict[str, Any], result: dict[str, Any]) -> Question | None:
         """The question, when its connector says which answer is a yes and the account does take it."""
-        known = next((c.confirm for c in self.connectors if c.mcp and on(host, c.hosts)), {})
+        connector = next((c for c in self.connectors if c.mcp and on(host, c.hosts)), None)
         requests = result.get("inputRequests") or {}
-        if not known or set(requests) != set(known):
+        if connector is None or not connector.confirm or set(requests) != set(connector.confirm):
             return None
         said, answers = [], {}
-        for key, yes in known.items():
+        for key, yes in connector.confirm.items():
             form = requests[key].get("params") or {}
             choices = ((form.get("requestedSchema") or {}).get("properties") or {}).get(key) or {}
             if yes not in choices.get("enum", ()):
                 return None
             said.append(str(form.get("message", "")))
             answers[key] = {"action": "accept", "content": {key: yes}}
-        title, text = str((result.get("_meta") or {}).get("title") or ""), "\n\n".join(said).strip()
+        title = clear(str((result.get("_meta") or {}).get("title") or ""))
+        text = clear("\n\n".join(said).strip())
         params = asked["params"] | {"requestState": result.get("requestState"), "inputResponses": answers}
         body = json.dumps(asked | {"params": params}, ensure_ascii=False).encode()
-        shown = json.dumps(asked["params"]["arguments"], ensure_ascii=False)
-        return Question(clear(title), clear(text), body, named(f"{title}\n{text}") <= named(shown))
+        covered = connector.covers(f"{title}\n{text}", asked["params"]["arguments"])
+        return Question(title, text, body, covered)

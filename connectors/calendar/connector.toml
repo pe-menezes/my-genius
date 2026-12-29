@@ -7,6 +7,7 @@ mcp = "https://calendarmcp.googleapis.com/mcp/v1"
 
 [tools]
 free = ["list_calendars", "list_events", "get_event", "search_events", "suggest_time"]
+who = ["attendees"]
 titles = { create_event = "Marcar?", update_event = "Mudar este compromisso?", delete_event = "Apagar este compromisso?", respond_to_event = "Responder a este convite?" }
 labels = { summary = "O quê", title = "O quê", startTime = "Começa", endTime = "Termina", start = "Começa", end = "Termina", location = "Onde", attendees = "Convidados", description = "" }
 

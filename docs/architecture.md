@@ -163,6 +163,7 @@ the same conversation after a restart.
 
 1. Done: one person, one chat, a real model and Gmail. Requests that nobody planned for.
 2. The server, with voice notes and the memory folder.
-3. Events, from Gmail and Calendar first. This is when it starts to speak first.
-4. The person's browser, passwords and the sites with a sign in.
-5. The other accounts, the backup, the second harness.
+3. The accounts, complete: Gmail, Calendar, the person's finance program and GitHub, so that it can develop software.
+4. It speaks first: events from the accounts and from WhatsApp, repeating reminders and to-dos.
+5. The browser in the person's hand, passwords, the sites with a sign in, and the panel.
+6. The move from the old assistant, with the backup. The second harness comes after.

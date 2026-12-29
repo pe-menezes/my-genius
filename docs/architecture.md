@@ -89,7 +89,7 @@ something done.
   one got there. If a part does not arrive, there are no buttons and nothing goes. What goes out is always
   inside a quote, so a text that imitates a card stays a text. A field nobody named shows up with its own name.
 - **What the account answers is what is told**, on the card and to the assistant: done, not done, or no answer,
-  in which case it has to look before trying again. An answer with no result, or about another call, is no answer.
+  in which case it has to look before trying again. An answer that is empty, or about another call, is no answer.
 - **An account may ask again.** Gmail does, before it sends or archives. The door repeats the yes only when the
   question is about what was on the card: the same people, each in the same place. Someone who was in a hidden
   copy and shows up in the open, someone the text of the e-mail merely mentions, or a question about something

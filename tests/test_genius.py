@@ -520,6 +520,7 @@ def test_nothing_goes_out_before_the_yes_and_then_it_goes_once(tmp_path: Path, r
         (rpc({}, 502), "doubt"),
         (b"", "doubt"),  # the connection fell
         (http(b'{"jsonrpc": "2.0", "id": 7}'), "doubt"),  # it says nothing of what happened
+        (rpc({}), "doubt"),  # nor does this
         (rpc(SENT, call=11), "doubt"),  # it is about another call
         (stream(rpc(REFUSED, call=11), rpc(SENT), rpc(REFUSED, call=12)), "done"),
     ],

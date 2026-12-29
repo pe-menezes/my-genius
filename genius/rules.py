@@ -283,6 +283,8 @@ class Rules:
             question = self._question(host, asked, result)
             about = f"{question.title} {question.text}" if question else json.dumps(result)
             return Outcome("asked", about, question)
+        if not result.keys() & {"content", "structuredContent"}:
+            return Outcome("doubt", f"what came does not say what happened: {text}")
         return Outcome("failed" if result.get("isError") else "done", words or json.dumps(result))
 
     def _question(self, host: str, asked: dict[str, Any], result: dict[str, Any]) -> Question | None:

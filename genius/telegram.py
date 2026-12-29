@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import urllib.error
 import urllib.request
 from collections.abc import Awaitable, Callable
@@ -24,16 +25,12 @@ from uuid import uuid4
 from genius.store import Store
 
 LOG = logging.getLogger("telegram")
+Heard = Callable[[str, str], Awaitable[None]]  # the words, and which message they came in
+Tapped = Callable[[int, str, int, bool], Awaitable[bool]]  # which request, its mark, the card, and the answer
 API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
 FILES = ("voice", "audio", "document", "video", "video_note", "animation")
-INSIST = (
-    1.0,
-    2.0,
-    5.0,
-    10.0,
-    20.0,
-    40.0,
-)  # an answer may be the only copy, so a bad connection is not the end of it
+INSIST = (1.0, 2.0, 5.0, 10.0, 20.0, 40.0)  # and then every 40 s: an answer may be the only copy
+ROOM, HEAD, PARTS = 3500, 700, 10  # of the 4096 a message holds, so that what we add still fits
 MARKS = (
     (re.compile(r"^#{1,6} +(.+?) *#*$", re.M), r"<b>\1</b>"),
     (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), r"<b>\1</b>"),
@@ -41,7 +38,13 @@ MARKS = (
     (re.compile(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])"), r"<i>\1</i>"),
     (re.compile(r"(?<!\w)_(?=\S)([^_\n]+?)(?<=\S)_(?!\w)"), r"<i>\1</i>"),
     (re.compile(r"^( *)[-*+] +", re.M), r"\1• "),
+    (re.compile(r"((?:^&gt;.*(?:\n|$))+)", re.M), lambda found: quotation(found[1])),
 )
+
+
+def quotation(lines: str) -> str:
+    inside = re.sub(r"^&gt; ?", "", lines, flags=re.M)
+    return f"<blockquote>{inside.rstrip()}</blockquote>" + ("\n" if lines.endswith("\n") else "")
 
 
 class Refused(OSError):
@@ -53,11 +56,19 @@ class Refused(OSError):
         self.wait = float((about.get("parameters") or {}).get("retry_after", 0))
 
 
+def length(text: str) -> int:
+    """As Telegram counts it, where an emoji is two."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
 def pieces(text: str, size: int = 4000) -> list[str]:
     """Cut a long answer at the end of a paragraph, of a line or of a word, in that order."""
     out = []
-    while len(text) > size:
-        cut = next((c for mark in ("\n\n", "\n", " ") if (c := text.rfind(mark, size // 2, size)) > 0), size)
+    while length(text) > size:
+        end = size
+        while (over := length(text[:end]) - size) > 0:
+            end -= (over + 1) // 2
+        cut = next((c for mark in ("\n\n", "\n", " ") if (c := text.rfind(mark, end // 2, end)) > 0), end)
         out.append(text[:cut])
         text = text[cut:].lstrip()
     return [*out, text] if text.strip() else out
@@ -90,40 +101,76 @@ class Telegram:
     def __init__(self, token: str, code: str, store: Store, inbox: Path, words: dict[str, str]) -> None:
         self._token, self.code, self.store, self.inbox, self.words = token, code, store, inbox, words
         self.owner = int(store.fact("owner") or 0)
+        self._turn = asyncio.Lock()  # what takes more than one message goes together, and in order
 
     # Sending
     async def say(self, text: str, link: str = "", label: str = "") -> None:
         parts = pieces(text)
-        for number, part in enumerate(parts, 1):
-            message: dict[str, Any] = {"chat_id": self.owner, "link_preview_options": {"is_disabled": True}}
-            if link.startswith("https://") and number == len(parts):
-                button = {"text": label or self.words["open"], "url": link}
-                message["reply_markup"] = {"inline_keyboard": [[button]]}
-            try:
-                await self._deliver("sendMessage", message | {"text": dressed(part), "parse_mode": "HTML"})
-            except Refused as error:  # better plain than not at all
-                LOG.warning("said it plain: %s", error)
-                await self._deliver("sendMessage", message | {"text": part})
+        async with self._turn:
+            for number, part in enumerate(parts, 1):
+                more: dict[str, Any] = {}
+                if link.startswith("https://") and number == len(parts):
+                    button = {"text": label or self.words["open"], "url": link}
+                    more = {"reply_markup": {"inline_keyboard": [[button]]}}
+                try:
+                    await self._write(dressed(part), more)
+                except Refused as error:  # better plain than not at all
+                    LOG.warning("said it plain: %s", error)
+                    await self._write(escape(part, quote=False), more)
+
+    async def _write(self, html: str, more: dict[str, Any] | None = None) -> int:
+        message = {"chat_id": self.owner, "text": html, "parse_mode": "HTML"}
+        message["link_preview_options"] = {"is_disabled": True}
+        return int((await self._deliver("sendMessage", message | (more or {})))["message_id"])
 
     async def typing(self) -> None:
         with suppress(OSError):
             await self._call("sendChatAction", {"chat_id": self.owner, "action": "typing"})
 
-    async def card(self, ask_id: int, title: str, detail: str) -> None:
-        """The whole request, as it will go out. If it does not fit, it says so and shows the start."""
-        shown = detail if len(detail) < 3500 else f"{detail[:3400]}\n\n{self.words['cut']}"
-        buttons = [
-            {"text": self.words["yes"], "callback_data": f"yes:{ask_id}"},
-            {"text": self.words["no"], "callback_data": f"no:{ask_id}"},
-        ]
-        await self._deliver(
-            "sendMessage",
-            {
-                "chat_id": self.owner,
-                "text": f"{title}\n\n{shown}".strip(),
-                "reply_markup": {"inline_keyboard": [buttons]},
-            },
-        )
+    # Asking. The words of the Genius are bare, and the ones that go out are always inside a quote, so that
+    # nothing written there passes for the card.
+    async def show(self, ask: sqlite3.Row) -> int:
+        """The whole request, as it will go out, and the buttons only after the last of it has got there."""
+        above = self._above(ask)
+        if len(above) > PARTS:
+            raise ValueError(f"it takes {len(above)} messages, and nobody reads that: put it in a file")
+        async with self._turn:
+            for number, part in enumerate(above, 1):
+                title = self.words["part"].format(title=ask["title"], number=number, parts=len(above))
+                await self._write(f"<b>{escape(title)}</b>\n<blockquote>{escape(part)}</blockquote>")
+            data = f"{ask['id']}:{ask['mark']}"
+            buttons = [
+                {"text": self.words[said], "callback_data": f"{said}:{data}"} for said in ("yes", "no")
+            ]
+            return await self._write(self._face(ask), {"reply_markup": {"inline_keyboard": [buttons]}})
+
+    async def mark(self, ask: sqlite3.Row) -> None:
+        """The same card, with no buttons, saying how it ended."""
+        if ask["card"]:
+            text = f"{self._face(ask)}\n\n<b>{escape(self.words['was_' + ask['state']])}</b>"
+            edit = {"chat_id": self.owner, "message_id": ask["card"], "text": text, "parse_mode": "HTML"}
+            await self._deliver("editMessageText", edit)
+
+    @staticmethod
+    def _above(ask: sqlite3.Row) -> list[str]:
+        """What does not fit beside the buttons, and so goes before them."""
+        whole = f"{ask['facts']}\n\n{ask['text']}".strip()
+        return pieces(whole, ROOM) if length(ask["title"] + whole) > ROOM else []
+
+    def _face(self, ask: sqlite3.Row) -> str:
+        above, facts, text = self._above(ask), ask["facts"], ask["text"]
+        lines = [f"<b>{escape(ask['title'])}</b>"]
+        if above and length(facts) > HEAD:
+            facts = f"{pieces(facts, HEAD)[0]}…"
+        if facts:
+            lines += ["", escape(facts)]
+        if text and not above:
+            lines += [f"<blockquote>{escape(text)}</blockquote>"]
+        if above:
+            lines += ["", escape(self.words["above"].format(parts=len(above)))]
+        if ask["again"]:
+            lines += ["", escape(self.words["again"])]
+        return "\n".join(lines)
 
     async def file(self, path: Path, caption: str = "") -> None:
         mark = uuid4().hex
@@ -139,8 +186,8 @@ class Telegram:
     # Hearing
     async def listen(
         self,
-        heard: Callable[[str], Awaitable[None]],
-        tapped: Callable[[int, bool], Awaitable[str]],
+        heard: Heard,
+        tapped: Tapped,
     ) -> None:
         while True:
             after = int(self.store.fact("telegram") or 0)
@@ -151,30 +198,24 @@ class Telegram:
                 await asyncio.sleep(3)
                 continue
             for update in updates:
-                # Written down before it is handled: a crash may lose one update, never repeat a tap.
-                self.store.fact("telegram", str(update["update_id"]))
                 try:
                     await self._update(update, heard, tapped)
-                except (OSError, KeyError, ValueError) as error:
+                except sqlite3.Error:
+                    raise
+                except Exception as error:  # one bad update is not the end of the others
                     LOG.warning("update dropped: %s", type(error).__name__)
+                # Only now: after a fall it comes again, and neither a message nor a tap counts twice.
+                self.store.fact("telegram", str(update["update_id"]))
 
     async def _update(
         self,
         update: dict[str, Any],
-        heard: Callable[[str], Awaitable[None]],
-        tapped: Callable[[int, bool], Awaitable[str]],
+        heard: Heard,
+        tapped: Tapped,
     ) -> None:
         if tap := update.get("callback_query"):
-            if tap["from"]["id"] != self.owner:
-                return
-            said, _, ask_id = tap["data"].partition(":")
-            state = await tapped(int(ask_id), said == "yes")
-            await self._call("answerCallbackQuery", {"callback_query_id": tap["id"]})
-            shown = self.words.get(f"was_{state}", state)
-            card = tap["message"]
-            text = f"{card.get('text', '')}\n\n{shown}"
-            edit = {"chat_id": self.owner, "message_id": card["message_id"], "text": text}
-            await self._call("editMessageText", edit)
+            if tap["from"]["id"] == self.owner:
+                await self._tap(tap, tapped)
             return
         message = update.get("message")
         if not message or message["chat"]["type"] != "private":
@@ -188,10 +229,23 @@ class Telegram:
         if quoted := (message.get("reply_to_message") or {}).get("text"):
             text = f"(answering your “{quoted[:300]}”) {text}"
         await self.typing()
-        if path := await self._download(message):
-            text = f"{text}\n(file: ~/inbox/{path.name})".strip()
-        if text:
-            await heard(text)
+        try:
+            if path := await self._download(message):
+                text = f"{text}\n(file: ~/inbox/{path.name})"
+        except OSError as error:  # they should hear about it, and Telegram hands over up to 20 MB
+            text = f"{text}\n(they sent a file and it did not get here: {error})"
+        if text := text.strip():
+            await heard(text, str(update["update_id"]))
+
+    async def _tap(self, tap: dict[str, Any], tapped: Tapped) -> None:
+        said, ask_id, mark = [*tap["data"].split(":"), "", ""][:3]
+        card = tap["message"]["message_id"]
+        known = ask_id.isdigit() and await tapped(int(ask_id), mark, card, said == "yes")
+        with suppress(OSError):  # an old tap has nobody left to answer
+            told = {} if known else {"text": self.words["was_unknown"], "show_alert": True}
+            await self._call("answerCallbackQuery", {"callback_query_id": tap["id"]} | told)
+        if not known:
+            await self._call("editMessageReplyMarkup", {"chat_id": self.owner, "message_id": card})
 
     async def _pair(self, message: dict[str, Any]) -> None:
         """The first one to say the code is the person, for good. After twenty misses it stops listening."""
@@ -226,11 +280,14 @@ class Telegram:
         with urllib.request.urlopen(url, timeout=120) as reply:
             return bytes(reply.read())
 
-    async def _deliver(self, method: str, data: dict[str, Any] | bytes, *, kind: str = "") -> None:
-        for pause in INSIST:
+    async def _deliver(self, method: str, data: dict[str, Any] | bytes, *, kind: str = "") -> Any:
+        """Until Telegram takes it, or does not want it."""
+        tries = 0
+        while True:
+            pause = INSIST[min(tries, len(INSIST) - 1)]
+            tries += 1
             try:
-                await self._call(method, data, kind=kind, wait=60)
-                return
+                return await self._call(method, data, kind=kind, wait=60)
             except Refused as error:
                 if error.code != 429 and error.code < 500:
                     raise
@@ -238,7 +295,6 @@ class Telegram:
             except OSError as error:
                 LOG.warning("%s, again in %ss", error, pause)
             await asyncio.sleep(pause)
-        await self._call(method, data, kind=kind, wait=60)
 
     async def _call(
         self, method: str, data: dict[str, Any] | bytes, *, kind: str = "", wait: int = 30

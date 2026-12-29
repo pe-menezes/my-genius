@@ -41,7 +41,7 @@ async def main() -> None:
     )
     person = tomllib.loads((data / "person.toml").read_text(encoding="utf-8"))
     zone, language = person["zone"], person.get("language", "pt-BR")
-    words = tomllib.loads((HERE / "words" / f"{language}.toml").read_text(encoding="utf-8"))
+    words: dict[str, str] = tomllib.loads((HERE / "words" / f"{language}.toml").read_text(encoding="utf-8"))
     for folder in ("inbox", "outbox", "ca"):
         (shared / folder).mkdir(parents=True, exist_ok=True)
     (shared / "outbox").chmod(0o777)  # the one place where the computer writes for us
@@ -53,26 +53,26 @@ async def main() -> None:
 
     store = Store(data / "genius.db")
     chat = Telegram(os.environ["TELEGRAM_TOKEN"], person["code"], store, shared / "inbox", words)
-    link = Link(store, words, chat.say)
+    link = Link(store, words, zone, chat.say)
     door = Door(
         Authority(data, shared / "ca"),
         keys,
         rules,
         store,
-        chat.card,
-        lambda text: link.tell("event", text),
-        patience=float(os.environ.get("GENIUS_PATIENCE", "25")),
+        chat.show,
+        chat.mark,
+        lambda text, there: link.tell("answer" if there else "event", text),
         reroute=json.loads(os.environ.get("GENIUS_REROUTE", "{}")),
     )
-    tools = Tools(store, zone, shared / "outbox", chat.say, chat.file)
+    tools = Tools(store, zone, shared / "outbox", chat.say, chat.file, door.withdraw)
 
-    async def heard(text: str) -> None:
+    async def heard(text: str, came: str) -> None:
         if text == "/stop":
             await link.stop()
         elif text == "/new":
             await link.fresh()
         else:
-            await link.tell("person", text)
+            await link.tell("person", text, came)
 
     async def typing() -> None:
         while True:
@@ -80,8 +80,13 @@ async def main() -> None:
                 await chat.typing()
             await asyncio.sleep(4)
 
-    async def expired(ask_id: int, title: str) -> None:
-        await link.tell("event", f"Nobody answered request {ask_id} ({title}) in a day. It did not go out.")
+    async def tidy() -> None:
+        while True:
+            await door.expire()
+            await asyncio.sleep(60)
+
+    def late(due: float) -> str:
+        return words["late"].format(time=clock.spoken(due, zone, words))
 
     doors = [
         await door.serve("0.0.0.0", 8080),
@@ -91,11 +96,11 @@ async def main() -> None:
     async with asyncio.TaskGroup() as group:
         for server in doors:
             group.create_task(server.serve_forever())
+        group.create_task(door.recover())
         group.create_task(chat.listen(heard, door.decide))
         group.create_task(typing())
-        group.create_task(
-            clock.run(store, chat.say, lambda text: link.tell("event", f"Alarm: {text}"), expired)
-        )
+        group.create_task(tidy())
+        group.create_task(clock.run(store, chat.say, lambda text: link.tell("event", f"Alarm: {text}"), late))
 
 
 if __name__ == "__main__":

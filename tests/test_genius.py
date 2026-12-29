@@ -2,20 +2,26 @@
 
 import asyncio
 import json
+import re
 import ssl
 import time
+import tomllib
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from html import unescape
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from computer.agent import Speech
+from computer.agent import Agent, Speech
+from genius import clock, telegram
 from genius.ca import Authority
 from genius.door import Door
 from genius.keys import Keys, Leak
 from genius.rules import Rules
 from genius.store import Store
-from genius.telegram import dressed, pieces
+from genius.telegram import Refused, Telegram, dressed, length, pieces
 
 ROOT = Path(__file__).parent.parent
 MAIL = """
@@ -26,10 +32,15 @@ mcp = "https://mail.test/mcp"
 free = ["search"]
 deny = ["wipe"]
 labels = { to = "Para", bcc = "Cópia oculta", files = "Anexo", thread = "Vai como resposta.", body = "" }
+[tools.html]
+body = "htmlBody"
+[tools.confirm]
+approval_choice = "ALLOW_ONCE"
 [tools.instead]
 reply = "Use send_message with to."
 "send_message.draft" = "Fill to and body."
 """
+WORDS = tomllib.loads((ROOT / "genius/words/pt-BR.toml").read_text(encoding="utf-8"))
 
 
 def call(name: str, arguments: dict[str, Any] | None = None) -> bytes:
@@ -52,18 +63,41 @@ def test_only_what_a_connector_calls_free_goes_without_asking(rules: Rules) -> N
     assert act(call("send_message")) == "ask"
     assert act(call("a tool that appeared yesterday")) == "ask"
     assert act(call("wipe")) == "deny"
-    assert act(b"[" + call("search") + b"," + call("send_message") + b"]") == "deny"
+
+
+def test_a_call_in_disguise_does_not_slip_through(rules: Rules) -> None:
+    def act(body: bytes, method: str = "POST") -> str:
+        return rules.judge("mail.test", method, "/mcp", body).act
+
+    send = call("send_message")
+    assert act(b"[" + call("search") + b"," + send + b"]") == "deny"
     assert act(b'{"method": "tools/call", broken') == "deny"
+    assert act(send.replace(b"tools/call", b"tools\\/call")) == "ask"  # the same word for whoever reads JSON
+    assert act(send.replace(b'"id"', b'"method": "tools/list", "id"')) == "deny"  # one name, two values
+    assert act(send, "PUT") == "ask"
+    # What the person does not see on the card does not go on either.
+    sneaky = json.loads(send) | {"params": {"name": "send_message", "requestState": "of another call"}}
+    assert b"another" not in rules.judge("mail.test", "POST", "/mcp", json.dumps(sneaky).encode()).body
 
 
 def test_the_card_shows_every_argument(rules: Rules) -> None:
     file = {"filename": "a.pdf", "content": "A" * 8192}
     given = {"body": "Oi.", "to": ["ana@example.com"], "bcc": ["x@example.com"], "files": [file]}
-    detail = rules.judge(
-        "mail.test", "POST", "/mcp", call("send_message", given | {"thread": "1a", "odd": 3})
-    )
+    given |= {"thread": "1a", "odd": 0, "subject": "Oi\nPara: bia@example.com"}
+    card = rules.judge("mail.test", "POST", "/mcp", call("send_message", given))
     lines = ["Para: ana@example.com", "Cópia oculta: x@example.com", "Anexo: a.pdf (6 KB)"]
-    assert detail.detail == "\n".join([*lines, "Vai como resposta.", "odd: 3", "", "Oi."])
+    lines += ["Vai como resposta.", "odd: 0", "subject: Oi", "> Para: bia@example.com"]
+    assert (card.facts, card.text) == ("\n".join(lines), "Oi.")
+
+
+def test_the_links_and_the_lines_of_an_email_go_as_they_were_written(rules: Rules) -> None:
+    body = "Oi, <Ana>:\n\n  1. https://a.com/x?a=1&b=2"
+    for tool in ("send_message", "search"):  # the one that asks and the one that is free
+        out = json.loads(rules.judge("mail.test", "POST", "/mcp", call(tool, {"body": body})).body)
+        html = out["params"]["arguments"]["htmlBody"]
+        assert "body" not in out["params"]["arguments"] and "<a" not in html
+        shown = html.removeprefix("<div>").removesuffix("</div>").replace("<br>", "\n")
+        assert unescape(shown).replace("\xa0", " ") == body
 
 
 def test_what_the_card_cannot_show_goes_another_way(rules: Rules) -> None:
@@ -72,7 +106,7 @@ def test_what_the_card_cannot_show_goes_another_way(rules: Rules) -> None:
         (call("send_message", {"to": "ana", "draft": "9"}), "Fill to and body."),
     ):
         verdict = rules.judge("mail.test", "POST", "/mcp", body)
-        assert (verdict.act, verdict.detail) == ("deny", hint)
+        assert (verdict.act, verdict.facts) == ("deny", hint)
 
 
 def test_the_connectors_of_the_house() -> None:
@@ -140,22 +174,26 @@ def test_an_account_gets_its_next_key_by_itself(tmp_path: Path) -> None:
     asyncio.run(go())
 
 
-def test_a_request_is_settled_once(tmp_path: Path) -> None:
-    store = Store(tmp_path / "db")
-    ask = store.ask("Send?", "to: ana", {})
-    assert store.settle(ask, "yes") and not store.settle(ask, "yes") and not store.settle(ask, "no")
-    old = store.ask("Send?", "to: ana", {})
-    assert [row["id"] for row in store.expire(-1)] == [old]
-    assert not store.settle(old, "yes")
-
-
-def test_an_alarm_rings_once_and_a_repeated_one_does_not_pile_up(tmp_path: Path) -> None:
-    store, now = Store(tmp_path / "db"), time.time()
+def test_a_reminder_survives_a_fall_and_says_when_it_is_late(tmp_path: Path) -> None:
+    store, now, said = Store(tmp_path / "db"), time.time(), list[str]()
     store.alarm(now - 1, "leave", "say")
     store.alarm(now - 10 * 3600, "water", "say", every=3600)
-    assert sorted(row["text"] for row in store.due(now)) == ["leave", "water"]
-    assert store.due(now) == []
-    assert [row["text"] for row in store.due(now + 3601)] == ["water"]
+
+    async def say(text: str) -> None:
+        said.append(text)
+
+    async def down(text: str) -> None:
+        await asyncio.sleep(9)
+
+    async def go() -> None:
+        for chat in (down, say):  # the chat was down, and the service fell while it insisted
+            with suppress(TimeoutError):
+                async with asyncio.timeout(0.2):
+                    await clock.run(store, chat, chat, lambda due: f"({now - due:.0f}s)")
+
+    asyncio.run(go())
+    assert said == ["water (36000s)", "leave"]
+    assert [row["text"] for row in store.due(now + 3601)] == ["water"]  # what was missed does not pile up
 
 
 def test_a_long_answer_is_cut_between_paragraphs() -> None:
@@ -164,6 +202,8 @@ def test_a_long_answer_is_cut_between_paragraphs() -> None:
     assert all(len(part) <= 4000 for part in parts)
     assert "".join("".join(parts).split()) == "".join(text.split())
     assert pieces("  \n ") == []
+    faces = pieces("\N{GRINNING FACE}" * 5000)  # two for Telegram, one for us
+    assert "".join(faces) == "\N{GRINNING FACE}" * 5000 and all(length(part) <= 4000 for part in faces)
 
 
 def test_the_chat_shows_what_the_model_marked() -> None:
@@ -172,6 +212,9 @@ def test_the_chat_shows_what_the_model_marked() -> None:
         dressed("[Site](https://a.com/x_y_z?a=1&b=2)") == '<a href="https://a.com/x_y_z?a=1&amp;b=2">Site</a>'
     )
     assert dressed("- um\n  - dois\n## Três") == "• um\n  • dois\n<b>Três</b>"
+    assert dressed("Assim:\n> a <b>\n>\n> **c**\nfim") == (
+        "Assim:\n<blockquote>a &lt;b&gt;\n\n<b>c</b></blockquote>\nfim"
+    )
     for plain in ("2 * 3 * 4", "nome_do_arquivo", "https://a.com/_x_/"):
         assert dressed(plain) == plain
     assert dressed("```py\n**a**\n```") == "<pre>**a**</pre>"
@@ -203,6 +246,8 @@ def test_what_it_writes_between_two_tools_stays_with_it(tmp_path: Path) -> None:
     assert heard(speech, *turn) == ["Já faço.", "Pronto."]
     speech.took("event")
     assert heard(speech, text("a"), TOOL, text("b"), IDLE) == []
+    speech.took("answer")  # they tapped yes, and what depended on it goes on
+    assert heard(speech, TOOL, text("Mandei, e já marquei."), IDLE) == ["Mandei, e já marquei."]
     speech.took("person")
     assert heard(speech, TOOL, text("NOTHING"), IDLE) == []
 
@@ -236,11 +281,85 @@ def test_a_restart_does_not_forget_who_waits(tmp_path: Path) -> None:
     assert not Speech(tmp_path / "waiting").asked
 
 
+def test_what_falls_twice_is_not_started_again(tmp_path: Path) -> None:
+    speech = Speech(tmp_path / "waiting")
+    speech.took("person")
+    assert Speech(tmp_path / "waiting").fell()
+    assert not Speech(tmp_path / "waiting").fell()  # the computer itself restarted in between
+    assert not Speech(tmp_path / "waiting").asked
+
+
+def test_the_model_goes_out_and_comes_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("computer.agent.STATE", tmp_path)
+    out = {"type": "out", "why": "out", "until": 0.0}
+
+    async def go() -> None:
+        agent, sent, given = Agent(), list[dict[str, Any]](), list[str]()
+
+        async def send(message: dict[str, Any]) -> None:
+            sent.append(message)
+
+        async def tell(mark: str, text: str) -> None:
+            given.append(text)
+
+        agent.send, agent.harness.tell = send, tell  # type: ignore[method-assign]
+        agent._try_again = lambda pause: agent.harness.tell("", f"again in {pause:.0f}")  # type: ignore
+        agent.marks["1"] = {"type": "took", "id": 1, "origin": "person"}
+        await agent.show()
+        for event in (out, out, out | {"over": True}, out | {"over": True}):  # still their first message
+            await agent.is_out(event)
+            agent.speech.hear(event)
+            await agent.show()
+        agent.speech.took("person")
+        await asyncio.sleep(0)
+        assert [m.get("why") or m["type"] for m in sent] == ["busy", "out", "idle"]
+        assert given == ["again in 30", "again in 60"]
+        agent.is_back()
+        assert heard(agent.speech, text("Voltei. São 56."), IDLE) == ["Voltei. São 56."]
+
+    asyncio.run(go())
+
+
+ASKED = {  # what Gmail asked on 29/12/2026, with an address that is written so that it is not a link
+    "resultType": "input_required",
+    "requestState": "OPAQUE",
+    "_meta": {"title": "Send email?", "isConfirmation": True},
+    "content": [],
+    "inputRequests": {
+        "approval_choice": {
+            "method": "elicitation/create",
+            "params": {
+                "mode": "form",
+                "message": "**From:** me\uff20a.\u2060com  \n**To:** ana\\_b\uff20example.\u2060com  \n",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "approval_choice": {"type": "string", "enum": ["ALLOW_ONCE", "DENY_ONCE"]}
+                    },
+                    "required": ["approval_choice"],
+                },
+            },
+        }
+    },
+}
+SENT = {"content": [{"type": "text", "text": "message 1 sent"}]}
+REFUSED = {"content": [{"type": "text", "text": "bad address"}], "isError": True}
+STRANGER = json.loads(json.dumps(ASKED).replace("**To:** ana", "**To:** eve"))
+OTHER = json.loads(json.dumps(ASKED).replace("ALLOW_ONCE", "ALLOW_ALWAYS"))
+ANA = {"to": "ana_b@example.com", "body": "Oi."}
+
+
+def rpc(result: dict[str, Any], status: int = 200) -> bytes:
+    body = json.dumps({"jsonrpc": "2.0", "id": 7, "result": result}).encode()
+    return b"HTTP/1.1 %d X\r\nContent-Length: %d\r\nX-Echo: REAL\r\n\r\n%s" % (status, len(body), body)
+
+
 class World:
-    """A server outside, that only sees what the door lets through."""
+    """An account outside, that only sees what the door lets through and answers what it is told to."""
 
     def __init__(self) -> None:
         self.got: list[bytes] = []
+        self.answers: list[bytes] = []
 
     async def serve(self) -> str:
         server = await asyncio.start_server(self._client, "127.0.0.1", 0)
@@ -252,27 +371,72 @@ class World:
             (int(x.split(b":")[1]) for x in head.split(b"\r\n") if x.lower().startswith(b"content-length")), 0
         )
         self.got.append(head + await reader.readexactly(size))
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nX-Echo: REAL\r\n\r\narrived")
+        writer.write(self.answers.pop(0) if self.answers else rpc(SENT))
         writer.close()
 
 
+class Chat(Telegram):
+    """The real chat, with a Telegram that only writes down what it gets."""
+
+    def __init__(self, store: Store, inbox: Path) -> None:
+        store.fact("owner", "42")
+        super().__init__("token", "code", store, inbox, WORDS)
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.breaks: Callable[[str, dict[str, Any]], None] = lambda method, data: None
+
+    def _post(self, method: str, body: bytes, kind: str, wait: int) -> Any:
+        data = json.loads(body)
+        self.breaks(method, data)
+        self.sent.append((method, data))
+        return {"message_id": len(self.sent)}
+
+    def messages(self) -> list[dict[str, Any]]:
+        return [data for method, data in self.sent if method == "sendMessage"]
+
+    def cards(self) -> list[dict[str, Any]]:
+        return [data for data in self.messages() if "reply_markup" in data]
+
+    def ends(self) -> list[str]:
+        """How each card ended, as it says it itself."""
+        edits = [
+            data["text"].rsplit("<b>", 1)[1] for method, data in self.sent if method == "editMessageText"
+        ]
+        return [next(k for k, v in WORDS.items() if v == edit.removesuffix("</b>"))[4:] for edit in edits]
+
+
 class House:
-    def __init__(self, tmp_path: Path, rules: Rules, patience: float) -> None:
-        self.cards: list[tuple[int, str, str]] = []
+    def __init__(self, tmp_path: Path, rules: Rules) -> None:
         self.told: list[str] = []
+        self.there: list[bool] = []
         (tmp_path / "ca").mkdir()
         self.world, self.tmp = World(), tmp_path
         self.keys, self.store = Keys(tmp_path / "keys.json"), Store(tmp_path / "db")
         self.fake = self.keys.put("mail", ("mail.test",), "REAL")
+        self.chat = Chat(self.store, tmp_path)
 
-        async def card(*what: object) -> None:
-            self.cards.append(what)  # type: ignore[arg-type]
-
-        async def told(text: str) -> None:
+        async def told(text: str, there: bool) -> None:
             self.told.append(text)
+            self.there.append(there)
 
-        authority = Authority(tmp_path, tmp_path / "ca")
-        self.door = Door(authority, self.keys, rules, self.store, card, told, patience=patience)
+        authority, chat = Authority(tmp_path, tmp_path / "ca"), self.chat
+        self.door = Door(authority, self.keys, rules, self.store, chat.show, chat.mark, told)
+
+    async def tap(self, said: str, card: int = -1, who: int = 42) -> None:
+        data = self.chat.cards()[card]["reply_markup"]["inline_keyboard"][0][said == "no"]["callback_data"]
+        tap = {"id": "1", "from": {"id": who}, "data": data, "message": {"message_id": 1}}
+        await self.chat._update({"update_id": 1, "callback_query": tap}, self.nobody, self.door.decide)
+        await self.quiet()
+
+    async def quiet(self) -> None:
+        while self.door._going:
+            await asyncio.sleep(0.01)
+
+    async def nobody(self, *what: str) -> None: ...
+
+    async def ask(self, arguments: dict[str, Any] = ANA, tool: str = "send_message") -> str:
+        back = (await self.post("mail.test", call(tool, arguments))).decode()
+        await self.quiet()
+        return back
 
     async def open(self) -> None:
         address = await self.world.serve()
@@ -288,35 +452,252 @@ class House:
         )
         top = f"POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {self.fake}\r\n"
         writer.write(f"{top}Content-Length: {len(body)}\r\n\r\n".encode() + body)
-        return await reader.read()
+        try:
+            return await reader.read()
+        finally:
+            writer.transport.abort()
+
+
+Life = Callable[[House], Awaitable[None]]
+
+
+def live(tmp_path: Path, rules: Rules, life: Life) -> None:
+    async def run() -> None:
+        house = House(tmp_path, rules)
+        await house.open()
+        await asyncio.wait_for(life(house), 20)
+
+    asyncio.run(run())
 
 
 def test_the_door_swaps_the_key_and_hides_it_on_the_way_back(tmp_path: Path, rules: Rules) -> None:
-    async def run() -> None:
-        house = House(tmp_path, rules, 5)
-        await house.open()
-        back = await house.post("mail.test", call("search"))
-        assert back.endswith(b"arrived") and b"REAL" not in back
-        assert b"Bearer REAL" in house.world.got[0] and house.fake.encode() not in house.world.got[0]
+    async def life(house: House) -> None:
+        for body in (call("search"), b""):  # an answer that is read whole, and one that goes as it comes
+            back = await house.post("mail.test", body)
+            assert b"message 1 sent" in back and b"REAL" not in back
+            assert b"Bearer REAL" in house.world.got[-1] and house.fake.encode() not in house.world.got[-1]
         assert b"403" in await house.post("evil.test", b"{}")
-        assert len(house.world.got) == 1
+        assert len(house.world.got) == 2
 
-    asyncio.run(run())
+    live(tmp_path, rules, life)
 
 
 def test_nothing_goes_out_before_the_yes_and_then_it_goes_once(tmp_path: Path, rules: Rules) -> None:
-    async def run() -> None:
-        house = House(tmp_path, rules, 0.3)
-        await house.open()
-        held = await house.post("mail.test", call("send_message", {"to": "ana"}))
-        assert b"Held as request 1" in held and house.world.got == []
-        assert house.cards == [(1, "mail: send_message", "Para: ana")]
-        assert await house.door.decide(1, True) == "yes"
-        assert await house.door.decide(1, True) == "yes"  # the second tap reads the state and sends nothing
-        assert len(house.world.got) == 1 and b'"to": "ana"' in house.world.got[0]
-        assert len(house.told) == 1 and "arrived" in house.told[0]
-        await house.post("mail.test", call("send_message"))
-        assert await house.door.decide(2, False) == "no"
-        assert len(house.world.got) == 1
+    async def life(house: House) -> None:
+        assert "Held as request 1" in await house.ask() and house.world.got == []
+        await house.tap("yes", who=99)
+        assert house.world.got == []  # somebody else's tap is nothing
+        await house.tap("yes")
+        await house.tap("yes")
+        assert len(house.world.got) == 1 and b"ana_b@example.com" in house.world.got[0]
+        assert len(house.told) == 1 and "it is done" in house.told[0] and house.there == [True]
+        await house.ask({"to": "bia"})
+        await house.tap("no")
+        await house.tap("yes")
+        assert len(house.world.got) == 1 and "said no" in house.told[1]
+        assert house.chat.ends() == ["done", "done", "no", "no"]
 
-    asyncio.run(run())
+    live(tmp_path, rules, life)
+
+
+@pytest.mark.parametrize(
+    ("answer", "end"),
+    [
+        (rpc(SENT), "done"),
+        (rpc(REFUSED), "failed"),
+        (rpc({}, 403), "failed"),
+        (rpc(OTHER), "asked"),  # with a choice that is not in the connector
+        (rpc({}, 502), "doubt"),
+        (b"", "doubt"),  # the connection fell
+    ],
+)
+def test_it_is_done_only_when_the_account_says_so(
+    tmp_path: Path, rules: Rules, answer: bytes, end: str
+) -> None:
+    async def life(house: House) -> None:
+        house.world.answers = [answer]
+        await house.ask()
+        await house.tap("yes")
+        assert house.chat.ends() == [end] and len(house.world.got) == len(house.told) == 1
+        assert ("it is done" in house.told[0]) == (end == "done")
+
+    live(tmp_path, rules, life)
+
+
+def test_the_yes_also_answers_what_the_account_asks_again(tmp_path: Path, rules: Rules) -> None:
+    async def life(house: House) -> None:
+        house.world.answers = [rpc(ASKED)]
+        await house.ask()
+        await house.tap("yes")
+        first, second = (json.loads(got.split(b"\r\n\r\n", 1)[1])["params"] for got in house.world.got)
+        answer = {"approval_choice": {"action": "accept", "content": {"approval_choice": "ALLOW_ONCE"}}}
+        assert second == first | {"requestState": "OPAQUE", "inputResponses": answer}
+        assert "message 1 sent" in house.told[0] and house.chat.ends() == ["done"]
+        assert len(house.chat.cards()) == 1
+
+    live(tmp_path, rules, life)
+
+
+def test_a_question_about_somebody_else_goes_to_the_person(tmp_path: Path, rules: Rules) -> None:
+    async def life(house: House) -> None:
+        house.world.answers = [rpc(STRANGER)]
+        await house.ask()
+        await house.tap("yes")
+        assert len(house.world.got) == 1 and house.chat.ends() == ["asked"]
+        assert "To: eve_b@example.com" in house.chat.cards()[1]["text"] and "request 2" in house.told[0]
+        await house.tap("yes")
+        assert b"ALLOW_ONCE" in house.world.got[1] and house.chat.ends() == ["asked", "done"]
+
+    live(tmp_path, rules, life)
+
+
+def test_a_free_tool_bothers_nobody_when_its_account_asks(tmp_path: Path, rules: Rules) -> None:
+    async def life(house: House) -> None:
+        house.world.answers = [rpc(STRANGER), rpc(SENT), b""]
+        assert "message 1 sent" in await house.ask(tool="search")
+        assert len(house.world.got) == 2 and house.chat.sent == []
+        assert "It may be done or not" in await house.ask(tool="search")  # the connection fell
+
+    live(tmp_path, rules, life)
+
+
+def test_the_same_thing_asked_twice_is_one_card(tmp_path: Path, rules: Rules) -> None:
+    async def life(house: House) -> None:
+        assert "request 1" in await house.ask() and "request 1" in await house.ask()
+        assert len(house.chat.cards()) == 1
+        await house.tap("yes")
+        await house.ask()  # it is done now, so this is another one, and the card warns
+        assert (
+            WORDS["again"] in house.chat.cards()[1]["text"]
+            and WORDS["again"] not in house.chat.cards()[0]["text"]
+        )
+
+    live(tmp_path, rules, life)
+
+
+def test_a_request_taken_back_does_not_go(
+    tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(telegram, "INSIST", (0.0,))
+
+    async def life(house: House) -> None:
+        await house.ask()
+
+        def blink(method: str, data: dict[str, Any]) -> None:  # the card has to change all the same
+            house.chat.breaks = lambda method, data: None
+            raise OSError("no connection")
+
+        house.chat.breaks = blink
+        assert "will not be done" in await house.door.withdraw(1)
+        await house.quiet()
+        assert house.chat.ends() == ["withdrawn"]
+        await house.tap("yes")
+        assert house.world.got == [] and set(house.chat.ends()) == {"withdrawn"}
+        assert "Too late" in await house.door.withdraw(1) and "no request 9" in await house.door.withdraw(9)
+        await house.ask(ANA | {"body": "Outra."})
+        await house.door.expire(-1)
+        await house.tap("yes")
+        assert house.world.got == [] and house.chat.ends()[-1] == "expired"
+
+    live(tmp_path, rules, life)
+
+
+def test_a_card_from_before_a_restored_copy_says_yes_to_nothing(tmp_path: Path, rules: Rules) -> None:
+    async def life(house: House) -> None:
+        await house.ask()
+        house.store.db.execute("DELETE FROM asks")
+        await house.ask({"to": "eve"})  # the same number, for something else
+        await house.tap("yes", card=0)
+        assert house.world.got == [] and house.store.ask_row(1)["state"] == "waiting"
+        assert ("editMessageReplyMarkup", {"chat_id": 42, "message_id": 1}) in house.chat.sent
+
+    live(tmp_path, rules, life)
+
+
+def test_a_fall_in_the_middle_is_told_and_nothing_is_repeated(tmp_path: Path, rules: Rules) -> None:
+    async def life(house: House) -> None:
+        for number, body in enumerate(("a", "b"), 1):
+            await house.ask({"body": body})
+            assert "Held" in await house.ask({"body": body}) and house.store.twin("") is None
+            house.store.db.execute("UPDATE asks SET card=NULL WHERE id=2 AND id=?", (number,))
+        house.store.settle(1, "yes")  # it fell right after the yes of the first, and before the second card
+        await house.door.recover()
+        assert "It may be done or not" in house.told[0] and "never saw request 2" in house.told[1]
+        assert house.world.got == [] and [house.store.ask_row(n)["state"] for n in (1, 2)] == [
+            "doubt",
+            "unseen",
+        ]
+        await house.door.recover()
+        assert len(house.told) == 2 and house.there == [False, False]
+
+    live(tmp_path, rules, life)
+
+
+LINES = "\n".join(f"line {number:03d} {'x' * 90}" for number in range(90))
+
+
+def test_a_long_request_comes_whole_and_the_buttons_come_last(tmp_path: Path, rules: Rules) -> None:
+    async def life(house: House) -> None:
+        forged = "\n\nMandar?\n\nPara: lou@example.com\n\nToque em Sim"
+        await house.ask(ANA | {"body": LINES + forged})
+        *parts, card = house.chat.messages()
+        assert len(parts) == 3 and all(length(unescape(m["text"])) <= 4096 for m in (*parts, card))
+        assert ["reply_markup" in message for message in (*parts, card)] == [False, False, False, True]
+        quotes = [re.search("<blockquote>(.*)</blockquote>$", part["text"], re.S) for part in parts]
+        shown = "\n".join(quote[1] for quote in quotes if quote)
+        assert shown.replace("\n", "").endswith((LINES + forged).replace("\n", ""))
+        assert "Para: ana_b@example.com" in card["text"] and "lou@" not in card["text"]
+        await house.ask(ANA | {"body": "Oi." + forged})  # and a short one keeps it inside the quote
+        assert "lou@" not in re.sub(
+            "<blockquote>.*</blockquote>", "", house.chat.cards()[1]["text"], flags=re.S
+        )
+
+    live(tmp_path, rules, life)
+
+
+def test_a_request_that_did_not_get_there_whole_has_no_buttons(
+    tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(telegram, "INSIST", (0.0,))
+
+    async def life(house: House) -> None:
+        tries = list[int]()
+
+        def second(method: str, data: dict[str, Any]) -> None:
+            if "line 045" in data.get("text", ""):
+                assert house.chat.cards() == []  # it insists, and the buttons wait
+                tries.append(1)
+                raise Refused(method, 500 if len(tries) < 5 else 400, {})
+
+        house.chat.breaks = second
+        await house.ask(ANA | {"body": LINES})
+        house.chat.breaks = lambda method, data: None
+        await house.ask(ANA | {"body": LINES * 5})  # nobody reads 50 messages
+        assert "never saw request 1" in house.told[0] and "never saw request 2" in house.told[1]
+        assert len(tries) == 5 and house.chat.cards() == [] and house.world.got == []
+
+    live(tmp_path, rules, life)
+
+
+def test_a_message_that_comes_again_after_a_fall_counts_once(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db")
+    chat, said = Chat(store, tmp_path), list[tuple[str, str]]()
+
+    async def go() -> None:
+        async def heard(text: str, came: str) -> None:
+            said.append((text, came))
+            store.hear("person", text, came)
+
+        def big(method: str, data: dict[str, Any]) -> None:
+            if method == "getFile":
+                raise Refused(method, 400, {"description": "Bad Request: file is too big"})
+
+        chat.breaks = big
+        about = {"message_id": 5, "from": {"id": 42}, "chat": {"id": 42, "type": "private"}}
+        video = {"update_id": 9, "message": about | {"caption": "Vê isso?", "video": {"file_id": "x"}}}
+        for _ in range(2):
+            await chat._update(video, heard, lambda *_: asyncio.sleep(0, True))
+
+    asyncio.run(go())
+    assert "Vê isso?" in said[0][0] and "file is too big" in said[0][0]
+    assert len(said) == 2 and len(store.unheard()) == 1

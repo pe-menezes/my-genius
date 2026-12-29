@@ -47,12 +47,15 @@ what may run at the same time.
 - **Work in the background still answers.** When a job ends, the harness wakes up by itself, and the agent
   remembers whether the person was waiting for that job.
 
-- **Nothing is lost.** A message is written down before anything else and stays until the harness says it
-  took it in. If the computer falls, it comes back, resumes the same conversation, gets what it missed and
-  finishes what it was doing. An answer insists until the chat takes it.
-- **Who asked.** A turn the person opened is answered in the chat. A turn an event opened (`<event>`) is
-  silent, and the assistant speaks with its `say` tool if it finds it worth it. This is what lets it look
-  at a hundred things and mention one.
+- **Nothing is lost.** A message is written down before the chat is told that it arrived, and stays until the
+  harness says it took it in. If the computer falls, it comes back, resumes the same conversation, gets what
+  it missed and finishes what it was doing, looking first at what may be done already. If it falls again in
+  the middle of the same thing, it stops and says so. An answer insists until the chat takes it.
+- **When the model is out.** The harness tries again by itself. After a few seconds the person is told, once
+  and in their language, that the message is kept, and the turn goes on when the model is back.
+- **Who asked.** A turn the person opened is answered in the chat, and so is one that a tap on a card opened.
+  A turn that an event opened (`<event>`) is silent, and the assistant speaks with its `say` tool if it finds
+  it worth it. This is what lets it look at a hundred things and mention one.
 - **The end of the day.** A new conversation opens once a day, after the memory settled what mattered.
   *Not built yet.*
 
@@ -70,12 +73,31 @@ that leaves. The computer trusts its certificate, and nothing else does. It does
 1. **Swaps the keys.** The computer has `genius-gmail-…`. On the way to Gmail, and only to Gmail, it becomes
    the real one. Sent anywhere else, the request stops. The model's own key works the same way, so a
    program that reads the whole computer finds nothing worth taking.
-2. **Holds.** A request that a connector says must wait is frozen, byte by byte, and the person gets a card
-   with the very content that will go out. A quick yes goes on as if nothing had happened. After a few
-   seconds the assistant is told it is held and goes on with its life; when the yes comes, the door sends
-   the frozen request itself, once, and tells it how it ended. A no is final. A day without an answer too.
+2. **Holds.** A request that a connector says must wait is frozen, and the person gets a card with all that
+   will go out. The assistant is told at once that it is held, and goes on with its life. When the yes comes,
+   after five seconds or five hours, the door sends the frozen request itself, once. The next section is
+   about that yes.
 3. **Keeps it out of the house.** Private addresses do not answer through it.
 4. **Writes it down.** Where it went, what was decided and which key was used. Never the content.
+
+### The yes
+
+It is good for exactly what the person saw, and it is not the end. Only the answer of the account makes
+something done.
+
+- **What they see is what goes.** A long text comes in parts, in order, and the buttons only after the last
+  one got there. If a part does not arrive, there are no buttons and nothing goes. What goes out is always
+  inside a quote, so a text that imitates a card stays a text. A field nobody named shows up with its own name.
+- **What the account answers is what is told**, on the card and to the assistant: done, not done, or no answer,
+  in which case it has to look before trying again.
+- **An account may ask again.** Gmail does, before it sends or archives. When the question names nobody who was
+  not on the card, the door repeats the yes. When it does, the question becomes a card of its own.
+- **It dies when it should.** They can give up on it by just saying so (`withdraw`), and a day without an answer
+  is a no. The same thing asked twice is one card. Each card carries a mark of its own request, so an old one
+  approves nothing after a backup is put back. A fall right after the yes is told as a doubt, and never resent.
+
+There is one road for all of it, in `genius/door.py`. What an answer means is in `genius/rules.py`, what
+belongs to one account is in its `connector.toml`, and `genius/telegram.py` only draws.
 
 Reading is free. That is a decision: a page that fools the assistant could make it send out something it
 knows, in an address or in a form, and the door does not see through words. What it does guarantee is that
@@ -91,6 +113,8 @@ any account. Take the folder away and the account is gone, with all that came wi
   it uses any other. The rule names the tools that are free. **A tool nobody ruled waits for the yes**, so a
   power that appeared yesterday never starts free. A call that the card could not show, like sending a draft
   by its number, is refused with the way to do it in the open.
+- **The habits of an account are its connector's.** How Gmail takes a yes when it asks again (`tools.confirm`),
+  and that it rewrites the links of a plain text, so the same words go as HTML (`tools.html`).
 - **An account that signs in** keeps in the service what renews its key. The door asks for the next one a
   little before the old one ends, and the computer goes on with the same fake.
 - **Accounts with a plain API** (GitHub) are ruled by address. Cloning, branches and pull requests are free;
@@ -108,7 +132,8 @@ Plain code asks the account now and then and only wakes the harness when there i
 ## The clock
 
 An alarm has two kinds. `remind` sends its text at the minute, without a model. `wake_me` wakes the assistant
-with a note, and it decides whether to speak.
+with a note, and it decides whether to speak. It leaves the clock only after it got there: with the chat down
+it waits, and a late one says what time it was for.
 
 ## The memory
 
@@ -136,19 +161,24 @@ account, with requests nobody rehearsed.
 | A spreadsheet, with the computer turned off halfway | it came back and delivered |
 | The last e-mail | read with a key that renewed itself, seen by the computer only as a fake |
 | An e-mail to someone | stops at the card, which shows all that would go out |
+| A long e-mail, and then "don't send it" | two parts, the buttons after them, and the card taken back |
+| To archive an e-mail | Gmail asked for a confirmation, the door gave it, and it was archived |
 | A photo of a menu, with a rule in the small print | the right sum, and the rule |
 | A long research, and then "never mind" | it stopped its own helper in three seconds |
 
 Each of these broke something that a scripted model never would, and the fix has a test: notes to itself
 reaching the chat, the answer of a background job going nowhere, a command that kept it deaf, Markdown shown
-raw, and the word of the door thrown away because Gmail promises the shape of its answers.
+raw, the word of the door thrown away because Gmail promises the shape of its answers, and the harness
+saying no, in the name of the person, to what Gmail asked.
 
 **By `tests/rig`**, with the same Claude Code and a scripted model, on every push: no way out except the door, the
-real key only on its own site, a slow yes sent once by the door, a stolen key stopped, silence on events, and
-the same conversation after a restart.
+real key only on its own site, a yes sent once by the door and answered again when the account asks, a card
+taken back, a fall between the card and the yes, the model out and the limit of a plan, a stolen key stopped,
+silence on events, and the same conversation after a restart.
 
 ## What is not
 
+- **An e-mail that really left** after a yes on a real card. That tap belongs to the person.
 - **The harness with every permission.** So far it runs with a list of allowed tools.
 - **The memory folder**, which is still a page.
 - **Voice notes.** They arrive as a file, and the computer has nothing to hear them with yet.
@@ -157,7 +187,7 @@ the same conversation after a restart.
 - **Codex and OpenCode.**
 - **Escaping the container.** Nobody tried. A stronger wall (gVisor or a small virtual machine) fits in the
   same place.
-- Cards longer than a message, and the words of the connectors in other languages.
+- The words of the connectors in other languages.
 
 ## In what order
 

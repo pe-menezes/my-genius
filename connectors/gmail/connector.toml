@@ -24,9 +24,18 @@ replyThreadId = "Vai como resposta, na mesma conversa."
 includeSignature = "Com a sua assinatura no fim."
 body = ""
 
+# Google rewrites the links of a plain text, so the same words go as HTML.
+[tools.html]
+body = "htmlBody"
+
+# Google asks once more before it sends or puts something away. This is how it takes a yes: the one the
+# person gave on the card, or none at all when the tool is free.
+[tools.confirm]
+approval_choice = "ALLOW_ONCE"
+
 # The card must show who gets what. These would show only an id, so the assistant is told another way.
 [tools.instead]
 reply = "Use send_message with replyToMessageId, to, subject and body."
 forward = "Use send_message with to, subject and body, and quote what is needed."
 "send_message.draftId" = "Fill to, subject and body instead of draftId."
-"send_message.htmlBody" = "Write it in body, as plain text."
+"send_message.htmlBody" = "Write it in body, as plain text. The links and the lines stay as they are."

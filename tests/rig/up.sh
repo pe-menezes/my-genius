@@ -18,18 +18,18 @@ mkdir -p "$work"/{data,shared,home/Genius}
 printf 'code = "let-me-in"\nzone = "America/Sao_Paulo"\nlanguage = "pt-BR"\n' > "$work/data/person.toml"
 printf '# Caio\nThis folder is the memory of an assistant for tests.\n' > "$work/home/Genius/CLAUDE.md"
 cat > "$work/data/keys.json" <<K
-[{"name":"model","hosts":["api.anthropic.com"],"fake":"genius-model-FAKE","real":"REAL-MODEL-KEY"},
+[{"name":"model","hosts":["api.anthropic.com"],"fake":"sk-ant-oat01-genius-FAKE","real":"REAL-MODEL-KEY"},
  {"name":"mail","hosts":["mail.test"],"fake":"genius-mail-FAKE","real":"REAL-MAIL-KEY"}]
 K
 chmod -R a+rwX "$work"
 docker run -d --name mg-world --network mg-out -p 127.0.0.1:19000:9000 -v "$here/world.py:/world.py:ro" "$service" python3 /world.py >/dev/null
 docker create --name mg-genius --network mg-out -v "$root/genius:/app/genius:ro" -v "$work/data:/data" -v "$work/shared:/shared" \
-  -v "$here/connectors:/connectors:ro" -w /app -e TELEGRAM_TOKEN=test -e GENIUS_PATIENCE=6 -e TELEGRAM_API=http://mg-world:9000 \
+  -v "$here/connectors:/connectors:ro" -w /app -e TELEGRAM_TOKEN=test -e TELEGRAM_API=http://mg-world:9000 \
   -e GENIUS_REROUTE='{"api.anthropic.com":"http://mg-world:9000","mail.test":"http://mg-world:9000","evil.test":"http://mg-world:9000"}' \
   "$service" python3 -u -m genius >/dev/null
 docker network connect --alias genius mg-in mg-genius; docker start mg-genius >/dev/null
 docker run -d --name mg-computer --network mg-in -e HOME=/home/sol -e TZ=America/Sao_Paulo \
   -v "$work/home:/home/sol" -v "$work/shared:/shared" -v "$root/computer:/opt/computer:ro" \
-  -e ANTHROPIC_AUTH_TOKEN=genius-model-FAKE -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+  -e CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-genius-FAKE -e GENIUS_PAUSE=4 -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
   -e CLAUDE_FLAGS="--permission-mode dontAsk --allowedTools Bash,Read,Write,Edit,Glob,Grep,mcp__genius,mcp__mail" \
   ${extra[@]+"${extra[@]}"} "$computer" ${start[@]+"${start[@]}"} >/dev/null

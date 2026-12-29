@@ -53,6 +53,12 @@ TOOLS = [
         {"at": AT, "why": TEXT},
         {"every_hours": EVERY},
     ),
+    tool(
+        "withdraw",
+        "Take back a request that waits for the person's yes: they gave up on it, or it needs a change "
+        "and you will ask again. Until you do, a yes on that card still sends the old one.",
+        {"request": {"type": "integer"}},
+    ),
     tool("alarms", "What is set on the clock.", {}),
     tool("cancel_alarm", "Take one off the clock.", {"id": {"type": "integer"}}),
 ]
@@ -66,9 +72,10 @@ class Tools:
         outbox: Path,
         say: Callable[[str, str, str], Awaitable[None]],
         send_file: Callable[[Path, str], Awaitable[None]],
+        withdraw: Callable[[int], Awaitable[str]],
     ) -> None:
         self.store, self.zone, self.outbox = store, zone, outbox.resolve()
-        self.say, self.send_file = say, send_file
+        self.say, self.send_file, self.withdraw = say, send_file, withdraw
 
     async def serve(self, host: str, port: int) -> asyncio.Server:
         return await asyncio.start_server(self._client, host, port, limit=256 * 1024)
@@ -128,6 +135,8 @@ class Tools:
             mode, text = ("say", given["text"]) if name == "remind" else ("wake", given["why"])
             made = self.store.alarm(due, text, mode, every * 3600 if every else None)
             return f"Set as {made}, for {told(due, self.zone)} ({self.zone})."
+        if name == "withdraw":
+            return await self.withdraw(int(given["request"]))
         if name == "alarms":
             rows = self.store.alarms()
             lines = [f"{r['id']}: {told(r['due'], self.zone)}, {r['mode']}, {r['text']}" for r in rows]

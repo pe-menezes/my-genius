@@ -3,6 +3,9 @@
 Everything it does outside is HTTP: sites, accounts (MCP), code (git), the model itself. So there
 is a single place that swaps the fake keys for the real ones, holds what waits for the person's ok
 and writes down where each thing went. Reading is free.
+
+A yes is good for the very request the person saw, once, and it is not the end: only the answer of
+the account says that something was done.
 """
 
 from __future__ import annotations
@@ -11,22 +14,48 @@ import asyncio
 import ipaddress
 import json
 import logging
+import secrets
+import sqlite3
 import ssl
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
+from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 from genius.ca import Authority
 from genius.keys import Keys, Leak
-from genius.rules import Rules, Verdict
+from genius.rules import Outcome, Rules
 from genius.store import Store
 
 LOG = logging.getLogger("door")
 HEAD, BODY = 256 * 1024, 200 * 1024 * 1024
 OURS = {b"proxy-connection", b"proxy-authorization", b"connection", b"keep-alive", b"expect"}
+SIZED = {b"content-length", b"transfer-encoding"}
+SLOW, DAY, FELL = 300, 24 * 3600, "this service fell"
+HELD = (
+    "Held as request {id}. The person sees all of it on a card, and it goes only with their yes. Do not ask "
+    "for it again, nor write it again in the chat. You will be told how it ends, so go on with anything "
+    "else. If they give up on it or want a change, withdraw it."
+)
+DOUBT = (
+    "no answer came ({text}). It may be done or not. Look before you try again, and if you cannot tell, "
+    "say so to them."
+)
+SAID = {  # how a request ended, for the assistant
+    "done": "The person said yes to {about}, and it is done. The answer was: {text}",
+    "failed": "The person said yes to {about}, but it was not done. The answer was: {text}",
+    "asked": "The person said yes to {about}, but it was not done, because the account asked back: {text}",
+    "doubt": "The person said yes to {about}, but " + DOUBT,
+    "no": "The person said no to {about}. Do not try another way.",
+    "expired": "Nobody answered {about} in a day, so it was not done.",
+    "unseen": "The person never saw {about} ({text}), so it was not done.",
+}
 
-Card = Callable[[int, str, str], Awaitable[None]]
-Told = Callable[[str], Awaitable[None]]
+Asked = dict[str, Any]  # one request, frozen: scheme, host, port, head and body
+Show = Callable[[sqlite3.Row], Awaitable[int]]
+Mark = Callable[[sqlite3.Row], Coroutine[Any, Any, None]]
+Told = Callable[[str, bool], Awaitable[None]]  # and whether the person is there, with the finger on the card
 
 
 class Refused(Exception):
@@ -80,6 +109,11 @@ async def outside(host: str, port: int) -> str:
     raise Refused(403, "that address is inside the house")
 
 
+def without(head: bytes, names: set[bytes]) -> list[bytes]:
+    first, *lines = head.rstrip(b"\r\n").split(b"\r\n")
+    return [first, *(line for line in lines if line.partition(b":")[0].strip().lower() not in names)]
+
+
 def answer(status: int, text: str, kind: str = "text/plain; charset=utf-8", extra: str = "") -> bytes:
     body = text.encode()
     top = f"HTTP/1.1 {status} Genius\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\n"
@@ -94,6 +128,16 @@ def tool_result(call: object, text: str) -> bytes:
     return answer(200, json.dumps(message, ensure_ascii=False), "application/json")
 
 
+def word(call: object, text: str) -> bytes:
+    return answer(403, text) if call is None else tool_result(call, text)
+
+
+@dataclass(frozen=True)
+class Answer:
+    raw: bytes  # as it came, for whoever is on the line
+    means: Outcome
+
+
 class Door:
     def __init__(
         self,
@@ -101,16 +145,16 @@ class Door:
         keys: Keys,
         rules: Rules,
         store: Store,
-        card: Card,
+        show: Show,
+        mark: Mark,
         told: Told,
         *,
-        patience: float = 25,
         reroute: dict[str, str] | None = None,
     ) -> None:
         self.authority, self.keys, self.rules, self.store = authority, keys, rules, store
-        self.card, self.told, self.patience = card, told, patience
+        self.show, self.mark, self.told = show, mark, told
         self.reroute = reroute or {}  # tests only: host -> http://address
-        self._waiting: dict[int, asyncio.Future[bool]] = {}
+        self._going: set[asyncio.Task[None]] = set()
         self._renewing = asyncio.Lock()
 
     async def serve(self, host: str, port: int) -> asyncio.Server:
@@ -163,77 +207,145 @@ class Door:
             await writer.drain()
         body = await read_body(reader, given)
         verdict = self.rules.judge(host, method, path, body)
+        asked = {"scheme": scheme, "host": host, "port": port, "head": head.decode("latin1")}
+        asked["body"] = verdict.body.decode("latin1")
         if verdict.act == "deny":
             self.store.log(host, method, path, "denied", None, [])
-            text = f"Not allowed: {verdict.title}. {verdict.detail}".strip()
-            writer.write(tool_result(verdict.call, text) if verdict.call else answer(403, text))
+            writer.write(word(verdict.call, f"Not allowed: {verdict.title}. {verdict.facts}".strip()))
+        elif verdict.act == "ask":
+            # The very same thing asked twice is one request.
+            held = self.store.twin(verdict.same)
+            held = held or self._hold(verdict.title, verdict.facts, verdict.text, asked, verdict.same)
+            writer.write(word(verdict.call, HELD.format(id=held)))
+        elif verdict.call is not None:  # a free tool, and its account may still ask back
+            try:
+                raw = (await self._carry(asked, "passed", free=True)).raw
+            except (OSError, ValueError, asyncio.IncompleteReadError) as error:
+                raw = word(verdict.call, "It went out, but " + DOUBT.format(text=type(error).__name__))
+            writer.write(raw)
+        else:
+            await self._send(scheme, host, port, head, body, reader, writer, given)
+
+    # What waits for the person
+    def _hold(self, title: str, facts: str, text: str, asked: Asked, same: str) -> int:
+        ask_id = self.store.ask(title, facts, text, asked, same)
+        method, path, _ = asked["head"].split(" ", 2)
+        self.store.log(asked["host"], method, path, f"waiting for the ok {ask_id}", None, [])
+        self._go(self._show(ask_id))
+        return ask_id
+
+    async def _show(self, ask_id: int) -> None:
+        try:
+            self.store.shown(ask_id, await self.show(self.store.ask_row(ask_id)))
+        except (OSError, ValueError) as error:
+            await self._end(ask_id, "unseen", str(error))
             return
-        if verdict.act == "ask":
-            frozen = {"scheme": scheme, "host": host, "port": port}
-            frozen |= {"head": head.decode("latin1"), "body": body.decode("latin1")}
-            if not await self._ok(verdict, frozen, writer, host, method, path):
-                return
-        await self._send(scheme, host, port, head, body, reader, writer, given)
+        if (row := self.store.ask_row(ask_id))["state"] != "waiting":  # they were faster than us
+            await self.mark(row)
 
-    async def _ok(
-        self,
-        verdict: Verdict,
-        frozen: dict[str, object],
-        writer: asyncio.StreamWriter,
-        host: str,
-        method: str,
-        path: str,
-    ) -> bool:
-        """Ask, and wait a little. A quick tap goes on as if nothing happened, a slow one comes later."""
-        ask_id = self.store.ask(verdict.title, verdict.detail, frozen)
-        waiter = self._waiting[ask_id] = asyncio.get_running_loop().create_future()
-        await self.card(ask_id, verdict.title, verdict.detail)
-        try:
-            async with asyncio.timeout(self.patience):
-                said_yes = await waiter
-        except TimeoutError:
-            self._waiting.pop(ask_id, None)
-            self.store.log(host, method, path, f"waiting for the ok {ask_id}", None, [])
-            text = (
-                f"Held as request {ask_id} until the person says yes. Do not repeat it. "
-                "You will be told how it ended, so go on with anything else."
-            )
-            writer.write(tool_result(verdict.call, text) if verdict.call else answer(403, text))
+    async def decide(self, ask_id: int, mark: str, card: int, yes: bool) -> bool:
+        """The tap. It is good once, and only for the request that was on that card."""
+        row = self.store.find(ask_id)
+        if row is None or not secrets.compare_digest(row["mark"].encode(), mark.encode()):
             return False
-        if not said_yes:
-            text = f"The person said no to request {ask_id}. Do not try another way."
-            writer.write(tool_result(verdict.call, text) if verdict.call else answer(403, text))
-        return bool(said_yes)
-
-    async def decide(self, ask_id: int, yes: bool) -> str:
-        """The tap on the card. Whoever still holds the line gets it, or the door sends it by itself."""
+        self.store.shown(ask_id, card)
         if not self.store.settle(ask_id, "yes" if yes else "no"):
-            row = self.store.ask_row(ask_id)
-            return row["state"] if row else "unknown"
-        waiter = self._waiting.pop(ask_id, None)
-        if waiter and not waiter.done():
-            waiter.set_result(yes)
-            return "yes" if yes else "no"
+            self._go(self.mark(self.store.ask_row(ask_id)))  # too late, and the card says why
+        elif yes:
+            self._go(self._do(ask_id))
+        else:
+            self._go(self._end(ask_id, "no"))
+        return True
+
+    async def withdraw(self, ask_id: int) -> str:
+        """The person gave up, or it will be asked again with a change."""
+        row = self.store.find(ask_id)
+        if row is None:
+            return f"There is no request {ask_id}."
+        if not self.store.settle(ask_id, "withdrawn"):
+            return f"Too late: request {ask_id} had already ended, and it ended as: {row['state']}."
+        self._go(self.mark(self.store.ask_row(ask_id)))
+        return f"Request {ask_id} is withdrawn, and it will not be done."
+
+    async def expire(self, older_than: float = DAY) -> None:
+        for row in self.store.expire(older_than):
+            await self._end(row["id"], "expired")
+
+    async def recover(self) -> None:
+        """What a fall of this process cut in the middle."""
+        for row in self.store.cut():
+            await self._end(row["id"], "doubt" if row["state"] == "yes" else "unseen", FELL)
+
+    async def _do(self, ask_id: int) -> None:
         row = self.store.ask_row(ask_id)
-        assert row is not None
-        if not yes:
-            await self.told(f"The person said no to request {ask_id} ({row['title']}).")
-            return "no"
-        asked = json.loads(row["request"])
-        head, body = asked["head"].encode("latin1"), asked["body"].encode("latin1")
+        asked: Asked = json.loads(row["request"])
         try:
-            status, text = await self._replay(asked["scheme"], asked["host"], asked["port"], head, body)
-        except (OSError, Refused, ssl.SSLError, asyncio.IncompleteReadError) as error:
-            await self.told(
-                f"The person said yes to request {ask_id} ({row['title']}), but the connection "
-                f"broke ({type(error).__name__}). It may or may not have arrived: check first."
-            )
-            return "yes"
-        await self.told(
-            f"The person said yes to request {ask_id} ({row['title']}), and it went out. "
-            f"Status {status}. Answer: {text[:4000]}"
-        )
-        return "yes"
+            answer = (await self._carry(asked, "sent after the ok")).means
+            how, text = answer.how, answer.text[:4000]
+            if how == "asked" and answer.question:  # it names someone who was not on the card
+                asked["body"] = answer.question.body.decode("latin1")
+                title = answer.question.title or row["title"]
+                more = self._hold(title, "", answer.question.text, asked, "")
+                text = f"something for them. It waits as request {more}."
+        except Refused as no:  # nothing left this door
+            how, text = "failed", no.text
+        except Exception as error:
+            LOG.warning("request %s: %s", ask_id, type(error).__name__)
+            how, text = "doubt", type(error).__name__
+        await self._end(ask_id, how, text)
+
+    async def _end(self, ask_id: int, how: str, text: str = "") -> None:
+        """Write down how it ended, mark the card and tell the assistant."""
+        there = self.store.ask_row(ask_id)["state"] in ("yes", "no") and text != FELL
+        self.store.settle(ask_id, how, only_from=("yes", "waiting"))
+        row = self.store.ask_row(ask_id)
+        self._go(self.mark(row))
+        await self.told(SAID[how].format(about=f"request {ask_id} ({row['title']})", text=text), there)
+
+    def _go(self, work: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(work)
+        self._going.add(task)
+        task.add_done_callback(self._gone)
+
+    def _gone(self, task: asyncio.Task[None]) -> None:
+        self._going.discard(task)
+        if not task.cancelled() and (error := task.exception()):
+            LOG.warning("%s: %s", type(error).__name__, error)
+
+    # The way out
+    async def _carry(self, asked: Asked, what: str, *, free: bool = False) -> Answer:
+        """Send it, and repeat the yes if the account asks again about the very same thing."""
+        answer = await self._fetch(asked, what)
+        question = answer.means.question
+        if question and (free or question.covered):
+            again = asked | {"body": question.body.decode("latin1")}
+            answer = await self._fetch(again, "answered its question")
+        return answer
+
+    async def _fetch(self, asked: Asked, what: str) -> Answer:
+        """One request and its whole answer. Refused means that it never left."""
+        head, body, host = asked["head"].encode("latin1"), asked["body"].encode("latin1"), asked["host"]
+        method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
+        head = b"\r\n".join([*without(head, {b"accept-encoding"}), b"Accept-Encoding: identity"])
+        up, out, used = await self._open(asked["scheme"], host, asked["port"], head, body, False)
+        try:
+            async with asyncio.timeout(SLOW):
+                top = await read_head(up)
+                if top is None:
+                    raise ConnectionError("closed without an answer")
+                got = fields(top)
+                sized = b"chunked" in got.get(b"transfer-encoding", b"").lower() or b"content-length" in got
+                data = await read_body(up, got) if sized else await up.read()
+        except Refused as no:
+            raise ConnectionError(no.text) from None
+        finally:
+            out.close()
+        status = int(top.split(b" ", 2)[1])
+        self.store.log(host, method, path, what, status, used)
+        data = self.keys.hide(data)
+        lines = [*without(top, SIZED | {b"connection", b"alt-svc"}), b"Content-Length: %d" % len(data)]
+        raw = self.keys.hide(b"\r\n".join([*lines, b"Connection: close"])) + b"\r\n\r\n" + data
+        return Answer(raw, self.rules.outcome(host, body, status, data))
 
     async def _dial(
         self, scheme: str, host: str, port: int
@@ -265,14 +377,16 @@ class Door:
         except Leak as leak:
             self.store.log(host, "", "", f"stopped, the fake key of {leak} went elsewhere", None, [])
             raise Refused(403, "that key does not belong to this site") from None
-        first, *lines = head.rstrip(b"\r\n").split(b"\r\n")
-        gone = OURS | {b"content-length", b"transfer-encoding"}
-        kept = [x for x in lines if x.partition(b":")[0].strip().lower() not in gone]
-        if body or first.split(b" ")[0] in (b"POST", b"PUT", b"PATCH"):
-            kept.append(b"Content-Length: %d" % len(body))
-        kept.append(b"Connection: Upgrade" if upgrade else b"Connection: close")
-        reader, writer = await self._dial(scheme, host, port)
-        writer.write(b"\r\n".join([first, *kept]) + b"\r\n\r\n" + body)
+        lines = without(head, OURS | SIZED)
+        if body or lines[0].split(b" ")[0] in (b"POST", b"PUT", b"PATCH"):
+            lines.append(b"Content-Length: %d" % len(body))
+        lines.append(b"Connection: Upgrade" if upgrade else b"Connection: close")
+        try:
+            reader, writer = await self._dial(scheme, host, port)
+        except (OSError, ssl.SSLError) as error:
+            self.store.log(host, "", "", f"unreachable, {type(error).__name__}", None, [])
+            raise Refused(502, f"could not reach {host}") from None
+        writer.write(b"\r\n".join(lines) + b"\r\n\r\n" + body)
         await writer.drain()
         return reader, writer, used
 
@@ -289,21 +403,14 @@ class Door:
     ) -> None:
         method, path, _ = head.split(b"\r\n", 1)[0].decode("latin1").split(" ", 2)
         upgrade = given.get(b"upgrade", b"").lower() == b"websocket"
-        try:
-            up, out, used = await self._open(scheme, host, port, head, body, upgrade)
-        except (OSError, ssl.SSLError) as error:
-            self.store.log(host, method, path, f"unreachable, {type(error).__name__}", None, [])
-            raise Refused(502, f"could not reach {host}") from None
+        up, out, used = await self._open(scheme, host, port, head, body, upgrade)
         try:
             top = await read_head(up)
             if top is None:
                 raise Refused(502, f"{host} closed without an answer")
             status = int(top.split(b" ", 2)[1])
             self.store.log(host, method, path, "passed", status, used)
-            lines = top.rstrip(b"\r\n").split(b"\r\n")
-            keep = [
-                x for x in lines if x.partition(b":")[0].strip().lower() not in (b"connection", b"alt-svc")
-            ]
+            keep = without(top, {b"connection", b"alt-svc"})
             keep.append(b"Connection: Upgrade" if status == 101 else b"Connection: close")
             writer.write(self.keys.hide(b"\r\n".join(keep)) + b"\r\n\r\n")
             await writer.drain()
@@ -311,20 +418,5 @@ class Door:
             await copy(up, writer)  # as it comes, so the model's words stream
             if back:
                 back.cancel()
-        finally:
-            out.close()
-
-    async def _replay(self, scheme: str, host: str, port: int, head: bytes, body: bytes) -> tuple[int, str]:
-        method, path, _ = head.split(b"\r\n", 1)[0].decode("latin1").split(" ", 2)
-        up, out, used = await self._open(scheme, host, port, head, body, False)
-        try:
-            top = await read_head(up)
-            if top is None:
-                raise Refused(502, "no answer")
-            status, got = int(top.split(b" ", 2)[1]), fields(top)
-            chunked = b"chunked" in got.get(b"transfer-encoding", b"").lower()
-            data = await read_body(up, got) if chunked or b"content-length" in got else await up.read()
-            self.store.log(host, method, path, "sent after the ok", status, used)
-            return status, self.keys.hide(data).decode("utf-8", "replace")
         finally:
             out.close()

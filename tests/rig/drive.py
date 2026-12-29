@@ -5,6 +5,8 @@ import subprocess
 import sys
 import time
 import urllib.request
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 BASE, number, failed = "http://127.0.0.1:19000", 0, 0
 
@@ -39,7 +41,7 @@ def tap(said, card):
             "id": "1",
             "from": {"id": 42},
             "data": data,
-            "message": {"message_id": 1, "text": card["text"]},
+            "message": {"message_id": card["id"], "text": card["text"]},
         }
     )
 
@@ -62,6 +64,19 @@ def check(name, good, more=""):
 
 def said(text, seconds=40, since=0):
     return until(lambda m: m["method"] == "sendMessage" and text in m["text"], seconds, since)
+
+
+def ended(card, words, seconds=20):
+    """What the card itself says in the end."""
+
+    def edit(m):
+        return m["method"] == "editMessageText" and m["message_id"] == card["id"] and words in m["text"]
+
+    return until(edit, seconds)
+
+
+def went():
+    return [c["arguments"] for c in call("/_seen")["mail_done"] if c["name"] == "send_message"]
 
 
 def mark():
@@ -91,8 +106,8 @@ write("que horas e a consulta?")
 hour = said("Meio-dia.", 30, at)
 check("speaks before the work ends", bool(first))
 check(
-    "hears a message in the middle of the work",
-    bool(hour),
+    "hears a message in the middle of the work, and not at its end",
+    bool(hour and first) and hour["t"] - first["t"] < 6,
     f"{hour['t'] - first['t']:.1f}s after" if hour and first else "",
 )
 
@@ -100,37 +115,71 @@ at = mark()
 write("procura o voo")
 check("a free tool runs without asking", said("mail did search", 20, at))
 at = mark()
+write("arquiva o voo")
+check("a free tool goes on when its account asks back", said("mail did archive", 20, at))
+at = mark()
 write("manda o e-mail")
 card = said("Mandar este e-mail?", 20, at)
 check(
     "sending shows a card with the very text",
-    bool(card) and "to: ana@example.com" in card["text"] and "Chego 9h40." in card["text"],
+    bool(card) and "Para: ana@example.com" in card["text"] and "<blockquote>Chego 9h40" in card["text"],
 )
-check(
-    "nothing went out before the ok",
-    [c["name"] for c in call("/_seen")["mail_calls"]].count("send_message") == 0,
-)
+check("nothing went out before the ok", went() == [])
 tap("yes", card)
-check("a quick yes goes on by itself", said("mail did send_message", 20, at))
+check("the card says that it is done, and the account got its yes too", ended(card, "está feito"))
+check("the person hears it too, without an extra tool", said("O e-mail foi.", 20, at))
+check("the link goes as it was written", "https://a.com/x?a=1</div>" in went()[0].get("htmlBody", ""))
 
 at = mark()
 write("manda outro")
 card = said("Mandar este e-mail?", 20, at)
-check("a slow yes frees the conversation", said("Held as request", 25, at))
+start = time.time()
+write("que horas e a consulta?")
+check(
+    "while it waits for the ok it goes on talking", said("Meio-dia.", 20, at), f"{time.time() - start:.1f}s"
+)
 tap("yes", card)
-time.sleep(4)
-sent = [c["name"] for c in call("/_seen")["mail_calls"]].count("send_message")
-check("the door sends it by itself after the yes", sent == 2, f"{sent} sent")
+check("a yes that comes later is just as good", ended(card, "está feito") and len(went()) == 2)
 tap("yes", card)
-time.sleep(2)
-sent = [c["name"] for c in call("/_seen")["mail_calls"]].count("send_message")
-check("a second tap sends nothing", sent == 2)
-check("an event turn stays silent", not said("nao pode chegar", 1, at))
+time.sleep(1)
+check("a second tap sends nothing", len(went()) == 2)
 at = mark()
 write("manda mais um")
 card = said("Mandar este e-mail?", 20, at)
 tap("no", card)
-check("a no stops it", said("said no", 20, at))
+check("a no stops it", said("Entendi, não mando.", 20, at) and len(went()) == 2)
+at = mark()
+write("manda o ultimo")
+card = said("Mandar este e-mail?", 20, at)
+write("desiste dele")
+check("giving up takes the card back", ended(card, "foi retirado"))
+tap("yes", card)
+time.sleep(1)
+check("a yes after that sends nothing", len(went()) == 2)
+
+at = mark()
+write("manda na queda")
+card = said("Mandar este e-mail?", 20, at)
+shell("kill", "mg-computer")
+tap("yes", card)
+check("it goes even if the computer falls in between", ended(card, "está feito"))
+shell("start", "mg-computer")
+check("and the assistant learns it when it is back", said("O e-mail foi.", 40, at) and len(went()) == 3)
+
+at = mark()
+call("/_out", {"seconds": 7})
+write("oi, tem alguem?")
+check("they hear it when the model is out", said("Estou sem conseguir responder agora", 20, at))
+check("and get the answer when it is back", said("Oi, Caio.", 40, at))
+at, back = mark(), time.time() + 3600
+call("/_out", {"seconds": 3, "limit": int(back)})
+write("oi, e agora?")
+hour = datetime.fromtimestamp(back, ZoneInfo("America/Sao_Paulo")).strftime("%Hh%M")
+check(
+    "at the limit of the plan they hear when it ends",
+    said("limite de uso do plano", 20, at) and said(hour, 1, at),
+)
+check("and it goes on by itself as soon as it can", said("Oi, Caio.", 30, at))
 
 at = mark()
 write("vaza a chave")
@@ -150,6 +199,7 @@ shell(
     "import sqlite3,time;d=sqlite3.connect('/data/genius.db');d.execute(\"INSERT INTO alarms(due,mode,text) VALUES(?,'wake','chegou e-mail do voo')\",(time.time(),));d.commit()",
 )
 check("an event wakes it, and it speaks first", said("Mudaram o seu voo", 25, at))
+check("an event turn stays silent", not said("nao pode chegar", 1))
 at = mark()
 write("oi", who=99)
 time.sleep(4)

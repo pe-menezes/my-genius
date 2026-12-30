@@ -16,6 +16,12 @@ together = ["trash_thread", "trash_message", "mark_thread_spam", "mark_message_s
 # when it puts each one where the card did.
 who = ["to", "cc", "bcc"]
 
+# The text that goes out, and in Google's question the beginning of the e-mail. Not facts, but words of somebody.
+[tools.labels]
+body = ""
+forwardText = ""
+snippet = ""
+
 # Google rewrites the links of a plain text, so the same words go as HTML.
 [tools.html]
 body = "htmlBody"

@@ -8,6 +8,9 @@ mcp = "https://calendarmcp.googleapis.com/mcp/v1"
 [tools]
 who = ["attendees", "attendeeEmails", "addedAttendees", "addedAttendeeEmails", "removedAttendeeEmails"]
 
+[tools.labels]
+description = ""
+
 [tools.instead]
 "create_event.attendeeEmails" = "Use attendees."
 "update_event.addedAttendeeEmails" = "Use addedAttendees."

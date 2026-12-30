@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from genius.clock import moment, told
+from genius.clock import Clock
 from genius.door import answer, fields, read_body, read_head
 from genius.store import Store
 from genius.wall import opening
@@ -27,7 +27,14 @@ def tool(name: str, about: str, need: dict[str, Any], may: dict[str, Any] | None
 
 
 AT = TEXT | {"description": "Local time of the person, like 2026-12-29T19:40"}
-EVERY = {"type": "number", "description": "Repeat every this many hours"}
+REPEAT = TEXT | {
+    "description": "How it repeats, as a calendar rule: FREQ=WEEKLY;BYDAY=MO,TH, or "
+    "FREQ=DAILY;UNTIL=20270131T235959. Give it an end when you know how long it is for"
+}
+INSIST = {
+    "type": "number",
+    "description": "It comes back every this many minutes, for a day, until you say `done` for them",
+}
 TOOLS = [
     tool(
         "say",
@@ -47,13 +54,13 @@ TOOLS = [
         "remind",
         "Send this very text to the person at that time, day or night, without waking you.",
         {"at": AT, "text": TEXT},
-        {"every_hours": EVERY},
+        {"repeat": REPEAT, "insist_minutes": INSIST},
     ),
     tool(
         "wake_me",
         "Wake you at that time with this note, to look at something and decide whether to speak.",
         {"at": AT, "why": TEXT},
-        {"every_hours": EVERY},
+        {"repeat": REPEAT},
     ),
     tool(
         "withdraw",
@@ -75,7 +82,18 @@ TOOLS = [
         {},
     ),
     tool("alarms", "What is set on the clock.", {}),
-    tool("cancel_alarm", "Take one off the clock.", {"id": {"type": "integer"}}),
+    tool("cancel_alarm", "Take one off the clock, for good.", {"id": {"type": "integer"}}),
+    tool(
+        "done",
+        "They said that they did what a reminder is about. It stops insisting, and one that repeats comes "
+        "back at its next time.",
+        {"id": {"type": "integer"}},
+    ),
+    tool(
+        "zone",
+        "They are in another time zone, or back home. From then on every hour they say is of there.",
+        {"name": TEXT | {"description": "Like Europe/Lisbon"}},
+    ),
 ]
 
 
@@ -83,15 +101,17 @@ class Tools:
     def __init__(
         self,
         store: Store,
-        zone: str,
+        clock: Clock,
         files: Path,
         say: Callable[[str, str, str], Awaitable[None]],
         send_file: Callable[[Path, str], Awaitable[None]],
         withdraw: Callable[[int], Awaitable[str]],
         fresh: Callable[[], Awaitable[None]],
+        moved: Callable[[], Awaitable[None]],
     ) -> None:
-        self.store, self.zone, self.files = store, zone, files.resolve()
-        self.say, self.send_file, self.withdraw, self.fresh = say, send_file, withdraw, fresh
+        self.store, self.clock, self.files = store, clock, files.resolve()
+        self.say, self.send_file, self.withdraw = say, send_file, withdraw
+        self.fresh, self.moved = fresh, moved
 
     async def serve(self, path: Path) -> asyncio.Server:
         return await opening(path, self._client, 256 * 1024)
@@ -145,13 +165,15 @@ class Tools:
             await self.send_file(path, given.get("caption", ""))
             return "Sent."
         if name in ("remind", "wake_me"):
-            due = moment(given["at"], self.zone)
-            every = given.get("every_hours")
-            if due < time.time() - 60 and not every:
-                raise ValueError(f"that time is past, it is {told(time.time(), self.zone)} now")
             mode, text = ("say", given["text"]) if name == "remind" else ("wake", given["why"])
-            made = self.store.alarm(due, text, mode, every * 3600 if every else None)
-            return f"Set as {made}, for {told(due, self.zone)} ({self.zone})."
+            insist = float(given.get("insist_minutes") or 0)
+            return self.clock.set(mode, given["at"], text, given.get("repeat") or "", insist)
+        if name == "done":
+            return self.clock.done(int(given["id"]))
+        if name == "zone":
+            told = self.clock.move(given["name"])
+            await self.moved()
+            return told
         if name == "withdraw":
             return await self.withdraw(int(given["request"]))
         if name == "record":
@@ -160,9 +182,7 @@ class Tools:
             await self.fresh()
             return "It begins after this turn. Answer them first."
         if name == "alarms":
-            rows = self.store.alarms()
-            lines = [f"{r['id']}: {told(r['due'], self.zone)}, {r['mode']}, {r['text']}" for r in rows]
-            return "\n".join(lines) or "Nothing is set."
+            return self.clock.list()
         if name == "cancel_alarm":
             return "Off." if self.store.cancel_alarm(int(given["id"])) else "There is no such alarm."
         raise ValueError(f"no tool {name}")
@@ -180,4 +200,4 @@ class Tools:
             (row["at"], f"by itself, answered {row['status']}: {row['keys']}, {row['method']} {row['path']}")
             for row in went
         ]
-        return "\n".join(f"{told(at, self.zone)} {text}" for at, text in sorted(lines)) or "Nothing went out."
+        return "\n".join(f"{self.clock.told(at)} {text}" for at, text in sorted(lines)) or "Nothing went out."

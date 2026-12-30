@@ -5,10 +5,8 @@ import json
 import re
 import ssl
 import tempfile
-import time
 import tomllib
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from html import unescape
 from pathlib import Path
 from typing import Any
@@ -16,7 +14,7 @@ from typing import Any
 import pytest
 
 from computer.agent import Agent, Speech
-from genius import clock, telegram
+from genius import telegram
 from genius.ca import Authority
 from genius.door import Door
 from genius.keys import Keys, Leak
@@ -174,28 +172,6 @@ def test_an_account_gets_its_next_key_by_itself(tmp_path: Path) -> None:
         assert again.all[0].renew["form"] == {"refresh_token": "ROTATED"}
 
     asyncio.run(go())
-
-
-def test_a_reminder_survives_a_fall_and_says_when_it_is_late(tmp_path: Path) -> None:
-    store, now, said = Store(tmp_path / "db"), time.time(), list[str]()
-    store.alarm(now - 1, "leave", "say")
-    store.alarm(now - 10 * 3600, "water", "say", every=3600)
-
-    async def say(text: str) -> None:
-        said.append(text)
-
-    async def down(text: str) -> None:
-        await asyncio.sleep(9)
-
-    async def go() -> None:
-        for chat in (down, say):  # the chat was down, and the service fell while it insisted
-            with suppress(TimeoutError):
-                async with asyncio.timeout(0.2):
-                    await clock.run(store, chat, chat, lambda due: f"({now - due:.0f}s)")
-
-    asyncio.run(go())
-    assert said == ["water (36000s)", "leave"]
-    assert [row["text"] for row in store.due(now + 3601)] == ["water"]  # what was missed does not pile up
 
 
 def test_a_long_answer_is_cut_between_paragraphs() -> None:

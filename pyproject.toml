@@ -3,7 +3,7 @@ name = "my-genius"
 version = "0.0.1"
 description = "A personal assistant around a free harness: the Genius only does what no harness does alone."
 requires-python = ">=3.14"
-dependencies = ["cryptography>=50"]
+dependencies = ["cryptography>=50", "python-dateutil>=2.9"]
 
 [dependency-groups]
 dev = ["mypy>=1.19", "pytest>=9", "ruff>=0.14"]
@@ -25,6 +25,10 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.mypy]
 strict = true
 files = ["genius", "computer"]
+
+[[tool.mypy.overrides]]
+module = "dateutil.*"
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

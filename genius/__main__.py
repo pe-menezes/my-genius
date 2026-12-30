@@ -7,12 +7,14 @@ import json
 import logging
 import os
 import shutil
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
 
-from genius import clock
+from genius import news
 from genius.ca import Authority
+from genius.clock import Clock
 from genius.door import Door
 from genius.keys import Keys
 from genius.link import Link
@@ -24,13 +26,42 @@ from genius.tools import Tools
 
 HERE = Path(__file__).parent
 KEPT = 90 * 24 * 3600  # the record of what went out
+NIGHT, AWAKE = 4, range(8, 22)  # hours of their clock
+ROUND = (
+    "Nobody asked for this. It is your round: look at what is open in their life. Their calendar today and "
+    "tomorrow, the mail that came, their money, what they said they would do or are waiting for, and what "
+    "you remember of them. Put things together that they could not see at once. If one of them is worth a "
+    "word now, say it. Most of the time none is, and then just end the turn."
+)
+AT_NIGHT = (
+    "It is night and nobody is there. Read today's talks and put your memory in order: what you learned of "
+    "them today and is not in a note yet, what they said they would do, what stopped being true. Take out "
+    "what is there twice. Say nothing to them. This conversation ends after this turn, and the next one "
+    "begins from the talks and from your notes."
+)
 
 
-def lend(rules: Rules, keys: Keys, shared: Path) -> None:
+async def rounds(link: Link, clock: Clock, hours: float) -> None:
+    """Nobody asked, and now and then it looks at everything. At night it puts its things in order."""
+    store = link.store
+    while True:
+        now, day = clock.told(time.time())[11:13], clock.told(time.time())[:10]
+        if int(now) == NIGHT and store.fact("night") != day:
+            store.fact("night", day)
+            await link.tell("night", AT_NIGHT)
+        last = float(store.fact("round") or 0)
+        if hours and int(now) in AWAKE and time.time() - last > hours * 3600 and not link.busy:
+            store.fact("round", str(time.time()))
+            if last:  # the first time it has just begun
+                await link.tell("event", ROUND)
+        await asyncio.sleep(60)
+
+
+def lend(rules: Rules, keys: Keys, shared: Path, zone: str) -> None:
     """What the computer gets of each account that is linked: where it is, a fake key, and how to use it, in
     the shapes that every harness and every program reads."""
     servers: dict[str, Any] = {"genius": {"type": "http", "url": "http://127.0.0.1:7071/mcp"}}
-    env, git, skills = dict[str, str](), "", shared / "skills"
+    env, git, skills = {"TZ": zone}, "", shared / "skills"
     shutil.rmtree(skills, ignore_errors=True)
     skills.mkdir()
     for connector in rules.connectors:
@@ -58,7 +89,7 @@ async def main() -> None:
         Path(os.environ.get("GENIUS_SHARED", "/shared")),
     )
     person = tomllib.loads((data / "person.toml").read_text(encoding="utf-8"))
-    zone, language = person["zone"], person.get("language", "pt-BR")
+    language = person.get("language", "pt-BR")
     words: dict[str, str] = tomllib.loads((HERE / "words" / f"{language}.toml").read_text(encoding="utf-8"))
     files, run = shared / person.get("files", words["files"]), shared / "run"
     for folder in (files, run, shared / "voice", shared / "ca"):
@@ -69,14 +100,15 @@ async def main() -> None:
     # The connectors that come with the Genius, and the ones that only this person has.
     ours = Path(os.environ.get("GENIUS_CONNECTORS", "/connectors"))
     rules = Rules.load(ours, data / "connectors", language=language)
-    lend(rules, keys, shared)
-    names = {name: words[name] for name in ("talks", "them", "me", "hidden", "forgot")}
+    names = {name: words[name] for name in ("talks", "tasks", "them", "me", "hidden", "forgot")}
     names |= {"files": files.name, "language": language} | {"them": person.get("name", words["them"])}
     (shared / "names.json").write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
 
     store = Store(data / "genius.db")
+    clock = Clock(store, words, person["zone"])
+    lend(rules, keys, shared, clock.zone)
     chat = Telegram(os.environ["TELEGRAM_TOKEN"], person["code"], store, files, shared / "voice", words)
-    link = Link(store, words, zone, chat.say)
+    link = Link(store, words, clock, chat.say)
     chat.told = lambda text: link.tell("said", text)
     door = Door(
         Authority(data, shared / "ca"),
@@ -86,10 +118,22 @@ async def main() -> None:
         chat.show,
         chat.mark,
         lambda text, there: link.tell("answer" if there else "event", text),
-        zone=lambda: zone,
+        zone=lambda: clock.zone,
         reroute=json.loads(os.environ.get("GENIUS_REROUTE", "{}")),
     )
-    tools = Tools(store, zone, files, chat.say, chat.file, door.withdraw, link.fresh)
+
+    async def moved() -> None:
+        lend(rules, keys, shared, clock.zone)
+        await link.reopen()
+
+    async def event(text: str) -> None:
+        await link.tell("event", text)
+
+    async def ring(text: str) -> None:
+        await chat.say(text)
+        await link.tell("rang", text)  # or it would not know what they are talking about
+
+    tools = Tools(store, clock, files, chat.say, chat.file, door.withdraw, link.fresh, moved)
     notes = Notes(Path(person.get("hub", data / "memory.git")))
 
     async def heard(text: str, came: str) -> None:
@@ -113,9 +157,6 @@ async def main() -> None:
             store.tidy(KEPT)
             await asyncio.sleep(60)
 
-    def late(due: float) -> str:
-        return words["late"].format(time=clock.spoken(due, zone, words))
-
     doors = [
         await door.serve(run / "door.sock"),
         await link.serve(run / "link.sock"),
@@ -130,7 +171,9 @@ async def main() -> None:
         group.create_task(chat.listen(heard, door.decide))
         group.create_task(typing())
         group.create_task(tidy())
-        group.create_task(clock.run(store, chat.say, lambda text: link.tell("event", f"Alarm: {text}"), late))
+        group.create_task(clock.run(ring, lambda text: event(f"Alarm: {text}")))
+        group.create_task(news.run(door, event))
+        group.create_task(rounds(link, clock, float(person.get("round_hours", 3))))
 
 
 if __name__ == "__main__":

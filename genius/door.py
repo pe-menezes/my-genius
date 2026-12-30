@@ -14,7 +14,6 @@ import asyncio
 import ipaddress
 import json
 import logging
-import re
 import secrets
 import sqlite3
 import ssl
@@ -28,7 +27,7 @@ from urllib.parse import urlsplit
 
 from genius.ca import Authority
 from genius.keys import Keys, Leak
-from genius.rules import Outcome, Read, Rules, Verdict, addresses, value
+from genius.rules import Connector, Outcome, Read, Rules, Verdict, addresses, plain, value
 from genius.store import Store
 from genius.wall import copy, opening
 
@@ -39,6 +38,12 @@ SIZED = {b"content-length", b"transfer-encoding"}
 SLOW, DIAL, GLANCE = 300, 8, 20  # seconds: a whole answer, one connection, a look at an account for a card
 HOUR, DAY, FELL = 3600, 24 * 3600, "this service fell"
 GATHER = 1.5  # seconds with no other like it, and a card for many of them is complete
+MCP = "2026-07-28"
+SPEAKS = {
+    "io.modelcontextprotocol/protocolVersion": MCP,
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": {"name": "genius", "version": "0"},
+}
 HELD = (
     "Held as request {id}. The person sees all of it on a card, and it goes only with their yes. Do not ask "
     "for it again, nor write it again in the chat. You will be told how it ends, so go on with anything "
@@ -223,7 +228,7 @@ class Door:
         asked["body"] = verdict.body.decode("latin1")
         if verdict.call is not None:
             asked["tool"] = verdict.tool
-        verdict = await self.rules.look(verdict, self._reader(asked), self.zone())
+        verdict = await self._look(verdict)
         if verdict.act == "deny":
             self.store.log(host, *self._named(asked), "denied", None, [])
             writer.write(word(verdict.call, f"Not allowed: {verdict.title}. {verdict.facts}".strip()))
@@ -252,38 +257,46 @@ class Door:
         else:
             await self._send(scheme, host, port, head, body, reader, writer, given)
 
+    async def _look(self, verdict: Verdict) -> Verdict:
+        if verdict.connector is None:
+            return verdict
+        return await self.rules.look(verdict, self.ask(verdict.connector), self.zone())
+
     @staticmethod
     def _named(asked: Asked) -> tuple[str, str]:
         """What it is, for the record: a tool by its name, and anything else by its address."""
         method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
         return ("call", asked["tool"]) if asked.get("tool") else (method, path)
 
-    def _reader(self, asked: Asked) -> Read:
-        """How the code of a connector looks at its own account: with the same key, and by the same way."""
+    def ask(self, connector: Connector) -> Read:
+        """How the code of a connector looks at its own account, with its own key. Never for the computer."""
 
         async def read(tool: str, given: dict[str, Any]) -> Any:
-            if asked.get("tool"):
-                message = json.loads(asked["body"].encode("latin1"))
-                message["params"] |= {"name": tool, "arguments": given}
-                head = re.sub(r"(?im)^(mcp-name:)[^\r\n]*", rf"\1 {tool}", asked["head"])
-                like = asked | {"head": head, "body": json.dumps(message), "tool": tool}
+            key = self.keys.named(connector.name)
+            if key is None:
+                raise OSError("the account is not linked")
+            if connector.mcp:
+                url, method = urlsplit(connector.mcp), "POST"
+                call = {"name": tool, "arguments": given, "_meta": SPEAKS}
+                sent = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
+                more = [f"MCP-Protocol-Version: {MCP}", "Mcp-Method: tools/call", f"Mcp-Name: {tool}"]
             else:
                 method, _, address = tool.partition(" ")
-                url = urlsplit(address if "://" in address else f"https://{asked['host']}{address}")
-                key = re.search(r"(?im)^authorization:[^\r\n]*", asked["head"])
-                path = url.path + "?" * bool(url.query) + url.query
-                lines = [f"{method} {path} HTTP/1.1", f"Host: {url.netloc}"]
-                lines += ["User-Agent: genius", "Accept: application/json", "Content-Type: application/json"]
-                head = "\r\n".join([*lines, *([key[0]] if key else [])]) + "\r\n\r\n"
-                like = asked | {"host": url.netloc, "head": head, "body": json.dumps(given) if given else ""}
+                url, sent, more = urlsplit(address), given, []
+            path = (url.path or "/") + "?" * bool(url.query) + url.query
+            lines = [f"{method} {path} HTTP/1.1", f"Host: {url.netloc}", f"Authorization: Bearer {key.fake}"]
+            lines += ["User-Agent: genius", "Content-Type: application/json", *more]
+            lines += ["Accept: application/json, text/event-stream" if connector.mcp else "Accept: */*"]
+            asked: Asked = {"scheme": "https", "host": url.netloc, "port": 443, "body": json.dumps(sent)}
+            asked |= {"head": "\r\n".join(lines) + "\r\n\r\n"} | ({"tool": tool} if connector.mcp else {})
             try:
                 async with asyncio.timeout(GLANCE):
-                    answer = await self._fetch(like, "looked")
+                    answer = await self._fetch(asked | ({} if sent else {"body": ""}), "looked")
             except Refused as no:
                 raise OSError(no.text) from None
             if answer.means.how != "done":
                 raise OSError(answer.means.text[:300])
-            return value(like["body"].encode("latin1"), answer.data)
+            return value(asked["body"].encode(), answer.data)
 
         return read
 
@@ -298,7 +311,8 @@ class Door:
             facts = "\n".join(f"{number}. {one['facts']}" for number, one in enumerate(items, 1))
             self.store.widen(ask_id, f"{title} ({len(items)})", facts, items, " ".join(sames))
         else:
-            ask_id = self.store.ask(verdict.title, verdict.facts, verdict.text, [item], verdict.same)
+            whom = self._whom(verdict)
+            ask_id = self.store.ask(verdict.title, verdict.facts, verdict.text, [item], verdict.same, whom)
             if group:
                 self._filling[group] = (ask_id, verdict.title, [item], [verdict.same])
             self._follow(ask_id, verdict)
@@ -306,14 +320,19 @@ class Door:
         self.store.log(asked["host"], *self._named(asked), f"waiting for the ok {ask_id}", None, [])
         return ask_id
 
+    @staticmethod
+    def _whom(verdict: Verdict) -> str:
+        who = verdict.connector.who if verdict.connector else ()
+        return " ".join(sorted(addresses("\n".join(plain(verdict.given.get(place, "")) for place in who))))
+
     def _follow(self, ask_id: int, verdict: Verdict) -> None:
         """Whether the same was already done, or something reached the same people a moment ago: after a fall
         the assistant may write it again in other words."""
-        people = addresses(verdict.facts)
+        people = set(self._whom(verdict).split())
         for row in self.store.gone():
             if again := bool(verdict.same) and verdict.same in row["same"]:
                 return self.store.followed(ask_id, row["id"], again)
-            if people & addresses(row["facts"]) and time.time() - row["settled"] < HOUR:
+            if people & set(row["whom"].split()) and time.time() - row["settled"] < HOUR:
                 self.store.followed(ask_id, row["id"], False)
         return None
 
@@ -384,7 +403,7 @@ class Door:
                 method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
                 sent = asked["body"].encode("latin1")
                 now = self.rules.judge(asked["host"], method, path, sent, frozen=True)
-                now = await self.rules.look(now, self._reader(asked), self.zone())
+                now = await self._look(now)
                 if now.act == "deny" or now.seen != asked["seen"]:
                     return "failed", now.facts if now.act == "deny" else CHANGED
             card = f"{row['facts']}\n{asked['names']}"

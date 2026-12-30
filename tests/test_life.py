@@ -1,0 +1,174 @@
+"""It lives by itself: the clock, what is new in the accounts, the rounds and the night."""
+
+import asyncio
+import json
+import time
+from contextlib import suppress
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from genius import news
+from genius.clock import Clock, told
+from genius.store import Store
+from tests.test_connectors import MINE, Home, agenda, at_home, event, mail
+from tests.test_genius import WORDS
+
+HOME = "America/Sao_Paulo"
+
+
+SHIFT = [0.0]
+
+
+@pytest.fixture
+def clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Clock:
+    SHIFT[0] = 0.0
+    monkeypatch.setattr("genius.clock.time", SimpleNamespace(time=now))
+    return Clock(Store(tmp_path / "db"), WORDS, HOME)
+
+
+def now() -> float:
+    return time.time() + SHIFT[0]
+
+
+def rings(clock: Clock, *, down: bool = False) -> list[str]:
+    """What goes out in one look at the clock. With the chat down, the service falls while it insists."""
+    said: list[str] = []
+
+    async def say(text: str) -> None:
+        if down:
+            await asyncio.sleep(9)
+        said.append(text)
+
+    async def wake(text: str) -> None:
+        said.append(f"wakes: {text}")
+
+    async def go() -> None:
+        with suppress(TimeoutError):
+            async with asyncio.timeout(0.1):
+                await clock.run(say, wake)
+
+    asyncio.run(go())
+    return said
+
+
+def later(seconds: float) -> None:
+    SHIFT[0] += seconds
+
+
+def soon(seconds: float = 60) -> str:
+    return told(now() + seconds, HOME, "%Y-%m-%dT%H:%M:%S")
+
+
+def test_reminders_survive_a_fall_and_the_missed_ones_come_together(clock: Clock) -> None:
+    clock.set("say", soon(), "Sair. Leva o pudim.")
+    clock.set("say", soon(90), "Regar", "FREQ=HOURLY")
+    clock.set("wake", soon(100), "olhar o preço")
+    assert rings(clock) == []
+    later(10 * 3600)
+    assert rings(clock, down=True) == []
+    one, two = rings(clock)
+    assert (
+        "Sair. Leva o pudim. (era" in one and one.count("Regar") == 1 and "wakes: olhar o preço (era" in two
+    )
+    assert rings(clock) == [] and [row["text"] for row in clock.store.alarms()] == ["Regar"]
+
+
+def test_what_repeats_keeps_its_hour_where_they_are(clock: Clock) -> None:
+    clock.set("say", "2020-01-06T08:30", "Remédio", "FREQ=WEEKLY;BYDAY=MO,WE")
+    one = clock.set("say", soon(3600), "Ligar pro banco")
+    assert "at home" not in one
+    moved = clock.move("Europe/Lisbon")
+    due = {
+        row["text"]: datetime.fromtimestamp(row["due"], ZoneInfo("Europe/Lisbon"))
+        for row in clock.store.alarms()
+    }
+    assert due["Remédio"].strftime("%H:%M") == "08:30" and due["Remédio"].weekday() in (0, 2)
+    assert "Ligar pro banco" in moved and "Remédio" not in moved and "in America/Sao_Paulo" in moved
+    assert "at home (America/Sao_Paulo)" in clock.set(
+        "say", told(now() + 99, clock.zone, "%Y-%m-%dT%H:%M"), "x"
+    )
+    with pytest.raises(ValueError, match="is not a zone"):
+        clock.move("Lisboa")
+
+
+def test_it_insists_until_they_say_that_it_is_done(clock: Clock) -> None:
+    clock.set("say", soon(), "Tomar o remédio", "FREQ=DAILY", insist=15)
+    later(61)
+    assert rings(clock) == ["Tomar o remédio"]
+    later(15 * 60)
+    assert rings(clock) == [WORDS["nag"].format(text="Tomar o remédio")]
+    assert "It comes back at" in clock.done(1)
+    later(15 * 60)
+    assert rings(clock) == []
+    later(23.6 * 3600)
+    assert rings(clock)[0].startswith("Tomar o remédio")  # the day after
+    row = clock.store.find_alarm(1)
+    assert row is not None and row["nag"] < row["stop"]  # and it gives up after a day
+
+
+def test_a_reminder_does_not_go_on_forever(clock: Clock) -> None:
+    clock.set("say", soon(), "Regar", "FREQ=HOURLY;COUNT=2")
+    clock.set("say", soon(), "Beber água", "FREQ=HOURLY")
+    said = []
+    for _ in range(10):
+        later(3600)
+        said += rings(clock)
+    text = "\n".join(said)
+    assert text.count("Regar") == 2 and text.count(WORDS["ended"]) == 1
+    assert text.count("já veio 10 vezes") == 1 and [row["text"] for row in clock.store.alarms()] == [
+        "Beber água"
+    ]
+    with pytest.raises(ValueError, match="too often"):
+        clock.set("wake", soon(), "x", "FREQ=MINUTELY")
+
+
+# What is new in the accounts
+def looked(home: Home, name: str) -> Any:
+    return news.look(next(c for c in home.door.rules.connectors if c.name == name), home.door)
+
+
+def test_only_what_is_new_wakes_it(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        old = {"id": "t1", "messages": [mail("m1") | {"date": "2026-12-28T10:00:00Z", "labelIds": ["INBOX"]}]}
+        home.world.has = {"search_threads": {"threads": [old]}}
+        assert await looked(home, "gmail") == []  # the first time it only finds out where it begins
+        new = mail("m2", "Proposta") | {
+            "date": "2026-12-28T11:00:00Z",
+            "labelIds": ["INBOX"],
+            "snippet": "Topam?",
+        }
+        home.world.has = {"search_threads": {"threads": [{"id": "t2", "messages": [new]}, old]}}
+        (line,) = await looked(home, "gmail")
+        assert "Proposta" in line and "Topam?" in line and "m2" in line
+        assert await looked(home, "gmail") == []
+        home.world.has = {}
+
+    at_home(tmp_path, life)
+
+
+def test_the_calendar_wakes_it_when_somebody_changes_something(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        home.world.has = agenda(event(updated="1"))
+        assert await looked(home, "calendar") == []
+        moved = event(updated="2", organizer={"email": "ana@b.com"})
+        home.world.has = agenda(moved, event(id="e2", summary="Reunião", updated="1"))
+        lines = await looked(home, "calendar")
+        assert len(lines) == 2 and "Dentista" in lines[0] and "Reunião" in lines[1]
+        assert await looked(home, "calendar") == [] and MINE
+
+    at_home(tmp_path, life)
+
+
+def test_an_account_that_does_not_answer_is_said_once(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        home.door.reroute = {name: "http://127.0.0.1:9" for name in home.door.reroute}
+        (line,) = await looked(home, "gmail")
+        assert "The account gmail does not answer" in line and await looked(home, "gmail") == []
+        assert json.loads(home.store.fact("news gmail") or "0") == 0
+
+    at_home(tmp_path, life)

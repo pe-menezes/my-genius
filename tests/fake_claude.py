@@ -51,10 +51,10 @@ for raw in sys.stdin:
             put(**said)
     time.sleep(0.4 if "slowly" in text else 0)
     knows = " after what was said" if "begins here" in before else " in a new one" if before else ""
-    assistant(type="text", text=f"heard{knows}: {text}")
+    assistant(type="text", text=f"heard{knows}: {os.path.expandvars(text)}")
     if "forget" in text:  # what the memory asks for when a turn ends
         feedback = [{"type": "text", "text": "Stop hook feedback:\n[x]: declare it"}]
         put(type="user", uuid=str(uuid4()), isSynthetic=True, message={"content": feedback})
         assistant(type="tool_use", name="mcp__plugin_memoria_memoria__memory_declare", input={})
         assistant(type="text", text="I declared it.")
-    put(type="result", num_turns=1, result="ok", terminal_reason="completed")
+    put(type="result", num_turns=1, result="ok", terminal_reason="completed", total_cost_usd=0.5)

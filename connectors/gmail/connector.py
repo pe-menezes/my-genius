@@ -6,6 +6,7 @@ e-mail from then on, with nobody looking. So a label never puts anything away, a
 
 from __future__ import annotations
 
+import json
 import unicodedata
 from email.utils import parseaddr
 from typing import Any
@@ -49,6 +50,23 @@ def names(messages: list[dict[str, Any]]) -> str:
     """Who is in them. Gmail's own question names these, and the card does not have to."""
     found = [message.get(name) for message in messages for name in ("sender", "toRecipients", "ccRecipients")]
     return " ".join(str(one) for one in found if one)
+
+
+async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
+    """The mail that came to the inbox, but for what only sells or tells of a network. The mark has the ones
+    already seen, because an old thread comes back whole when somebody answers it."""
+    query = "in:inbox newer_than:2d -category:promotions -category:social"
+    page = await read("search_threads", {"query": query, "pageSize": 25})
+    came = [one for thread in page.get("threads") or () for one in thread.get("messages") or ()]
+    came = [one for one in came if "SENT" not in (one.get("labelIds") or ())]
+    seen = json.loads(mark) if mark else {"ids": [], "from": max([one["date"] for one in came], default="")}
+    fresh = [one for one in came if one["id"] not in seen["ids"] and one["date"] >= seen["from"]] * bool(mark)
+    lines = [
+        f"From {one['sender']}, {one['date']}: {one.get('subject') or '-'}. {one.get('snippet') or ''} "
+        f"[messageId {one['id']}]"
+        for one in sorted(fresh, key=lambda one: str(one["date"]))
+    ]
+    return lines, json.dumps({"ids": [one["id"] for one in came], "from": seen["from"]})
 
 
 def line(messages: list[dict[str, Any]], words: Words) -> str:

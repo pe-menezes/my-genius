@@ -11,13 +11,14 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
 
-from genius.clock import spoken
+from genius.clock import Clock, spoken
 from genius.store import Store
 from genius.wall import opening
 
 LOG = logging.getLogger("link")
 # Their words, their tap on a card, what nobody waits for, and what reached them, for its memory.
-Origin = Literal["person", "answer", "event", "said"]
+# What the clock told them by itself, and the night, when it puts its things in order.
+Origin = Literal["person", "answer", "event", "said", "rang", "night"]
 
 
 class Link:
@@ -25,9 +26,9 @@ class Link:
     computer keeps to itself what they are not waiting for."""
 
     def __init__(
-        self, store: Store, words: dict[str, str], zone: str, to_person: Callable[[str], Awaitable[None]]
+        self, store: Store, words: dict[str, str], clock: Clock, to_person: Callable[[str], Awaitable[None]]
     ) -> None:
-        self.store, self.words, self.zone, self.to_person = store, words, zone, to_person
+        self.store, self.words, self.clock, self.to_person = store, words, clock, to_person
         self._out: asyncio.StreamWriter | None = None
         self.busy = False  # the person is waiting, and it is working on it
 
@@ -45,6 +46,11 @@ class Link:
     async def fresh(self) -> None:
         """Open a new conversation, as soon as nothing is running in this one."""
         await self._send({"type": "fresh"})
+
+    async def reopen(self) -> None:
+        """Something that the harness only reads when it opens is new, like an account or the zone. The
+        conversation is the same."""
+        await self._send({"type": "reopen"})
 
     async def settle(self) -> None:
         """What was on its way to the person when the service fell."""
@@ -86,6 +92,8 @@ class Link:
             self.busy = kind == "busy"
         elif kind == "text":
             await self._say(str(message["text"]))
+        elif kind == "turn":
+            self.store.turn(str(message["origin"]), message.get("waited"), float(message.get("cost") or 0))
         elif kind == "trouble":
             LOG.warning("harness: %s %s", message.get("why"), message.get("text", ""))
             if message.get("asked"):
@@ -105,6 +113,6 @@ class Link:
         """What went wrong, for the person. The harness says why, and the words are ours."""
         why, until = str(message.get("why")), float(message.get("until") or 0)
         if until:
-            return self.words["limit"].format(time=spoken(until, self.zone, self.words))
+            return self.words["limit"].format(time=spoken(until, self.clock.zone, self.words))
         known = self.words.get(why) if why in ("out", "account", "fell") else None
         return known or f"{self.words['trouble']} {message.get('text', '')}"

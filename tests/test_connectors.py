@@ -57,6 +57,8 @@ class Home(House):
     def __init__(self, tmp_path: Path) -> None:
         super().__init__(tmp_path, Rules.load(ROOT / "connectors"))
         self.world: Account = Account()
+        for connector in self.door.rules.connectors:
+            self.keys.put(connector.name, connector.hosts, "REAL")
 
     async def open(self) -> None:
         await super().open()
@@ -90,7 +92,7 @@ def at_home(tmp_path: Path, life: Any) -> None:
 
 @pytest.fixture(autouse=True)
 def soon(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(door, "GATHER", 0.1)
+    monkeypatch.setattr(door, "GATHER", 0.4)
 
 
 def mail(number: str, subject: str = "Oferta") -> dict[str, Any]:
@@ -141,7 +143,7 @@ def test_many_to_the_trash_are_one_card_and_each_is_named(tmp_path: Path) -> Non
         # Gmail asks once more, and names who is in the e-mail.
         sent = home.door.rules.judge(GMAIL, "POST", home.path, call("trash_thread", {"threadId": "1"})).body
         question = json.loads(json.dumps(ASKED))
-        about = "From: oi@loja.com\nTo: caio@example.com\nSubject: Oferta"
+        about = "From: oi@loja.com\nTo: caio@example.com\nSubject: Oferta\nSnippet: Oi, caio@example.c"
         question["inputRequests"]["approval_choice"]["params"]["message"] = about
         answer = json.dumps({"jsonrpc": "2.0", "id": 7, "result": question}).encode()
         for names, covered in (("Loja <oi@loja.com> caio@example.com", True), ("eve@example.com", False)):

@@ -19,6 +19,7 @@ import pytest
 from computer import agent as computer
 from computer.talks import Talks
 from genius import telegram
+from genius.clock import Clock
 from genius.link import Link
 from genius.notes import Notes
 from genius.store import Store
@@ -31,6 +32,10 @@ WORDS = tomllib.loads((ROOT / "genius/words/pt-BR.toml").read_text(encoding="utf
 with_engine = pytest.mark.skipif(
     not (ENGINE / "scripts").is_dir(), reason="the engine of the memory is not here"
 )
+
+
+def clock(store: Store) -> Clock:
+    return Clock(store, WORDS, "America/Sao_Paulo")
 
 
 @pytest.fixture
@@ -181,7 +186,7 @@ class Desk:
             self.said.append(text)
             await self.link.tell("said", text)
 
-        self.link = Link(self.store, WORDS, "America/Sao_Paulo", chat)
+        self.link = Link(self.store, WORDS, clock(self.store), chat)
 
     async def until(self, words: str) -> str:
         for _ in range(400):
@@ -407,6 +412,69 @@ def test_a_new_conversation_when_they_ask(short: Path, monkeypatch: pytest.Monke
     desk.run(life)
 
 
+def test_what_the_clock_told_them_goes_with_the_next_thing_they_say(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk = Desk(short, monkeypatch)
+
+    async def life() -> None:
+        await desk.link.tell("person", "oi", "1")
+        await desk.until(": oi")
+        await desk.link.tell("rang", "Hora de sair. Leva o pudim.")
+        await asyncio.sleep(0.1)
+        assert len(desk.store.unheard()) == 1  # if the computer falls now, it comes again
+        await desk.link.tell("person", "já levei", "2")
+        said = await desk.until("já levei")
+        assert "the clock told them this by itself: Hora de sair. Leva o pudim." in said
+        await desk.link.tell("person", "e agora?", "3")
+        assert "pudim" not in await desk.until("e agora?") and desk.store.unheard() == []
+
+    desk.run(life)
+
+
+def test_at_night_it_begins_again_from_where_they_left_off(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk = Desk(short, monkeypatch)
+    past = short / ".claude/projects/x"
+
+    async def life() -> None:
+        await desk.link.tell("person", "o jantar é às oito", "1")
+        await desk.until("jantar")
+        await desk.link.tell("night", "It is night, slowly")
+        for _ in range(100):
+            if (short / ".genius/seed").exists() and len(list(past.glob("*"))) == 1:
+                break
+            await asyncio.sleep(0.02)
+        await desk.link.tell("person", "bom dia", "2")
+        assert "after what was said" in await desk.until("bom dia")
+        assert "o jantar é às oito" in (short / ".genius/seed").read_text()
+        assert len(list(past.glob("*"))) == 2  # nothing is burned, for nobody asked to forget
+        assert not any("night" in said for said in desk.said)
+
+    desk.run(life)
+
+
+def test_a_new_account_or_another_zone_does_not_end_the_conversation(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk = Desk(short, monkeypatch, TZ="America/Sao_Paulo")
+
+    async def life() -> None:
+        await desk.link.tell("person", "oi", "1")
+        await desk.until(": oi")
+        before = (short / ".genius/claude").read_text()
+        (short / "shared/env.json").write_text('{"TZ": "Asia/Tokyo", "GH_TOKEN": "fake"}')
+        await desk.link.reopen()
+        await desk.link.tell("person", "$GH_TOKEN $TZ", "2")
+        assert "fake Asia/Tokyo" in await desk.until("Tokyo")
+        assert (short / ".genius/claude").read_text() == before
+        turns = desk.store.turns(0)
+        assert (turns[0]["many"], turns[0]["cost"]) == (2, pytest.approx(1.0)) and turns[0]["waited"] < 15
+
+    desk.run(life)
+
+
 # The chat and the folder
 class Chat(Telegram):
     def __init__(self, home: Path) -> None:
@@ -550,7 +618,7 @@ def test_they_know_when_the_chat_does_not_take_an_answer(
 ) -> None:
     monkeypatch.setattr(telegram, "INSIST", (0.0,))
     chat, told = Chat(tmp_path), list[str]()
-    link = Link(chat.db, WORDS, "America/Sao_Paulo", chat.say)
+    link = Link(chat.db, WORDS, clock(chat.db), chat.say)
 
     async def life() -> None:
         async def kept(text: str) -> None:
@@ -577,13 +645,13 @@ def test_an_answer_on_its_way_when_the_service_falls_still_gets_there(
     async def life() -> None:
         with monkeypatch.context() as line:
             line.setattr(chat, "_post", down)
-            link = Link(chat.db, WORDS, "America/Sao_Paulo", chat.say)
+            link = Link(chat.db, WORDS, clock(chat.db), chat.say)
             saying = asyncio.create_task(link._heard({"type": "text", "text": "são 408"}))
             await asyncio.sleep(0.1)
             saying.cancel()  # the service falls
             await asyncio.sleep(0)
         for _ in range(2):  # it comes back, and falls again
-            await Link(chat.db, WORDS, "America/Sao_Paulo", chat.say).settle()
+            await Link(chat.db, WORDS, clock(chat.db), chat.say).settle()
         assert [message["text"] for message in chat.sent] == ["são 408"]
 
     asyncio.run(life())
@@ -659,7 +727,7 @@ def test_a_file_goes_from_the_folder_and_from_nowhere_else(tmp_path: Path) -> No
         asked.append("fresh")
 
     tools = Tools(
-        chat.db, "America/Sao_Paulo", chat.files, chat.say, chat.file, lambda n: asyncio.sleep(0, ""), fresh
+        chat.db, clock(chat.db), chat.files, chat.say, chat.file, lambda n: asyncio.sleep(0, ""), fresh, fresh
     )
 
     async def life() -> None:

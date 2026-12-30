@@ -14,10 +14,11 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS asks(
   id INTEGER PRIMARY KEY, made REAL NOT NULL, mark TEXT NOT NULL, title TEXT NOT NULL, facts TEXT NOT NULL,
   text TEXT NOT NULL, request TEXT NOT NULL, same TEXT NOT NULL, again INTEGER NOT NULL, card INTEGER,
-  state TEXT NOT NULL DEFAULT 'waiting', settled REAL, before INTEGER);
-CREATE TABLE IF NOT EXISTS alarms(
-  id INTEGER PRIMARY KEY, due REAL NOT NULL, every REAL, mode TEXT NOT NULL, text TEXT NOT NULL,
-  live INTEGER NOT NULL DEFAULT 1);
+  state TEXT NOT NULL DEFAULT 'waiting', settled REAL, before INTEGER, whom TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS clock(
+  id INTEGER PRIMARY KEY, due REAL, mode TEXT NOT NULL, text TEXT NOT NULL, rule TEXT NOT NULL,
+  start TEXT NOT NULL, insist REAL NOT NULL, nag REAL, stop REAL, rung INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS turns(at REAL NOT NULL, origin TEXT NOT NULL, waited REAL, cost REAL);
 CREATE TABLE IF NOT EXISTS door(
   at REAL NOT NULL, host TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, what TEXT NOT NULL,
   status INTEGER, keys TEXT NOT NULL DEFAULT '');
@@ -35,18 +36,22 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
-        with suppress(sqlite3.OperationalError):  # one that was made before this column
-            self.db.execute("ALTER TABLE asks ADD COLUMN before INTEGER")
+        for new in ("before INTEGER", "whom TEXT NOT NULL DEFAULT ''"):  # one that was made before these
+            with suppress(sqlite3.OperationalError):
+                self.db.execute(f"ALTER TABLE asks ADD COLUMN {new}")
+        self.db.execute("DROP TABLE IF EXISTS alarms")
 
     # Requests waiting for the person. What goes out is exactly what was frozen here, and the mark ties a
     # card to it: after a copy of this file is put back, an old card says yes to nothing. One card may hold
     # many requests, and `same` then has a word for each.
-    def ask(self, title: str, facts: str, text: str, request: list[dict[str, Any]], same: str) -> int:
-        given = (time.time(), secrets.token_hex(4), title, facts, text, json.dumps(request), same)
-        row = self.db.execute(
-            "INSERT INTO asks(made,mark,title,facts,text,request,same,again) VALUES(?,?,?,?,?,?,?,0)", given
+    def ask(
+        self, title: str, facts: str, text: str, request: list[dict[str, Any]], same: str, whom: str = ""
+    ) -> int:
+        given = (time.time(), secrets.token_hex(4), title, facts, text, json.dumps(request), same, whom)
+        made = (
+            "INSERT INTO asks(made,mark,title,facts,text,request,same,whom,again) VALUES(?,?,?,?,?,?,?,?,0)"
         )
-        return int(row.lastrowid or 0)
+        return int(self.db.execute(made, given).lastrowid or 0)
 
     def widen(self, ask_id: int, title: str, facts: str, request: list[dict[str, Any]], same: str) -> None:
         """One more on a card that nobody saw yet."""
@@ -102,29 +107,41 @@ class Store:
         half = "SELECT * FROM asks WHERE state='yes' OR (state='waiting' AND card IS NULL)"
         return self.db.execute(half).fetchall()
 
-    # Alarms. `say` sends the text as it is, `wake` hands it to the assistant.
-    def alarm(self, due: float, text: str, mode: str, every: float | None = None) -> int:
-        row = self.db.execute(
-            "INSERT INTO alarms(due,every,mode,text) VALUES(?,?,?,?)", (due, every, mode, text)
-        )
+    # Alarms. `say` sends the text as it is, `wake` hands it to the assistant. One that ended leaves nothing.
+    def alarm(self, due: float, mode: str, text: str, rule: str, start: str, insist: float) -> int:
+        given = (due, mode, text, rule, start, insist)
+        row = self.db.execute("INSERT INTO clock(due,mode,text,rule,start,insist) VALUES(?,?,?,?,?,?)", given)
         return int(row.lastrowid or 0)
 
     def alarms(self) -> list[sqlite3.Row]:
-        return self.db.execute("SELECT * FROM alarms WHERE live=1 ORDER BY due").fetchall()
+        return self.db.execute("SELECT * FROM clock ORDER BY coalesce(due, nag)").fetchall()
+
+    def find_alarm(self, alarm_id: int) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = self.db.execute("SELECT * FROM clock WHERE id=?", (alarm_id,)).fetchone()
+        return row
 
     def due(self, now: float) -> list[sqlite3.Row]:
-        return self.db.execute("SELECT * FROM alarms WHERE live=1 AND due<=? ORDER BY due", (now,)).fetchall()
+        find = "SELECT * FROM clock WHERE due<=? OR nag<=? ORDER BY coalesce(due, nag)"
+        return self.db.execute(find, (now, now)).fetchall()
 
-    def rang(self, row: sqlite3.Row, now: float) -> None:
-        """Move it on only after it got there: a reminder that comes late is better than one that is lost."""
-        if row["every"]:
-            missed = int((now - row["due"]) // row["every"]) + 1
-            self.db.execute("UPDATE alarms SET due=due+? WHERE id=?", (missed * row["every"], row["id"]))
-        else:
-            self.db.execute("UPDATE alarms SET live=0 WHERE id=?", (row["id"],))
+    def ring(
+        self, alarm_id: int, due: float | None, nag: float | None, stop: float | None, rung: int
+    ) -> None:
+        given = (due, nag, stop, rung, alarm_id)
+        self.db.execute("UPDATE clock SET due=?, nag=?, stop=?, rung=? WHERE id=?", given)
 
     def cancel_alarm(self, alarm_id: int) -> bool:
-        return self.db.execute("UPDATE alarms SET live=0 WHERE id=? AND live=1", (alarm_id,)).rowcount == 1
+        return self.db.execute("DELETE FROM clock WHERE id=?", (alarm_id,)).rowcount == 1
+
+    # How long they waited for each answer, and what it cost.
+    def turn(self, origin: str, waited: float | None, cost: float) -> None:
+        self.db.execute("INSERT INTO turns VALUES(?,?,?,?)", (time.time(), origin, waited, cost))
+
+    def turns(self, since: float) -> list[sqlite3.Row]:
+        find = (
+            "SELECT origin, count(*) AS many, avg(waited) AS waited, sum(cost) AS cost FROM turns WHERE at>? "
+        )
+        return self.db.execute(find + "GROUP BY origin", (since,)).fetchall()
 
     # What the assistant still has to hear. It stays here until its computer says it took it.
     def hear(self, origin: str, text: str, came: str | None = None) -> sqlite3.Row | None:
@@ -166,12 +183,19 @@ class Store:
         went += "('','model') AND method NOT IN ('GET','HEAD','OPTIONS') ORDER BY at"
         return self.db.execute(asked, (since,)).fetchall(), self.db.execute(went, (since,)).fetchall()
 
+    def wrote(self, name: str, since: float) -> bool:
+        """Whether something went out with this key: by itself, or after a yes."""
+        find = "SELECT 1 FROM door WHERE at>? AND keys=? AND what IN ('passed','sent after the ok') "
+        find += "AND method NOT IN ('GET','HEAD','OPTIONS','POST') LIMIT 1"
+        return self.db.execute(find, (since, name)).fetchone() is not None
+
     def tidy(self, older_than: float) -> None:
         """The record is for asking what was done, and not a second memory."""
         old = time.time() - older_than
         self.db.execute("DELETE FROM door WHERE at<?", (old,))
         self.db.execute("DELETE FROM asks WHERE settled<?", (old,))
         self.db.execute("DELETE FROM inputs WHERE taken=1 AND at<?", (old,))
+        self.db.execute("DELETE FROM turns WHERE at<?", (old,))
 
     def fact(self, name: str, value: str | None = None) -> str | None:
         if value is not None:

@@ -3,6 +3,7 @@ and what is at the same time."""
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -59,6 +60,35 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
     if level := given.get("notificationLevel"):
         show["notificationLevel"] = words["silent" if level == "NONE" else "told"]
     return {"show": show, "also": fact(words["clash"], clash) if clash else ""}
+
+
+async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
+    """What appeared, moved or went away in the next two weeks."""
+    now = datetime.now(ZoneInfo(words["here"])).replace(tzinfo=None, microsecond=0)
+    window = {"startTime": now.isoformat(), "endTime": (now + timedelta(days=14)).isoformat()}
+    page = await read("list_events", window | {"timeZone": words["here"], "pageSize": 100})
+    found = {
+        one["id"]: [
+            one.get("updated") or "",
+            told(one, words["here"], words),
+            (one.get("end") or {}).get("dateTime"),
+        ]
+        for one in page.get("events") or ()
+        if one.get("status") != "cancelled"
+    }
+    if not mark:
+        return [], json.dumps(found)
+    before = json.loads(mark)
+    lines = [
+        f"{'Changed' if one in before else 'New'}: {found[one][1]} [eventId {one}]"
+        for one in found
+        if one not in before or before[one][0] != found[one][0]
+    ]
+    limit = now.replace(tzinfo=ZoneInfo(words["here"]))
+    for one in before.keys() - found.keys():  # and not because its time went by
+        if before[one][2] and datetime.fromisoformat(before[one][2].replace("Z", "+00:00")) > limit:
+            lines.append(f"Gone: {before[one][1]}")
+    return lines, json.dumps(found)
 
 
 async def own(read: Read) -> dict[str, Any]:

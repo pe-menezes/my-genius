@@ -45,6 +45,7 @@ BEFORE = (
     "as it is in your memory. It is there for you to know, and it was already answered.\n\n{last}"
 )
 ASKED = "They asked for a new conversation. The ones before are in your memory, if they ask about them."
+RANG = "(since the two of you last spoke, the clock told them this by itself: {texts})"
 ACCOUNT = ("authentication_failed", "oauth_org_not_allowed", "billing_error")  # it does not pass by itself
 PASSING = ("overloaded", "server_error", "rate_limit", "unknown", *ACCOUNT)
 TRIES, QUIET = 4, 300  # failures before they hear that the model is out, and how often they hear it
@@ -64,6 +65,7 @@ class Claude:
         self.front: set[str] = set()  # the calls it is standing in front of, and that ran for a while
         self.error, self.until = "", 0.0  # of the model: what it last failed with, and when a limit ends
         self.closing = False  # this conversation is over, and the next one will take what comes
+        self.spent = 0.0  # what this process of it says that it cost so far
 
     def _command(self) -> list[str]:
         command = ["claude", "--print", "--verbose"]
@@ -80,14 +82,18 @@ class Claude:
         return command
 
     async def open(self) -> None:
-        self.closing = False
+        self.closing, self.spent = False, 0.0
+        os.environ["TZ"] = (more := lent()).get("TZ") or os.environ.get(
+            "TZ", "UTC"
+        )  # the clock on their wall
+        time.tzset()
         self.run = await asyncio.create_subprocess_exec(
             *self._command(),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=FOLDER,
-            env=os.environ | lent(),
+            env=os.environ | more,
             limit=LIMIT,
         )
         for mark, text in list(self.given.items()):  # it fell before taking these in
@@ -174,7 +180,9 @@ class Claude:
                     continue
                 if line.get("is_error") and not why.startswith("aborted"):  # aborted: the person asked it to
                     yield {"type": "trouble", "text": str(line.get("result") or line.get("subtype"))[:500]}
-                yield {"type": "idle", "own": bool(line.get("origin"))}
+                total = float(line.get("total_cost_usd") or 0)
+                cost, self.spent = max(total - self.spent, 0.0), total
+                yield {"type": "idle", "own": bool(line.get("origin")), "cost": cost}
         said = (await errors).decode("utf-8", "replace")[-500:]
         if "No conversation found" in said:  # it was put away for being old, and a new one opens
             self.session.unlink(missing_ok=True)
@@ -184,15 +192,19 @@ class Claude:
         until = self.until if self.until > time.time() else 0.0
         return {"type": "out", "why": "account" if error in ACCOUNT else "out", "until": until}
 
-    async def renew(self, seed: str, *, burn: bool) -> None:
-        """Close this conversation, and begin the next one with these words. Burned, nothing stays of the
-        ones before: what they asked to forget may be in the middle of any of them."""
+    async def close(self) -> None:
+        """What it only reads when it opens is new. The conversation goes on in the next process."""
         self.closing = True
-        self.session.unlink(missing_ok=True)
-        self.seed.write_text(seed, encoding="utf-8")
         if self.run and self.run.returncode is None:
             self.run.terminate()
             await self.run.wait()
+
+    async def renew(self, seed: str, *, burn: bool) -> None:
+        """Close this conversation, and begin the next one with these words. Burned, nothing stays of the
+        ones before: what they asked to forget may be in the middle of any of them."""
+        self.session.unlink(missing_ok=True)
+        self.seed.write_text(seed, encoding="utf-8")
+        await self.close()
         self.session.unlink(missing_ok=True)
         for kept in ("projects", "file-history") if burn else ():
             shutil.rmtree(HOME / ".claude" / kept, ignore_errors=True)
@@ -356,7 +368,10 @@ class Agent:
         self.talks = Talks(FOLDER, SHARED / "names.json", ENGINE)
         self.hearing: set[asyncio.Task[None]] = set()
         self.late: dict[str, list[str]] = {}  # each voice note being heard, and what went ahead of it
-        self.next = ""  # why a new conversation begins as soon as this one is quiet: asked, or forgot
+        self.next = ""  # why it closes as soon as this turn is over: asked, forgot, night, or only to reopen
+        self.rang: list[dict[str, Any]] = []  # what the clock told them, that the harness does not know
+        self.since: float | None = None  # when they wrote what they still wait for
+        self.waited: float | None = None
         self.turning = self.renewing = False  # a turn is going on, or this conversation is being closed
         self.stale = 0  # how many times in a row the memory did not let a conversation go on
         self.out: asyncio.StreamWriter | None = None
@@ -418,12 +433,24 @@ class Agent:
             self.again = None
 
     async def begin_again(self) -> None:
-        """A new conversation: where they left off, when it was the memory that closed this one."""
-        forgot, self.next, self.renewing = self.next == "forgot", "", True
+        """A new conversation. It goes on from where they left off, unless they asked for a clean one."""
+        why, self.next, self.renewing = self.next, "", True
         self.ready.clear()
+        if why == "reopen":
+            await self.harness.close()
+            return
         self.speech.forget()  # nothing is cut in the middle: that turn was over
-        seed = BEFORE.format(last=self.talks.last()) if forgot else ASKED
-        await self.harness.renew(seed, burn=forgot)
+        if why == "forgot":  # what the clock said may be about that
+            await self.told_what_rang()
+        seed = ASKED if why == "asked" else BEFORE.format(last=self.talks.last())
+        await self.harness.renew(seed, burn=why == "forgot")
+
+    async def told_what_rang(self) -> str:
+        """It goes with the next thing that the harness hears, and only once."""
+        rang, self.rang = self.rang, []
+        for message in rang:
+            await self.send({"type": "took", "id": message["id"]})
+        return RANG.format(texts="; ".join(str(message["text"]) for message in rang)) if rang else ""
 
     async def speak(self) -> None:
         """Pass on what the harness says, and open it again if it falls."""
@@ -456,6 +483,7 @@ class Agent:
                     message = self.marks.pop(event["mark"], None)
                     if message:
                         self.speech.took(message["origin"])
+                        self.next = self.next or ("night" if message["night"] else "")
                         await self.send(message)
                 elif kind in ("text", "tool"):
                     self.is_back()
@@ -465,8 +493,15 @@ class Agent:
                     await self.is_out(event)
                 elif kind == "trouble":
                     await self.send(event | {"asked": self.speech.asked})
+                asked = self.speech.asked
                 for text in self.speech.hear(event):
+                    if self.since and asked:
+                        self.waited, self.since = time.time() - self.since, None
                     await self.send({"type": "text", "text": text})
+                if kind == "idle":
+                    turn = {"origin": "person" if asked else "event", "waited": self.waited}
+                    await self.send({"type": "turn", "cost": event["cost"]} | turn)
+                    self.waited = None
                 await self.show()
                 quiet = kind == "stale" or (kind == "idle" and not self.speech.jobs)
                 if quiet and self.next and self.stale < 3:
@@ -488,9 +523,12 @@ class Agent:
     async def hand(self, message: dict[str, Any]) -> None:
         """Something for the harness: their words, their tap on a card, or an event of the service."""
         mark, theirs, text = str(uuid4()), message["origin"] == "person", str(message["text"])
-        self.marks[mark] = {"type": "took", "id": message["id"], "origin": message["origin"]}
+        night = message["origin"] == "night"
+        origin = "event" if night else message["origin"]
+        self.marks[mark] = {"type": "took", "id": message["id"], "origin": origin, "night": night}
         if theirs:
             self.wrote = time.time()
+            self.since = self.since or float(message["at"])
             if voice := VOICE.search(text):
                 await self.show()
                 text = await self._heard(text[: voice.start()], voice[1], message["at"])
@@ -501,9 +539,10 @@ class Agent:
                     self.ahead("what they wrote meanwhile")
                 await self.show()
         await self.ready.wait()
-        if message["origin"] != "event":
+        if origin != "event":
             await self.harness.loosen()
-        await self.harness.tell(mark, text if theirs else f"<event>{text}</event>")
+        text = text if theirs else f"<event>{text}</event>"
+        await self.harness.tell(mark, f"{await self.told_what_rang()}\n{text}".strip())
         await self.show()
 
     def hold(self, before: str, name: str, at: float) -> None:
@@ -538,6 +577,8 @@ class Agent:
                 if message["origin"] == "said":  # it did reach them, and this is how the memory knows
                     self.talks.add("me", message["text"], message["at"])
                     await self.send({"type": "took", "id": message["id"]})
+                elif message["origin"] == "rang":
+                    self.rang.append(message)
                 elif voice := VOICE.search(message["text"]):  # it takes a while, and what comes next goes on
                     self.hold(message["text"][: voice.start()], voice[1], message["at"])
                     self.hearing.add(hearing := asyncio.create_task(self.hand(message)))
@@ -550,8 +591,9 @@ class Agent:
                 if self.again:  # nothing is running, and it would start again by itself
                     self.speech.forget()
                     self.is_back()
-            elif message["type"] == "fresh":
-                self.next = self.next or "asked"
+            elif message["type"] in ("fresh", "reopen"):
+                why = "asked" if message["type"] == "fresh" else "reopen"
+                self.next = why if self.next in ("", "reopen") else self.next
                 if not self.turning and not self.renewing:
                     self.is_back()
                     await self.begin_again()

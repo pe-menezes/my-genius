@@ -18,12 +18,13 @@ git config --global credential.helper "store --file /shared/git-credentials"
 GENIUS_LANGUAGE=$(name language)
 export GENIUS_LANGUAGE PATH=/opt/computer/bin:$PATH
 
-files=$(name files) talks=$(name talks) forgot=$(name forgot) memory=$HOME/Genius
+files=$(name files) talks=$(name talks) forgot=$(name forgot) tasks=$(name tasks) memory=$HOME/Genius
 mkdir -p "$memory/.claude" "$HOME/.claude"
 rm -rf "$HOME/.claude/skills" && ln -s /shared/skills "$HOME/.claude/skills" # how to use each account
 export GENIUS_FILES=$HOME/$files
 [ -d "$GENIUS_FILES" ] || { echo "$GENIUS_FILES is not mounted, and it is the folder that they share" >&2; exit 1; }
-sed -e "s|~/FILES|~/$files|" -e "s|TALKS/|$talks/|" -e "s|FORGOT|$forgot|" /opt/computer/HOUSE.md > "$HOME/.claude/CLAUDE.md"
+sed -e "s|~/FILES|~/$files|" -e "s|TALKS/|$talks/|" -e "s|FORGOT|$forgot|" \
+  -e "s|TASKS|$tasks|" /opt/computer/HOUSE.md > "$HOME/.claude/CLAUDE.md"
 
 # The memory is one more copy of the notes of this person, and the engine keeps it in step with the others.
 engine=${GENIUS_MEMORY:-/opt/memory}/scripts/juntar.py

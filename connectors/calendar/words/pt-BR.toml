@@ -22,7 +22,6 @@ recurrenceData = "Repete"
 responseStatus = "Resposta"
 responseComment = "Com o recado"
 addGoogleMeetUrl = "Com um link do Google Meet."
-description = ""
 
 [words]
 days = "seg ter qua qui sex sáb dom"

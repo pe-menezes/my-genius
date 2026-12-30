@@ -19,8 +19,6 @@ subject = "Assunto"
 attachments = "Anexo"
 messageId = "E-mail"
 includeSignature = "Com a sua assinatura no fim."
-body = ""
-forwardText = ""
 
 [words]
 answers = "Em resposta a"

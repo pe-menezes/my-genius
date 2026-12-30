@@ -146,8 +146,8 @@ about any account. Take the folder away and the account is gone, with all that c
 - **Twenty of a kind are one card** (`together`), and each of them is on it. After the yes each one is looked at
   again, and what is not as they saw it is not done.
 - **The habits of an account are its connector's.** Which arguments say who gets it (`who`), how Gmail takes a
-  yes when it asks again (`tools.confirm`), and that it rewrites the links of a plain text, so the same words go
-  as HTML (`tools.html`).
+  yes when it asks again (`tools.confirm`), that Calendar calls a new guest "Added" in its question
+  (`tools.places`), and that Gmail rewrites the links of a plain text, so the same words go as HTML (`tools.html`).
 - **An account that signs in** keeps in the service what renews its key. The door asks for the next one a
   little before the old one ends, and the computer goes on with the same fake.
 - **Accounts with a plain API** (GitHub) are ruled by address. Cloning, branches and pull requests in what is

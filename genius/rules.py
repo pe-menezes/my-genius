@@ -98,6 +98,9 @@ class Connector:
     instead: dict[str, str] = field(default_factory=dict)
     html: dict[str, str] = field(default_factory=dict)
     confirm: dict[str, str] = field(default_factory=dict)
+    places: dict[str, str] = field(
+        default_factory=dict
+    )  # how its question calls who gets it, when not the same
     together: frozenset[str] = frozenset()  # twenty of these at once are one card
     http: tuple[Http, ...] = ()
     writes: Act = "ask"  # what is not a look, that no line above names, and that its key would open
@@ -128,6 +131,7 @@ class Connector:
             instead=dict(tools.get("instead", {})),
             html=dict(tools.get("html", {})),
             confirm=dict(tools.get("confirm", {})),
+            places=dict(tools.get("places", {})),
             together=frozenset(tools.get("together", ())),
             http=tuple(
                 Http(
@@ -162,6 +166,7 @@ class Connector:
         for line in question.splitlines():
             label = LABEL.match(line)
             place = label[1].lower() if label else ""
+            place = self.places.get(place, place).lower()
             if label and self.labels.get(place) == "":
                 break
             if place == "from":  # that is the person

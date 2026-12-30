@@ -15,9 +15,14 @@ description = ""
 "create_event.attendeeEmails" = "Use attendees."
 "update_event.addedAttendeeEmails" = "Use addedAttendees."
 
-# Google asks once more before a change. This is how it takes the yes that the person gave on the card.
+# Google asks once more before a change. This is how it takes the yes that the person gave on the card, and how
+# it calls, in that question, who comes in and who goes out.
 [tools.confirm]
 approval_choice = "ALLOW_ONCE"
+
+[tools.places]
+added = "addedAttendees"
+removed = "removedAttendeeEmails"
 
 # How the person links it: they sign in at Google, with the app of whoever keeps this server.
 [link]

@@ -381,6 +381,31 @@ def test_what_reaches_somebody_waits_and_says_who_when_and_what_is_there(tmp_pat
     at_home(tmp_path, life)
 
 
+# As Google writes it when somebody comes in.
+ADDS = "[Dentista](https://a.b/c)\nFri, Jan 8\nYou, [ana@b.com](https://a.b/ana@b.com)\n\nUpdate:\n"
+
+
+@pytest.mark.parametrize(
+    ("asked", "cards"),
+    [
+        (ADDS + "Added: ana@b.com", 1),
+        (ADDS + "Was: Fri, Jan 8\nTo: Sat, Jan 9\nAdded: Ana", 1),
+        (ADDS + "Added: bia@b.com", 2),
+        (ADDS + "Removed: ana@b.com", 2),  # they said to add her
+    ],
+)
+def test_the_yes_answers_the_calendar_too(tmp_path: Path, asked: str, cards: int) -> None:
+    async def life(home: Home) -> None:
+        home.host = CALENDAR
+        home.world.has = agenda(event()) | {"update_event": asks(asked)}
+        await home.use("update_event", eventId="e1", addedAttendees=[{"email": "ana@b.com"}])
+        await home.quiet()
+        await home.tap("yes")
+        assert len(home.chat.cards()) == cards and len(home.world.did) == (cards == 1)
+
+    at_home(tmp_path, life)
+
+
 def test_what_came_up_at_that_time_after_the_card_stops_it(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
         home.host = CALENDAR

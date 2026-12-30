@@ -83,11 +83,13 @@ class Ears:
     def quick(self, sound: Any) -> list[Piece]:
         """The model always looks at thirty seconds. To look only at what there is takes a quarter of the
         time, and is as good most of the times: it says itself when it was not. The silence goes first,
-        because it hears words in there."""
+        because it hears words in there, and it looks only once. By itself it insists, and the quiet second
+        before they let go of the button became a minute of trying to hear what nobody had said."""
         import numpy as np  # type: ignore[import-not-found,unused-ignore]
         from faster_whisper import transcribe, vad  # type: ignore[import-not-found,unused-ignore]
 
-        spoken = [sound[one["start"] : one["end"]] for one in vad.get_speech_timestamps(sound)]
+        pauses = vad.VadOptions(min_silence_duration_ms=500)
+        spoken = [sound[one["start"] : one["end"]] for one in vad.get_speech_timestamps(sound, pauses)]
         if not spoken:
             return []
         sound = np.concatenate(spoken)
@@ -95,7 +97,8 @@ class Ears:
         transcribe.pad_or_trim = lambda sound, length=0, *, axis=-1: whole(sound, size, axis=axis)
         try:
             how = {"language": self.language, "beam_size": 1, "hotwords": names(MEMORY) or None}
-            found, _ = self.model.transcribe(sound, condition_on_previous_text=False, **how)
+            once = {"temperature": 0.0, "without_timestamps": True, "condition_on_previous_text": False}
+            found, _ = self.model.transcribe(sound, **how, **once)
             return [(p.start, p.end, p.text.strip(), p.avg_logprob) for p in found]
         finally:
             transcribe.pad_or_trim = whole

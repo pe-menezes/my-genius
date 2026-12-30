@@ -40,17 +40,29 @@ class Talks:
         """One more thing said, by `them` or by `me`. With no memory there is nowhere to keep it."""
         if not self.memory.is_dir() or not text.strip():
             return
-        words, when = self._words(), time.localtime(at)
-        day = time.strftime("%Y-%m-%d", when) + self.place
-        note = self.memory / words["talks"] / f"{day}.md"
+        words, note = self._words(), self._note(at)
         said = self._clean(text.strip(), words["hidden"])
         try:
             note.parent.mkdir(exist_ok=True)
-            new = "" if note.exists() else f"# {day}\n"
+            new = "" if note.exists() else f"# {note.stem}\n"
             with note.open("a", encoding="utf-8") as file:
-                file.write(f"{new}\n{time.strftime('%H:%M', when)} {words[who]}: {said}\n")
+                file.write(f"{new}\n{time.strftime('%H:%M', time.localtime(at))} {words[who]}: {said}\n")
         except OSError as error:  # a full disk is not a reason to leave them with no answer
             print(f"not kept in the talks: {type(error).__name__}", flush=True)
+
+    def fill(self, held: str, text: str, at: float) -> bool:
+        """Put in its place what was still to be known when it was said. Whether there was a place."""
+        with suppress(OSError):
+            note = self._note(at)
+            if held in (now := note.read_text(encoding="utf-8")):
+                said = self._clean(text, self._words()["hidden"])
+                note.write_text(now.replace(held, said), encoding="utf-8")
+                return True
+        return False
+
+    def _note(self, at: float | None) -> Path:
+        day = time.strftime("%Y-%m-%d", time.localtime(at)) + self.place
+        return self.memory / self._words()["talks"] / f"{day}.md"
 
     def last(self, size: int = 8000) -> str:
         """The end of what was said, today and in the days before, as far as it fits."""

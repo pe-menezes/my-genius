@@ -36,6 +36,7 @@ FELL = (
     "you cannot tell, say so. The person is still waiting, and the last thing you write reaches them.)"
 )
 OUT = "(The model was out, and your last turn was cut. What you had done is done. Go on from there.)"
+AHEAD = "(before this they said something by voice, that is still being heard and comes next)"
 BEFORE = (
     "This conversation begins here, but the two of you go on from before. This is the end of what was said, "
     "as it is in your memory. It is there for you to know, and it was already answered.\n\n{last}"
@@ -295,19 +296,17 @@ class Ears:
         self.used = 0.0
 
     async def hear(self, name: str) -> tuple[str, str]:
-        """The words of a voice note, and how to hand them to the assistant."""
+        """The words of a voice note, and what the assistant should know about them."""
         try:
             async with self.turn:
                 said = await self._ask(SHARED / "voice" / Path(name).name)
         except (OSError, ValueError) as error:
             said = {"error": type(error).__name__}
-        words = str(said.get("text", ""))
         if why := said.get("error"):
-            return "", f"(they sent a voice note, and it could not be heard: {why})"
-        if not words:
-            return "", "(they sent a voice note, and nobody speaks in it)"
-        sure = "by voice, and hard to hear, so some of it may be wrong" if said.get("doubt") else "by voice"
-        return words, f"({sure}) {words}"
+            return "", f"they sent a voice note, and it could not be heard: {why}"
+        if not (words := str(said.get("text", ""))):
+            return "", "they sent a voice note, and nobody speaks in it"
+        return words, f"by voice{', and hard to hear, so some of it may be wrong' * bool(said.get('doubt'))}"
 
     async def _ask(self, path: Path) -> dict[str, Any]:
         if self.run is None or self.run.returncode is not None:
@@ -338,6 +337,7 @@ class Agent:
         self.speech, self.ears = Speech(STATE / "waiting"), Ears()
         self.talks = Talks(FOLDER, SHARED / "names.json", ENGINE)
         self.hearing: set[asyncio.Task[None]] = set()
+        self.late: dict[str, list[str]] = {}  # each voice note being heard, and what they wrote after it
         self.next = ""  # why a new conversation begins as soon as this one is quiet: asked, or forgot
         self.turning = self.renewing = False  # a turn is going on, or this conversation is being closed
         self.stale = 0  # how many times in a row the memory did not let a conversation go on
@@ -472,18 +472,35 @@ class Agent:
         mark, theirs, text = str(uuid4()), message["origin"] == "person", str(message["text"])
         self.marks[mark] = {"type": "took", "id": message["id"], "origin": message["origin"]}
         if theirs:
-            self.wrote, kept = time.time(), text
-            await self.show()
+            self.wrote = time.time()
             if voice := VOICE.search(text):
-                words, heard = await self.ears.hear(voice[1])
-                before = text[: voice.start()]
-                kept, text = f"{before}🎤 {words or heard}", before + heard
-            self.talks.add("them", kept)
+                await self.show()
+                text = await self._heard(text[: voice.start()], voice[1], message["at"])
+            else:
+                self.talks.add("them", text, message["at"])
+                for after in self.late.values():
+                    after.append(text)
+                text = f"{AHEAD}\n{text}" if self.late else text
+                await self.show()
         await self.ready.wait()
         if message["origin"] != "event":
             await self.harness.loosen()
         await self.harness.tell(mark, text if theirs else f"<event>{text}</event>")
         await self.show()
+
+    def hold(self, before: str, name: str, at: float) -> None:
+        """A voice note takes its place when it comes, and what they write while it is heard goes after it."""
+        self.late[name] = []
+        if not self.talks.fill(f"🎤 {name}", f"🎤 {name}", at):  # cut in the middle, it is there already
+            self.talks.add("them", f"{before}🎤 {name}", at)
+
+    async def _heard(self, before: str, name: str, at: float) -> str:
+        """The words of a voice note, where they belong."""
+        words, how = await self.ears.hear(name)
+        self.talks.fill(f"🎤 {name}", f"🎤 {words or how}", at)
+        after = self.late.pop(name)
+        sent = f", and sent before “{after[0][:200]}”" if after else ""
+        return f"{before}({how}{sent}) {words}".strip()
 
     async def listen(self, reader: asyncio.StreamReader) -> None:
         while line := await reader.readline():
@@ -496,12 +513,15 @@ class Agent:
                 if message["origin"] == "said":  # it did reach them, and this is how the memory knows
                     self.talks.add("me", message["text"], message["at"])
                     await self.send({"type": "took", "id": message["id"]})
-                elif VOICE.search(message["text"]):  # to hear it takes a while, and what comes next goes on
+                elif voice := VOICE.search(message["text"]):  # it takes a while, and what comes next goes on
+                    self.hold(message["text"][: voice.start()], voice[1], message["at"])
                     self.hearing.add(hearing := asyncio.create_task(self.hand(message)))
                     hearing.add_done_callback(self.hearing.discard)
                 else:
                     await self.hand(message)
             elif message["type"] == "stop":
+                for after in self.late.values():
+                    after.append("/stop")
                 await self.harness.stop()
                 if self.again:  # nothing is running, and it would start again by itself
                     self.speech.forget()

@@ -3,7 +3,7 @@
 import asyncio
 import json
 import os
-import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -223,18 +223,73 @@ def test_a_voice_note_is_heard_and_what_comes_next_does_not_wait(
     async def life() -> None:
         await desk.link.tell("person", "(voice: 1.oga)", "1")
         await desk.link.tell("person", "que horas são?", "2")
-        await desk.until("(by voice) marca com o Tavinho")
-        assert "que horas são?" in desk.said[0]
+        await desk.until("“que horas são?”) marca com o Tavinho")
+        assert desk.said[0].endswith("que horas são?")
         await desk.link.tell("person", "olha\n(voice: 2.oga)", "3")
         assert "may be wrong) xis" in await desk.until("xis")
         await desk.link.tell("person", "(voice: 3.oga)", "4")
         assert "could not be heard: broken" in await desk.until("broken")
         await asyncio.sleep(0.1)
         kept = computer.Agent().talks.last()
-        assert "Them: 🎤 marca com o Tavinho" in kept and "Me: heard: que horas são?" in kept
+        assert "Them: 🎤 marca com o Tavinho" in kept and "Them: que horas são?" in kept
         assert desk.store.unheard() == []
 
     desk.run(life)
+
+
+def test_what_they_write_while_a_voice_note_is_heard_comes_after_it(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ears = short / "ears.py"
+    ears.write_text(
+        "import json, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    time.sleep(0.5)\n"
+        "    print(json.dumps({'text': 'muda o preço para 12 mil'}), flush=True)\n"
+    )
+    desk = Desk(short, monkeypatch, GENIUS_HEAR=f"{sys.executable} {ears}")
+
+    async def life() -> None:
+        await desk.link.tell("person", "(voice: 1.oga)", "1")
+        await desk.link.tell("person", "corrigindo, o preço é 9.800", "2")
+        first = await desk.until("9.800")
+        assert "before this" in first and "still being heard" in first  # it is not the first thing they said
+        then = await desk.until("12 mil")
+        assert "sent before “corrigindo, o preço é 9.800”" in then
+        await asyncio.sleep(0.1)
+        kept = computer.Agent().talks.last()  # how a new conversation begins
+        assert kept.index("🎤 muda o preço para 12 mil") < kept.index("Them: corrigindo, o preço é 9.800")
+        assert kept.count("Them: ") == 2 and "1.oga" not in kept
+        await desk.link.tell("person", "(voice: 3.oga)", "3")  # and this one nothing overtakes
+        await desk.until("(by voice) muda")
+
+    desk.run(life)
+
+
+def test_a_voice_note_cut_while_it_was_heard_keeps_its_place(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ears = short / "ears.py"
+    ears.write_text(
+        "import json, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    time.sleep(0.5)\n"
+        "    print(json.dumps({'text': 'muda o preço para 12 mil'}), flush=True)\n"
+    )
+    desk = Desk(short, monkeypatch, GENIUS_HEAR=f"{sys.executable} {ears}")
+
+    async def cut() -> None:
+        await desk.link.tell("person", "(voice: 1.oga)", "1")
+        await desk.link.tell("person", "corrigindo, o preço é 9.800", "2")
+        await desk.until("9.800")  # and here the computer falls
+
+    async def back() -> None:
+        await desk.until("12 mil")
+        kept = computer.Agent().talks.last()
+        assert kept.index("12 mil") < kept.index("9.800") and kept.count("Them: ") == 2
+
+    desk.run(cut)
+    desk.run(back)
 
 
 def test_after_a_forget_the_conversation_goes_on_without_it(
@@ -557,45 +612,47 @@ def test_a_file_goes_from_the_folder_and_from_nowhere_else(tmp_path: Path) -> No
     asyncio.run(life())
 
 
-def test_what_is_said_on_the_laptop_is_in_the_memory_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    memory = tmp_path / "Genius"
-    past = tmp_path / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(memory.resolve()))
-    for folder in (memory, past):
-        folder.mkdir(parents=True)
+def test_what_is_said_on_the_laptop_is_in_the_memory_at_once(tmp_path: Path) -> None:
+    memory, names = tmp_path / "Genius", tomllib.loads((ROOT / "genius/words/pt-BR.toml").read_text())
+    plugin = memory / ".claude/skills/my-genius"  # as `deploy/laptop.sh` leaves it
+    shutil.copytree(ROOT / "deploy/laptop", plugin)
+    shutil.copy(ROOT / "computer/talks.py", plugin)
+    given = names | {"them": "Bia", "engine": "/none", "place": "Mac"}
+    (plugin / "names.json").write_text(json.dumps(given))
+    hooks = json.loads((plugin / "hooks/hooks.json").read_text())["hooks"]
 
-    def line(kind: str, text: str, **more: Any) -> str:
-        said = {"type": kind, "timestamp": "2026-12-29T18:00:00.000Z", "message": {"content": text}} | more
-        return json.dumps(said) + "\n"
+    def comes(event: str, **more: Any) -> str:
+        command = hooks[event][0]["hooks"][0]["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(plugin))
+        line = json.dumps({"hook_event_name": event} | more)
+        run = subprocess.run(command, shell=True, input=line, capture_output=True, text=True, check=True)
+        assert not run.stderr
+        return run.stdout
 
-    def look() -> str:
-        script = [sys.executable, str(ROOT / "deploy/laptop_talks.py"), str(memory), "/none", "/none"]
-        env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TZ": "America/Sao_Paulo"}
-        subprocess.run([*script, str(tmp_path / "state"), "Mac"], env=env, check=False)
-        return "".join(note.read_text() for note in memory.rglob("*Mac.md"))
+    def note() -> str:
+        return "".join(note.read_text() for note in memory.rglob("Conversas/*Mac.md"))
 
-    file, old = past / "one.jsonl", time.time() - 100
-    file.write_text(line("user", "from before") + line("assistant", "ok"))
-    os.utime(file, (old, old))
-    assert look() == ""  # it begins now
-    with file.open("a") as more:
-        more.write(line("user", "o preço agora é 9 mil <system-reminder>x</system-reminder>"))
-        more.write(line("assistant", "Vou abrir o arquivo."))
-        more.write(line("user", "", message={"content": [{"type": "tool_result", "content": "noise"}]}))
-        more.write(line("assistant", "Mudei para 9 mil."))
-    assert look() == ""  # the turn may not be over
-    os.utime(file, (old, old))
-    assert look().endswith("15:00 Them: o preço agora é 9 mil\n\n15:00 Me: Mudei para 9 mil.\n")
-    assert look().count("9 mil") == 2  # once each
+    begins = comes("SessionStart", source="startup")
+    assert "`Conversas/`" in begins and names["forgot"] in begins  # where it is, and how to forget it
+    comes(
+        "UserPromptSubmit",
+        prompt="a entrega da estante ficou para sexta <system-reminder>x</system-reminder>",
+    )
+    assert note().endswith("Bia: a entrega da estante ficou para sexta\n")
+    comes("UserPromptSubmit", prompt="aliás, sábado")  # in the middle of the turn
+    comes("Stop", last_assistant_message="Anotado, sábado.")
+    comes("Stop", last_assistant_message="Declarei.", stop_hook_active=True)
+    comes("UserPromptSubmit", prompt="<task-notification>\n<status>ended</status>\n</task-notification>")
+    comes("Stop", last_assistant_message="O download acabou.")
+    said = [line.split(" ", 1)[1] for line in note().splitlines() if line[2:3] == ":"]
+    assert said == [
+        "Bia: a entrega da estante ficou para sexta",
+        "Bia: aliás, sábado",
+        "Eu: Anotado, sábado.",
+        "Eu: O download acabou.",
+    ]
 
-    gone = {"type": "tool_use", "name": "mcp__plugin_memoria_memoria__memory_forget", "input": {}}
-    with file.open("a") as more:
-        more.write(line("user", "a senha do cofre fica com a Bia") + line("assistant", "Anotado."))
-        more.write(line("user", "esquece isso da Bia"))
-        more.write(line("assistant", "", message={"content": [gone]}) + line("assistant", "Pronto."))
-        more.write(line("user", "que horas são?") + line("assistant", "Dez."))
-    os.utime(file, (old, old))
-    note = look()
-    assert "Bia" not in note and "15:00 Them: (they asked to forget something, and it is forgotten)" in note
-    assert note.endswith("15:00 Them: que horas são?\n\n15:00 Me: Dez.\n")
+    # The assistant is the one that forgets, and all is there for it to choose from, also what was said now.
+    comes("UserPromptSubmit", prompt="o gato do vizinho se chama Mingau")
+    comes("Stop", last_assistant_message="Nome bom para um gato.")
+    comes("UserPromptSubmit", prompt="esquece o nome do gato do vizinho")
+    assert all(words in note() for words in ("estante", "Mingau", "esquece o nome"))

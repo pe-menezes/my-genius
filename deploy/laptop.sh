@@ -6,7 +6,8 @@
 #   laptop.sh off ~/Files                           stop. The files stay where they are
 #
 # With MEMORY=~/Genius WAY=~/.genius NAMES=names.json, what is said to the assistant in the folder of the memory
-# goes into the memory too, as what is said in the chat does, and what was said in the chat is here in a minute.
+# goes into the memory when it is said, as in the chat, and what was said in the chat is here in a minute. That
+# is a plugin in the folder, and Claude Code takes it from the next conversation on.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:?on or off}; folder=${2:?the folder}; name=$(basename "$folder")
@@ -15,6 +16,7 @@ launchctl bootout "gui/$UID/$label" 2>/dev/null || true
 apart() { [ ! -f "$1" ] || sed -i '' '/# my-genius, one way/,/# my-genius, until here/d' "$1"; }
 if [ "$what" = off ]; then
   [ ! -f "$state/way" ] || apart "$(cat "$state/way")"
+  [ ! -f "$state/plugin" ] || rm -rf "$(cat "$state/plugin")"
   rm -f "$agent"; echo "off. $folder stays as it is"; exit
 fi
 
@@ -37,14 +39,17 @@ W
 # A file that never changes, on both sides. Without it a round stops: the folder is not the one it was.
 echo "This folder is the same on your computer and on your assistant's." > "$folder/.same-folder"
 touch -t 202601010000 "$folder/.same-folder"
-talks=":"
+notes=":"
 if [ "${MEMORY:-}" ]; then
-  mkdir -p "$state/talks"/{deploy,computer}; cp "$here/deploy/laptop_talks.py" "$state/talks/deploy/"
-  cp "$here/computer/talks.py" "$state/talks/computer/"; cp "${NAMES:?}" "$state/names.json"
-  engine=$(sed -n 's/^engine=//p' "${WAY:?}/bin/gate.conf")
-  talks="/usr/bin/python3 '$state/talks/deploy/laptop_talks.py' '$MEMORY' '$engine' '$state/names.json' '$state/talks.json' Mac"
-  talks="pass=codex-fetch; $talks >/dev/null 2>&1 && pass=codex-send
-'$WAY/bin/gate' run \$pass >/dev/null 2>&1 </dev/null"
+  plugin=$MEMORY/.claude/skills/my-genius; echo "$plugin" > "$state/plugin"
+  mkdir -p "$plugin"; cp -R "$here/deploy/laptop/." "$here/computer/talks.py" "$plugin/"
+  python3 - "${NAMES:?}" "$plugin/names.json" "$(sed -n 's/^engine=//p' "${WAY:?}/bin/gate.conf")" <<'P'
+import json, pathlib, sys
+names, there, engine = sys.argv[1:]
+given = json.loads(pathlib.Path(names).read_text()) | {"engine": engine, "place": "Mac"}
+pathlib.Path(there).write_text(json.dumps(given, ensure_ascii=False))
+P
+  notes="'$WAY/bin/gate' run codex-fetch >/dev/null 2>&1 </dev/null"
 fi
 cat > "$state/run.sh" <<R
 #!/bin/bash
@@ -59,7 +64,7 @@ round=("$rclone" bisync "$folder" ":sftp:/files" --workdir "$state" --resilient 
   --max-delete 100 --backup-dir1 "$state/gone/\$(date +%F-%H%M)" \\
   --create-empty-src-dirs --exclude .DS_Store --exclude '~\$*' --exclude '.~lock*' --exclude '*.partial' \\
   --timeout 30s --contimeout 10s --retries 1 --log-level NOTICE)
-$talks
+$notes
 how=(--check-access --check-filename .same-folder)
 ls "$state"/*.path1.lst >/dev/null 2>&1 || how=(--resync --resync-mode newer) # there is no past to compare with
 find "$state/gone" -mindepth 1 -mtime +30 -delete 2>/dev/null

@@ -64,7 +64,11 @@ what may run at the same time.
 - **By voice.** A voice note becomes text here, in the computer (`computer/hear.py`), with the names of the
   notes of the memory at hand, and the assistant answers it like anything else. It listens to a short note
   quickly, and once more, with care, when it was not sure. It says when it was hard to hear, and only then
-  does the assistant show what it understood. What they write meanwhile does not wait.
+  does the assistant show what it understood.
+- **What they write while a voice note is heard goes ahead of it**, because it may be about something else. Its
+  place is still when it came, in the conversation and in the notes. The assistant is told that there is one
+  before those words, and when it is heard, which words came after it. So "no, make it 9,800" corrects the voice
+  note that said twelve thousand, and does not lose to it.
 
 ### Another harness
 
@@ -150,9 +154,10 @@ it waits, and a late one says what time it was for.
 A voice note is heard inside the computer (`computer/hear.py`), and nothing of it leaves. The model that hears
 gets the names of the notes along, and that is how it writes the name of a friend right. It cuts the silence,
 because it hears words in there, then looks only at what was said, and looks again with more care when it is
-not sure. A note costs three to five seconds, and ten more when nothing was heard for an hour. The answer is
-to the voice itself: what was understood is only said when it was hard to hear. `hear FILE` does the same with
-a recording or a video, of any length, and the harness calls it as any other program.
+not sure. A note costs three to five seconds, and ten more when nothing was heard for an hour. The quick look
+is one, with no insisting: left to itself, it took a minute over the quiet second at the end of a note. The
+answer is to the voice itself: what was understood is only said when it was hard to hear. `hear FILE` does the
+same with a recording or a video, of any length, and the harness calls it as any other program.
 
 ## The memory
 
@@ -169,12 +174,17 @@ for the memory this computer is one more computer of the person, and nothing of 
   the chat. So `deploy/laptop.sh` keeps the way open and brings the notes once a minute, with nobody talking.
 - **The conversation is in it.** `computer/talks.py` keeps one note a day with what they said and what did reach
   them. That is what makes it one assistant: what was said in the chat is there on the laptop, and a
-  conversation that begins here begins knowing the last one.
-- **To forget** is to take something out of the notes, the talks too. The harness keeps its own record of each
-  conversation, so after a forget that record is burned, and the conversation goes on from the note. When they
-  forget something on the laptop, the engine does not let the old conversation go on, and the same happens.
-  What they wrote to ask for it leaves whole: "forget the one about gluten" without its object seemed, later,
-  to be about what was left, and a good fact went away.
+  conversation that begins here begins knowing the last one. What is said on the laptop goes in there too, each
+  thing when it is said. That is a plugin (`deploy/laptop`), that the harness finds in the folder of the memory.
+- **To forget** is to take something out of the notes, the talks too, and who does it is the assistant, because
+  it knows what they were talking about. "Marina brings the cake, and she is pregnant" loses the second half and
+  keeps the cake. For that, what was said has to be in the notes by then. On the laptop it once came a minute
+  later, by a program that could not tell one subject from another and left out all that had come before.
+  What they wrote to ask for it leaves too: "forget the one about gluten" without its object seemed, later, to
+  be about what was left, and a good fact went away.
+- **After a forget** the conversation begins again. The harness keeps its own record of each one, so that record
+  is burned, and it goes on from the note. When they forget something on the laptop, the engine does not let the
+  old conversation of the chat go on, and the same happens.
 - **The engine is its own project.** It is mounted from outside, at `/opt/memory`. Without it, the memory is still
   a folder of notes, and only here.
 
@@ -215,19 +225,25 @@ account, with requests nobody rehearsed.
 | A recording of a meeting, "what was agreed?" | who does what and by when, and that the proposal was now out of date |
 | "Forget the one about gluten" | gone from the notes and from the conversation, and the rest stayed |
 | A video by its link, and a page six seconds later | both answered, and it said that of the video it could only open the title |
+| By voice, a shopping list with sausage, and in writing, while that was heard, "no sausage, Caio does not eat pork" | it said that the voice note was still on its way, and then sent one file, with no sausage |
+| By voice, something to keep, and in writing "cancel that reminder" | cancelled at once, and the voice note answered after |
 
 Each of these broke something that a scripted model never would, and the fix has a test: notes to itself
 reaching the chat, the answer of a background job going nowhere, a command that kept it deaf, Markdown shown
 raw, the word of the door thrown away because Gmail promises the shape of its answers, and the harness
 saying no, in the name of the person, to what Gmail asked. On the server came others: a connection to the chat
-that is born dead and was waited for a minute, words heard in the silence, a folder that looked empty, and an
-answer to nobody after a restart.
+that is born dead and was waited for a minute, words heard in the silence, a minute lost over a quiet second, a
+folder that looked empty, and an answer to nobody after a restart.
 
 **By old conversations.** An earlier assistant had a set of conversations it had to pass. The ones about the
 memory, the files, the voice and the way it talks ran again here, with the real model and the real engine, a
 fake chat, and a second computer in the place of the laptop: twenty-five lessons in one of them, with corrections
 and falls in between. One more outgrew the window five times, with the window made small, and it still knew the
 first thing they had asked. Someone has to read them: there is no judge.
+
+**On a laptop**, nine conversations with the real model and the real engine, seven of them with something to
+forget, each in a memory of its own and with a second copy in the place of the server: the right thing left, also
+when it was half of a sentence, and the rest stayed on both sides.
 
 **By `tests/rig`**, with the same Claude Code and a scripted model, on every push: no way out except the door, the
 real key only on its own site, a yes sent once by the door and answered again when the account asks, a card

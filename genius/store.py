@@ -16,8 +16,9 @@ CREATE TABLE IF NOT EXISTS asks(
   text TEXT NOT NULL, request TEXT NOT NULL, same TEXT NOT NULL, again INTEGER NOT NULL, card INTEGER,
   state TEXT NOT NULL DEFAULT 'waiting', settled REAL, before INTEGER, whom TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS clock(
-  id INTEGER PRIMARY KEY, due REAL, mode TEXT NOT NULL, text TEXT NOT NULL, rule TEXT NOT NULL,
-  start TEXT NOT NULL, insist REAL NOT NULL, nag REAL, stop REAL, rung INTEGER NOT NULL DEFAULT 0);
+  id INTEGER PRIMARY KEY AUTOINCREMENT, due REAL, mode TEXT NOT NULL, text TEXT NOT NULL,
+  rule TEXT NOT NULL, start TEXT NOT NULL, insist REAL NOT NULL, nag REAL, stop REAL,
+  rung INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS turns(at REAL NOT NULL, origin TEXT NOT NULL, waited REAL, cost REAL);
 CREATE TABLE IF NOT EXISTS door(
   at REAL NOT NULL, host TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, what TEXT NOT NULL,
@@ -39,6 +40,10 @@ class Store:
         for new in ("before INTEGER", "whom TEXT NOT NULL DEFAULT ''"):  # one that was made before these
             with suppress(sqlite3.OperationalError):
                 self.db.execute(f"ALTER TABLE asks ADD COLUMN {new}")
+        clock = self.db.execute("SELECT sql FROM sqlite_master WHERE name='clock'").fetchone()["sql"]
+        if "AUTOINCREMENT" not in clock:  # it gave the number of an alarm that had left to the next one
+            again = f"ALTER TABLE clock RENAME TO was; {SCHEMA} INSERT INTO clock SELECT * FROM was; "
+            self.db.executescript(f"BEGIN IMMEDIATE; {again} DROP TABLE was; COMMIT;")
         self.db.execute("DROP TABLE IF EXISTS alarms")
 
     # Requests waiting for the person. What goes out is exactly what was frozen here, and the mark ties a
@@ -110,7 +115,8 @@ class Store:
         half = "SELECT * FROM asks WHERE state='yes' OR (state='waiting' AND card IS NULL)"
         return self.db.execute(half).fetchall()
 
-    # Alarms. `say` sends the text as it is, `wake` hands it to the assistant. One that ended leaves nothing.
+    # Alarms. `say` sends the text as it is, `wake` hands it to the assistant. One that ended leaves nothing,
+    # and its number is not given again: a conversation may still hold it.
     def alarm(self, due: float, mode: str, text: str, rule: str, start: str, insist: float) -> int:
         given = (due, mode, text, rule, start, insist)
         row = self.db.execute("INSERT INTO clock(due,mode,text,rule,start,insist) VALUES(?,?,?,?,?,?)", given)

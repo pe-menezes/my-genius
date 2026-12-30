@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import sqlite3
 import time
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -110,6 +111,33 @@ def test_it_insists_until_they_say_that_it_is_done(clock: Clock) -> None:
     assert rings(clock)[0].startswith("Tomar o remédio")  # the day after
     row = clock.store.find_alarm(1)
     assert row is not None and row["nag"] < row["stop"]  # and it gives up after a day
+
+
+def test_the_number_of_one_that_left_is_not_given_to_another(clock: Clock) -> None:
+    """The conversation may still hold the old number, and take the wrong one off the clock by it."""
+    clock.set("say", soon(3600), "Devolver o livro")
+    clock.done(1)
+    assert clock.set("say", soon(7200), "Buscar os óculos").startswith("Set as 2,")
+    assert clock.done(1) == "There is no such alarm."
+    assert [row["text"] for row in clock.store.alarms()] == ["Buscar os óculos"]
+
+
+def test_a_clock_from_before_keeps_what_was_set(tmp_path: Path) -> None:
+    before = sqlite3.connect(tmp_path / "db", isolation_level=None)
+    before.execute(
+        "CREATE TABLE clock(id INTEGER PRIMARY KEY, due REAL, mode TEXT NOT NULL, text TEXT NOT NULL, "
+        "rule TEXT NOT NULL, start TEXT NOT NULL, insist REAL NOT NULL, nag REAL, stop REAL, "
+        "rung INTEGER NOT NULL DEFAULT 0)"
+    )
+    kept = [(3, 9e9, "say", "Regar", "FREQ=DAILY", "2027-01-01T08:00:00", 0, None, None, 4)]
+    kept += [(7, None, "say", "Remédio", "", "", 900, 8e9, 8.1e9, 1)]
+    before.executemany("INSERT INTO clock VALUES(?,?,?,?,?,?,?,?,?,?)", kept)
+    before.close()
+    for _ in range(2):  # and it opens again
+        store = Store(tmp_path / "db")
+        assert sorted(tuple(row) for row in store.alarms()) == kept
+    store.cancel_alarm(7)
+    assert store.alarm(9e9, "say", "Buscar os óculos", "", "", 0) == 8
 
 
 def test_a_reminder_does_not_go_on_forever(clock: Clock) -> None:

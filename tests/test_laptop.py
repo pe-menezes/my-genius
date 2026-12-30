@@ -70,7 +70,8 @@ def test_it_takes_no_file_of_theirs_when_it_undoes(mac: Mac) -> None:
     gone.parent.mkdir(parents=True)
     gone.write_text("old")
     before = mac.there()
-    assert mac.run("on", STOPS="yes").returncode == 1 and mac.there() == before
+    done = mac.run("on", STOPS="yes")
+    assert mac.there() == before and done.returncode == 1
 
 
 def test_the_folder_alone_does_not_touch_the_way_of_the_notes(mac: Mac) -> None:

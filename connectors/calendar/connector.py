@@ -23,24 +23,31 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
     guests = [mail(guest) for name in PEOPLE for guest in given.get(name) or ()]
     there = [*(event.get("attendees") or ()), event.get("organizer") or {"self": True}]
     guests += [mail(guest) for guest in there if not guest.get("self")]
-    changes, mine = tool in ("create_event", "update_event"), {"id": "primary", "timeZone": "", "all": []}
+    changes, here = tool in ("create_event", "update_event"), words["here"]
+    mine: dict[str, Any] = {"id": "primary", "all": []}
     if guests or calendar != "primary" or not changes:
         mine = await own(read)
-    zone = str(given.get("timeZone") or (event.get("start") or {}).get("timeZone") or mine["timeZone"])
-    clash = ""
+    clash, zone = "", str(given.get("timeZone") or here)
     if given.get("startTime") and not given.get("allDay"):
         clash = await same_time(given, zone, read, words)
+        if not given.get("timeZone"):  # it would be set at the hour of the calendar, and they said theirs
+            there = (await read("list_events", {"calendarId": calendar, "pageSize": 1})).get(
+                "timeZone"
+            ) or here
+            if there != here:
+                why = f"Say timeZone. They are in {here}, and this calendar is set to {there}."
+                return {"act": "deny", "why": why}
     if changes and {name.lower() for name in (*guests, calendar)} <= {mine["id"].lower(), "primary"}:
         return {"act": "pass", "warn": f"At that time there is already: {clash}." if clash else ""}
     show = {}
     if event:
         show["eventId"] = fact(
-            words["now"] if tool == "update_event" else words["event"], told(event, zone, words)
+            words["now"] if tool == "update_event" else words["event"], told(event, here, words)
         )
     if given.get("startTime"):
         end = given.get("endTime") or given["startTime"]
         text = period(given["startTime"], end, bool(given.get("allDay")), words)
-        if zone != mine["timeZone"]:
+        if zone != here:
             text = words["zone"].format(text=text, zone=zone.split("/")[-1].replace("_", " "))
         show["startTime"] = fact(words["when"], text)
         show |= {name: "" for name in ("endTime", "timeZone", "allDay") if name in given}
@@ -49,8 +56,8 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
     if calendar != "primary":
         names = {one["id"]: one.get("summary", "") for one in mine["all"]}
         show["calendarId"] = fact(words["calendar"], names.get(calendar) or calendar)
-    if given.get("notificationLevel") == "NONE":
-        show["notificationLevel"] = words["silent"]
+    if level := given.get("notificationLevel"):
+        show["notificationLevel"] = words["silent" if level == "NONE" else "told"]
     return {"show": show, "also": fact(words["clash"], clash) if clash else ""}
 
 
@@ -61,16 +68,16 @@ async def own(read: Read) -> dict[str, Any]:
     page = await read("list_events", {"pageSize": 1})
     same = [one["id"] for one in calendars if one.get("summary") == page.get("summary")]
     main = same[0] if len(same) == 1 else "primary"
-    return {"id": main, "timeZone": page.get("timeZone") or "UTC", "all": calendars}
+    return {"id": main, "all": calendars}
 
 
 def mail(guest: Any) -> str:
     return guest.get("email", "") if isinstance(guest, dict) else str(guest)
 
 
-def told(event: dict[str, Any], zone: str, words: Words) -> str:
-    """An event in one line, at the hour that its place has."""
-    parts = [" ".join(str(event.get("summary") or "").split()), when(event, zone, words)]
+def told(event: dict[str, Any], here: str, words: Words) -> str:
+    """An event in one line, at the hour it has where they are."""
+    parts = [" ".join(str(event.get("summary") or "").split()), when(event, here, words)]
     if event.get("location"):
         parts.append(words["where"].format(place=" ".join(str(event["location"]).split())))
     if guests := [mail(guest) for guest in event.get("attendees") or () if not guest.get("self")]:
@@ -78,15 +85,12 @@ def told(event: dict[str, Any], zone: str, words: Words) -> str:
     return ", ".join(part for part in parts if part)
 
 
-def when(event: dict[str, Any], zone: str, words: Words) -> str:
+def when(event: dict[str, Any], here: str, words: Words) -> str:
     start, end = event.get("start") or {}, event.get("end") or {}
     if first := start.get("date"):
         return period(first, end.get("date") or first, True, words)
-    here = ZoneInfo(start.get("timeZone") or zone)  # Google answers in the hour of Greenwich
-    first, last = (
-        stamp(edge, zone).astimezone(here).replace(tzinfo=None).isoformat() for edge in (start, end)
-    )
-    return period(first, last, False, words)
+    edges = [stamp(edge, here).astimezone(ZoneInfo(here)).replace(tzinfo=None) for edge in (start, end)]
+    return period(edges[0].isoformat(), edges[1].isoformat(), False, words)
 
 
 def period(start: str, end: str, all_day: bool, words: Words) -> str:
@@ -110,9 +114,9 @@ def period(start: str, end: str, all_day: bool, words: Words) -> str:
 async def same_time(given: dict[str, Any], zone: str, read: Read, words: Words) -> str:
     """What is on the main calendar at that time, but for what is free, declined, or the event itself."""
     window = {"startTime": given["startTime"], "endTime": given.get("endTime") or given["startTime"]}
-    page = await read("list_events", window | ({"timeZone": zone} if zone else {}) | {"pageSize": 20})
-    zone = zone or page.get("timeZone") or "UTC"
-    first, last = (datetime.fromisoformat(window[name]).replace(tzinfo=ZoneInfo(zone)) for name in window)
+    page = await read("list_events", window | {"timeZone": zone, "pageSize": 20})
+    edges = [datetime.fromisoformat(window[name]) for name in window]
+    first, last = (at if at.tzinfo else at.replace(tzinfo=ZoneInfo(zone)) for at in edges)
     found = []
     for event in page.get("events") or ():
         start, end = (event.get(name) or {} for name in ("start", "end"))
@@ -124,7 +128,8 @@ async def same_time(given: dict[str, Any], zone: str, read: Read, words: Words) 
         if free or no or event.get("status") == "cancelled":
             continue
         if stamp(start, zone) < last and first < stamp(end, zone):
-            found.append(told({"summary": event.get("summary"), "start": start, "end": end}, zone, words))
+            short = {name: event.get(name) for name in ("summary", "start", "end")}
+            found.append(told(short, words["here"], words))
     return "; ".join(found)
 
 

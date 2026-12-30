@@ -86,6 +86,7 @@ async def main() -> None:
         chat.show,
         chat.mark,
         lambda text, there: link.tell("answer" if there else "event", text),
+        zone=lambda: zone,
         reroute=json.loads(os.environ.get("GENIUS_REROUTE", "{}")),
     )
     tools = Tools(store, zone, files, chat.say, chat.file, door.withdraw, link.fresh)

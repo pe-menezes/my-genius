@@ -432,7 +432,11 @@ class House:
             self.there.append(there)
 
         authority, chat = Authority(tmp_path, tmp_path / "ca"), self.chat
-        self.door = Door(authority, self.keys, rules, self.store, chat.show, chat.mark, told)
+        self.door = Door(authority, self.keys, rules, self.store, chat.show, chat.mark, told, zone=self.zone)
+
+    @staticmethod
+    def zone() -> str:
+        return "America/Sao_Paulo"
 
     async def tap(self, said: str, card: int = -1, who: int = 42) -> None:
         data = self.chat.cards()[card]["reply_markup"]["inline_keyboard"][0][said == "no"]["callback_data"]

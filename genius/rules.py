@@ -45,6 +45,7 @@ class Verdict:
     given: dict[str, Any] = field(default_factory=dict)
     seen: dict[str, str] = field(default_factory=dict)  # what the account says of the ids in it
     warn: str = ""  # what the assistant should know before it goes
+    names: str = ""  # who else is in what it is about: not on the card, and the account may name them
 
 
 @dataclass(frozen=True)
@@ -148,6 +149,8 @@ class Connector:
         out may name anybody. A question that names nobody of the card is about something else."""
         card = {place.lower(): addresses(plain(given.get(place, ""))) for place in self.who}
         everyone = {address for place in card.values() for address in place}
+        if not everyone:  # it reaches nobody, and the names are of who is in what it is about
+            card = {}
         anywhere, met = addresses("\n".join([seen, *map(plain, given.values())])), set[str]()
         for line in question.splitlines():
             label = LABEL.match(line)
@@ -335,7 +338,7 @@ class Rules:
         act: Act = "deny" if name in connector.deny else "ask"
         return replace(whole, act=act, facts=facts, text=text, same=hashlib.sha256(same).hexdigest())
 
-    async def look(self, verdict: Verdict, read: Read) -> Verdict:
+    async def look(self, verdict: Verdict, read: Read, zone: str = "UTC") -> Verdict:
         """What only the code of a connector knows: which message an id is, whether this event has guests.
         It may free a call, stop it, or say more on the card. The door is who holds it and lets it go."""
         connector = verdict.connector
@@ -344,7 +347,8 @@ class Rules:
         if verdict.tool in self.looks.get(connector.name, ()) or verdict.tool.split(" ")[0] in LOOKS:
             return verdict
         try:
-            found = await connector.code.see(verdict.tool, verdict.given, read, connector.words) or {}
+            words = connector.words | {"here": zone}  # where they are, for what has an hour
+            found = await connector.code.see(verdict.tool, verdict.given, read, words) or {}
         except (OSError, LookupError, TypeError, ValueError, AttributeError) as error:
             why = str(error) if isinstance(error, OSError) else type(error).__name__
             return replace(verdict, act="deny", facts=UNREADABLE.format(why=why))
@@ -361,7 +365,7 @@ class Rules:
         same = verdict.same or hashlib.sha256(verdict.body).hexdigest()
         title = str(found.get("title") or verdict.title)
         now = replace(verdict, act=act, title=title, facts=facts, text=text, seen=seen, same=same)
-        return replace(now, warn=str(found.get("warn", "")))
+        return replace(now, warn=str(found.get("warn", "")), names=str(found.get("names", "")))
 
     def learn(self, connector: Connector, sent: bytes, data: bytes) -> list[str]:
         """An account says of each of its tools whether it only looks. Those are free, and so is the one that

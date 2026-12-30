@@ -155,10 +155,11 @@ class Door:
         mark: Mark,
         told: Told,
         *,
+        zone: Callable[[], str] = lambda: "UTC",
         reroute: dict[str, str] | None = None,
     ) -> None:
         self.authority, self.keys, self.rules, self.store = authority, keys, rules, store
-        self.show, self.mark, self.told = show, mark, told
+        self.show, self.mark, self.told, self.zone = show, mark, told, zone
         self.reroute = reroute or {}  # tests only: host -> http://address
         self.rules.looks = {
             c.name: set(json.loads(store.fact(f"looks {c.name}") or "[]")) for c in rules.connectors
@@ -222,7 +223,7 @@ class Door:
         asked["body"] = verdict.body.decode("latin1")
         if verdict.call is not None:
             asked["tool"] = verdict.tool
-        verdict = await self.rules.look(verdict, self._reader(asked))
+        verdict = await self.rules.look(verdict, self._reader(asked), self.zone())
         if verdict.act == "deny":
             self.store.log(host, *self._named(asked), "denied", None, [])
             writer.write(word(verdict.call, f"Not allowed: {verdict.title}. {verdict.facts}".strip()))
@@ -288,7 +289,7 @@ class Door:
 
     # What waits for the person
     def _hold(self, verdict: Verdict, asked: Asked, together: bool = False) -> int:
-        item = asked | {"facts": verdict.facts, "seen": verdict.seen}
+        item = asked | {"facts": verdict.facts, "seen": verdict.seen, "names": verdict.names}
         group = verdict.tool if together else ""
         if group in self._filling:
             ask_id, title, items, sames = self._filling[group]
@@ -383,10 +384,11 @@ class Door:
                 method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
                 sent = asked["body"].encode("latin1")
                 now = self.rules.judge(asked["host"], method, path, sent, frozen=True)
-                now = await self.rules.look(now, self._reader(asked))
+                now = await self.rules.look(now, self._reader(asked), self.zone())
                 if now.act == "deny" or now.seen != asked["seen"]:
                     return "failed", now.facts if now.act == "deny" else CHANGED
-            answer = (await self._carry(asked, "sent after the ok", card=row["facts"])).means
+            card = f"{row['facts']}\n{asked['names']}"
+            answer = (await self._carry(asked, "sent after the ok", card=card)).means
             if answer.how == "asked" and answer.question:  # and not about what was on the card
                 question = answer.question
                 more = Verdict("ask", question.title or row["title"], "", question.text)

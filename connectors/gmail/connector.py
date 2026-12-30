@@ -31,7 +31,7 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
         return None
     if "threadId" in given:
         thread = await read("get_thread", {"threadId": given["threadId"], "messageFormat": "MINIMAL"})
-        return {"show": {"threadId": line(thread["messages"], words)}}
+        return {"show": {"threadId": line(thread["messages"], words)}, "names": names(thread["messages"])}
     if tool in ("reply", "forward") and not (given.get("to") or given.get("cc") or given.get("bcc")):
         return {"act": "deny", "why": "Fill to: they have to see who gets it."}
     if "messageId" in given:
@@ -41,8 +41,14 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
         if files:
             text += ", " + words["files"].format(names=", ".join(str(file.get("filename")) for file in files))
         label = {"reply": words["answers"], "forward": words["sends"]}.get(tool, "")
-        return {"show": {"messageId": fact(label, text)}}
+        return {"show": {"messageId": fact(label, text)}, "names": names([message])}
     return None
+
+
+def names(messages: list[dict[str, Any]]) -> str:
+    """Who is in them. Gmail's own question names these, and the card does not have to."""
+    found = [message.get(name) for message in messages for name in ("sender", "toRecipients", "ccRecipients")]
+    return " ".join(str(one) for one in found if one)
 
 
 def line(messages: list[dict[str, Any]], words: Words) -> str:
@@ -62,7 +68,8 @@ async def filter_of(given: dict[str, Any], read: Read, words: Words) -> dict[str
         return {"act": "deny", "why": f"A filter here only adds and removes labels. It has no {unknown[0]}."}
     names: dict[str, str] = {}
     if any(str(label).startswith("Label_") for part in MAY for label in action.get(part, ())):
-        names = {label["labelId"]: label["name"] for label in (await read("list_labels", {}))["labels"]}
+        labels = (await read("list_labels", {}))["labels"]
+        names = {one["labelId"]: one["name"] for one in labels if one["labelId"].startswith("Label_")}
     does = []
     for part, allowed in MAY.items():
         for label in action.get(part, ()):

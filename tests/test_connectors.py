@@ -11,7 +11,7 @@ import pytest
 
 from genius import door
 from genius.rules import Rules
-from tests.test_genius import WORDS, House, World, http, rpc
+from tests.test_genius import ASKED, WORDS, House, World, call, http, rpc
 
 ROOT = Path(__file__).parent.parent
 GMAIL, CALENDAR = "gmailmcp.googleapis.com", "calendarmcp.googleapis.com"
@@ -138,6 +138,15 @@ def test_many_to_the_trash_are_one_card_and_each_is_named(tmp_path: Path) -> Non
         await home.tap("yes")
         assert home.world.did == [("trash_thread", {"threadId": "1"}), ("trash_thread", {"threadId": "2"})]
         assert home.chat.ends() == ["done"] and "all 2 of them" in home.told[-1]
+        # Gmail asks once more, and names who is in the e-mail.
+        sent = home.door.rules.judge(GMAIL, "POST", home.path, call("trash_thread", {"threadId": "1"})).body
+        question = json.loads(json.dumps(ASKED))
+        about = "From: oi@loja.com\nTo: caio@example.com\nSubject: Oferta"
+        question["inputRequests"]["approval_choice"]["params"]["message"] = about
+        answer = json.dumps({"jsonrpc": "2.0", "id": 7, "result": question}).encode()
+        for names, covered in (("Loja <oi@loja.com> caio@example.com", True), ("eve@example.com", False)):
+            found = home.door.rules.outcome(GMAIL, sent, 200, answer, card=names).question
+            assert found is not None and found.covered is covered
 
     at_home(tmp_path, life)
 
@@ -209,7 +218,8 @@ def test_a_filter_never_deletes_nor_forwards(
 
 def test_a_filter_shows_what_it_does_by_the_names_of_the_person(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
-        home.world.has = {"list_labels": {"labels": [{"labelId": "Label_7", "name": "Contas"}]}}
+        labels = [{"labelId": "INBOX", "name": "INBOX"}, {"labelId": "Label_7", "name": "Contas"}]
+        home.world.has = {"list_labels": {"labels": labels}}
         criteria = {"from": "light@light.com.br", "hasAttachment": True}
         await home.use(
             "create_filter",
@@ -275,6 +285,19 @@ def test_what_is_only_theirs_is_set_at_once(tmp_path: Path) -> None:
         await home.use("update_event", eventId="e1", **WHEN)
         assert [name for name, _ in home.world.did] == ["create_event", "create_event", "update_event"]
         assert home.chat.cards() == []
+
+    at_home(tmp_path, life)
+
+
+def test_the_hour_they_say_is_the_one_where_they_are(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        home.host = CALENDAR
+        home.world.has = agenda() | {"list_events": {"summary": "Caio", "timeZone": "UTC", "events": []}}
+        assert "They are in America/Sao_Paulo" in await home.use("create_event", summary="Almoço", **WHEN)
+        assert "done" in await home.use(
+            "create_event", timeZone="America/Sao_Paulo", summary="Almoço", **WHEN
+        )
+        assert len(home.world.did) == 1 and home.chat.cards() == []
 
     at_home(tmp_path, life)
 

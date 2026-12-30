@@ -87,6 +87,7 @@ class Claude:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=FOLDER,
+            env=os.environ | lent(),
             limit=LIMIT,
         )
         for mark, text in list(self.given.items()):  # it fell before taking these in
@@ -195,6 +196,15 @@ class Claude:
         self.session.unlink(missing_ok=True)
         for kept in ("projects", "file-history") if burn else ():
             shutil.rmtree(HOME / ".claude" / kept, ignore_errors=True)
+
+
+def lent() -> dict[str, str]:
+    """The fake keys of the accounts that programs find by themselves, like `GH_TOKEN`."""
+    try:
+        found: dict[str, str] = json.loads((SHARED / "env.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found
 
 
 def results(line: dict[str, Any]) -> set[str]:

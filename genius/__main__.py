@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -22,16 +23,32 @@ from genius.telegram import Telegram
 from genius.tools import Tools
 
 HERE = Path(__file__).parent
+KEPT = 90 * 24 * 3600  # the record of what went out
 
 
-def mcp_servers(rules: Rules, keys: Keys) -> dict[str, Any]:
-    """Our tools and the linked accounts, in the shape every harness reads. The keys are the fake ones."""
+def lend(rules: Rules, keys: Keys, shared: Path) -> None:
+    """What the computer gets of each account that is linked: where it is, a fake key, and how to use it, in
+    the shapes that every harness and every program reads."""
     servers: dict[str, Any] = {"genius": {"type": "http", "url": "http://127.0.0.1:7071/mcp"}}
+    env, git, skills = dict[str, str](), "", shared / "skills"
+    shutil.rmtree(skills, ignore_errors=True)
+    skills.mkdir()
     for connector in rules.connectors:
-        if connector.mcp and (key := keys.named(connector.name)):
+        if not (key := keys.named(connector.name)):
+            continue
+        if connector.mcp:
             headers = {"Authorization": f"Bearer {key.fake}"}
             servers[connector.name] = {"type": "http", "url": connector.mcp, "headers": headers}
-    return {"mcpServers": servers}
+        if connector.env:
+            env[connector.env] = key.fake
+        if "github.com" in connector.hosts:
+            git += f"https://x-access-token:{key.fake}@github.com\n"
+        if connector.skill:
+            (skills / connector.name).mkdir()
+            shutil.copy(connector.skill, skills / connector.name / "SKILL.md")
+    (shared / "git-credentials").write_text(git, encoding="utf-8")
+    (shared / "env.json").write_text(json.dumps(env), encoding="utf-8")
+    (shared / "mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
 
 
 async def main() -> None:
@@ -49,9 +66,10 @@ async def main() -> None:
     files.chmod(0o777)  # the one place where both write
 
     keys = Keys(data / "keys.json")
-    rules = Rules.load(Path(os.environ.get("GENIUS_CONNECTORS", "/connectors")))
-    servers = json.dumps(mcp_servers(rules, keys))
-    (shared / "mcp.json").write_text(servers, encoding="utf-8")
+    # The connectors that come with the Genius, and the ones that only this person has.
+    ours = Path(os.environ.get("GENIUS_CONNECTORS", "/connectors"))
+    rules = Rules.load(ours, data / "connectors", language=language)
+    lend(rules, keys, shared)
     names = {name: words[name] for name in ("talks", "them", "me", "hidden", "forgot")}
     names |= {"files": files.name, "language": language} | {"them": person.get("name", words["them"])}
     (shared / "names.json").write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
@@ -91,6 +109,7 @@ async def main() -> None:
         while True:
             await door.expire()
             chat.hush()
+            store.tidy(KEPT)
             await asyncio.sleep(60)
 
     def late(due: float) -> str:

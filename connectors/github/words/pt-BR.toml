@@ -1,0 +1,15 @@
+# What the person reads on a card of this account.
+title = "GitHub"
+
+[titles]
+main = "Subir no ramo principal?"
+merge = "Juntar no ramo principal?"
+open = "Abrir este pull request?"
+delete = "Apagar no GitHub?"
+
+[words]
+repo = "Projeto"
+branch = "Ramo"
+request = "Pull request"
+change = "{files} arquivos, +{more} e -{less} linhas, do ramo {head}"
+at = "Versão"

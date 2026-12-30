@@ -1,31 +1,20 @@
-# Google's own Gmail server (MCP). Reading and organizing are free, what reaches someone waits.
+# Google's own Gmail server (MCP). It says which of its tools only look, and those are free. So is what the
+# person can undo. What reaches someone, or puts something away, waits.
 name = "gmail"
-title = "Gmail"
 hosts = ["gmailmcp.googleapis.com"]
 mcp = "https://gmailmcp.googleapis.com/mcp/v1"
 
 [tools]
 free = [
-  "search_threads", "get_thread", "get_message", "list_labels", "list_drafts", "get_draft", "list_filters",
   "create_draft", "update_draft", "create_label", "update_label", "label_thread", "unlabel_thread",
   "label_message", "unlabel_message", "update_message_labels", "untrash_thread", "untrash_message",
   "unmark_thread_spam", "unmark_message_spam",
 ]
+# Twenty e-mails to the trash are one card.
+together = ["trash_thread", "trash_message", "mark_thread_spam", "mark_message_spam"]
 # Who gets it. Google's own question uses these same names, and it is about what the person approved only
 # when it puts each one where the card did.
 who = ["to", "cc", "bcc"]
-titles = { send_message = "Mandar este e-mail?", trash_thread = "Pôr na lixeira?", trash_message = "Pôr na lixeira?", create_filter = "Criar este filtro?" }
-
-[tools.labels]
-to = "Para"
-cc = "Cópia"
-bcc = "Cópia oculta"
-subject = "Assunto"
-attachments = "Anexo"
-replyToMessageId = "Vai como resposta, na mesma conversa."
-replyThreadId = "Vai como resposta, na mesma conversa."
-includeSignature = "Com a sua assinatura no fim."
-body = ""
 
 # Google rewrites the links of a plain text, so the same words go as HTML.
 [tools.html]
@@ -36,9 +25,14 @@ body = "htmlBody"
 [tools.confirm]
 approval_choice = "ALLOW_ONCE"
 
-# The card must show who gets what. These would show only an id, so the assistant is told another way.
+# The card must show who gets what. These would hide it, so the assistant is told another way.
 [tools.instead]
-reply = "Use send_message with replyToMessageId, to, subject and body."
-forward = "Use send_message with to, subject and body, and quote what is needed."
 "send_message.draftId" = "Fill to, subject and body instead of draftId."
 "send_message.htmlBody" = "Write it in body, as plain text. The links and the lines stay as they are."
+"send_message.replyToMessageId" = "To answer an e-mail, use reply with messageId, to and body. It stays in the same conversation."
+"send_message.replyThreadId" = "To answer an e-mail, use reply with messageId, to and body. It stays in the same conversation."
+"reply.htmlBody" = "Write it in body, as plain text. The links and the lines stay as they are."
+"reply.replyAll" = "Say in to and cc who gets it, one by one, instead of replyAll."
+"forward.htmlBody" = "Write it in forwardText, as plain text."
+apply_sensitive_thread_label = "Use trash_thread or mark_thread_spam."
+apply_sensitive_message_label = "Use trash_message or mark_message_spam."

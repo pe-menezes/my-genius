@@ -1,7 +1,8 @@
 """What each connector brings: where it lives, its key, and which of its actions wait for the person's ok.
 
-A connector is a folder with a `connector.toml` and a `SKILL.md`. The Genius knows this shape and
-nothing else about it: no connector has a line of code here.
+A connector is a folder. `connector.toml` says it with lists, `connector.py`, when lists are not enough,
+says what a call is about, `words/` has what the person reads, in each language, and `SKILL.md` teaches how
+to use the account. The Genius knows this shape and nothing else: no connector has a line of code here.
 """
 
 from __future__ import annotations
@@ -11,13 +12,20 @@ import json
 import re
 import tomllib
 import unicodedata
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from html import escape, unescape
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 Act = Literal["pass", "ask", "deny"]
 How = Literal["done", "failed", "doubt", "asked"]
+# How the code of a connector looks at its own account: a tool of it, or `GET /path`, and what comes back.
+Read = Callable[[str, dict[str, Any]], Awaitable[Any]]
+LOOKS, PERSON = ("GET", "HEAD", "OPTIONS"), ("email", "displayName")
+UNREADABLE = "What this is about could not be read ({why}), so they could not be asked. Nothing was done."
 ADDRESS = re.compile(r"[\w.+%-]{1,64}@[\w-]+(?:\.[\w-]+)+")
 LABEL = re.compile(r"\W*(\w+(?: \w+)*)\W*:")
 SPACES = re.compile(r"^ +| {2,}", re.M)
@@ -32,6 +40,11 @@ class Verdict:
     call: Any = None  # the JSON-RPC id when the request is an MCP tool call
     body: bytes = b""  # what goes out, in the shape this account takes best
     same: str = ""  # equal for two requests that would do the same thing
+    connector: Connector | None = None
+    tool: str = ""  # its name, or `PUT /path`
+    given: dict[str, Any] = field(default_factory=dict)
+    seen: dict[str, str] = field(default_factory=dict)  # what the account says of the ids in it
+    warn: str = ""  # what the assistant should know before it goes
 
 
 @dataclass(frozen=True)
@@ -58,6 +71,7 @@ class Http:
     body: re.Pattern[bytes] | None
     act: Act
     title: str
+    refused: re.Pattern[bytes] | None  # in an answer that looks fine, what says that it was not done
 
     def fits(self, method: str, path: str, body: bytes) -> bool:
         return (
@@ -81,45 +95,60 @@ class Connector:
     instead: dict[str, str] = field(default_factory=dict)
     html: dict[str, str] = field(default_factory=dict)
     confirm: dict[str, str] = field(default_factory=dict)
+    together: frozenset[str] = frozenset()  # twenty of these at once are one card
     http: tuple[Http, ...] = ()
+    writes: Act = "ask"  # what is not a look, that no line above names, and that its key would open
+    env: str = ""  # where the programs of the computer look for the key
+    words: dict[str, str] = field(default_factory=dict)
+    code: Any = None  # connector.py
+    skill: Path | None = None
 
     @staticmethod
-    def load(folder: Path) -> Connector:
+    def load(folder: Path, language: str = "pt-BR") -> Connector:
         raw = tomllib.loads((folder / "connector.toml").read_text(encoding="utf-8"))
-        tools = raw.get("tools", {})
+        tools, skill, words = raw.get("tools", {}), folder / "SKILL.md", folder / "words" / f"{language}.toml"
+        said = tomllib.loads(words.read_text(encoding="utf-8")) if words.is_file() else {}
+        titles = tools.get("titles", {}) | said.get("titles", {})
         return Connector(
             name=raw["name"],
-            title=raw.get("title", raw["name"]),
+            title=said.get("title") or raw.get("title", raw["name"]),
             hosts=tuple(raw["hosts"]),
             mcp=raw.get("mcp", ""),
             free=frozenset(tools.get("free", ())),
             deny=frozenset(tools.get("deny", ())),
-            titles=dict(tools.get("titles", {})),
-            labels=dict(tools.get("labels", {})),
+            titles=titles,
+            labels=tools.get("labels", {}) | said.get("labels", {}),
             who=tuple(tools.get("who", ())),
             instead=dict(tools.get("instead", {})),
             html=dict(tools.get("html", {})),
             confirm=dict(tools.get("confirm", {})),
+            together=frozenset(tools.get("together", ())),
             http=tuple(
                 Http(
                     r["method"],
                     re.compile(r["path"]),
                     re.compile(r["body"].encode()) if "body" in r else None,
                     r["act"],
-                    r.get("title", ""),
+                    titles.get(r.get("title", ""), r.get("title", "")),
+                    re.compile(r["refused"].encode()) if "refused" in r else None,
                 )
                 for r in raw.get("http", ())
             ),
+            writes=raw.get("writes", "ask"),
+            env=raw.get("env", ""),
+            words=titles | raw.get("words", {}) | said.get("words", {}),
+            code=program(folder / "connector.py"),
+            skill=skill if skill.is_file() else None,
         )
 
-    def covers(self, question: str, given: dict[str, Any]) -> bool:
+    def covers(self, question: str, given: dict[str, Any], seen: str = "") -> bool:
         """Whether the yes to a request also answers what its account asks about it. Whoever the question
         names has to be on the card in that very place: `Cc: bia@...` only when Bia was in `cc`. Under a
-        label that is no place, like a subject, it may be anyone the request names, and the text that goes
+        label that is no place, like a subject, it may be anyone the card names, and the text that goes
         out may name anybody. A question that names nobody of the card is about something else."""
-        card = {place: addresses(plain(given.get(place, ""))) for place in self.who}
+        card = {place.lower(): addresses(plain(given.get(place, ""))) for place in self.who}
         everyone = {address for place in card.values() for address in place}
-        anywhere, met = addresses("\n".join(map(plain, given.values()))), set[str]()
+        anywhere, met = addresses("\n".join([seen, *map(plain, given.values())])), set[str]()
         for line in question.splitlines():
             label = LABEL.match(line)
             place = label[1].lower() if label else ""
@@ -134,6 +163,18 @@ class Connector:
         return not everyone or bool(met & everyone)
 
 
+def program(path: Path) -> Any:
+    """The code of a connector. It runs here, beside the keys, so it comes with the connector and from
+    nowhere else."""
+    if not path.is_file():
+        return None
+    spec = spec_from_file_location(f"connector_{path.parent.name}", path)
+    assert spec and spec.loader
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def on(host: str, hosts: tuple[str, ...]) -> bool:
     """`.site.com` covers the site and what is under it, `api.site.com` only itself."""
     return any(host == h or (h[0] == "." and (host == h[1:] or host.endswith(h))) for h in hosts)
@@ -144,23 +185,36 @@ def plain(value: Any) -> str:
         return ", ".join(plain(item) for item in value)
     if isinstance(value, dict) and isinstance(value.get("content"), str) and value.get("filename"):
         return f"{value['filename']} ({max(1, len(value['content']) * 3 // 4096)} KB)"  # a file, in base64
+    if isinstance(value, dict) and isinstance(value.get("email"), str):  # somebody
+        name, rest = value.get("displayName"), {k: v for k, v in value.items() if k not in PERSON}
+        who = f"{name} <{value['email']}>" if name else value["email"]
+        return f"{who} {json.dumps(rest, ensure_ascii=False)}" if rest else who
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
 
-def readable(arguments: dict[str, Any], labels: dict[str, str]) -> tuple[str, str]:
+def fact(label: str, value: Any) -> str:
+    """One thing the person reads on a card. A line of the value never looks like another fact."""
+    return f"{label}: " * bool(label) + "\n> ".join(plain(value).splitlines())
+
+
+def readable(
+    arguments: dict[str, Any], labels: dict[str, str], seen: dict[str, str] | None = None
+) -> tuple[str, str]:
     """The very arguments that will go out, in the words of the connector: the facts, and the text apart.
     Nothing is summed up, so nothing hides. A label that ends in a dot tells it all, and an empty one
-    makes the value part of the text. A line of a value never looks like another fact."""
-    facts, text = [], []
+    makes the value part of the text. What the code of the connector saw takes the place of an id."""
+    facts, text, seen = [], [], seen or {}
     known = [name for name in labels if name in arguments]
     for name in [*known, *(name for name in arguments if name not in labels)]:
         label, value = labels.get(name, name), arguments[name]
-        if value is None or value in ("", [], {}) or (value is False and label[-1:] == "."):
+        if name in seen:
+            facts += [seen[name]] if seen[name] else []
+        elif value is None or value in ("", [], {}) or (value is False and label[-1:] == "."):
             continue
-        if not label:
+        elif not label:
             text.append(plain(value))
         else:
-            facts.append(label if label[-1] == "." else f"{label}: " + "\n> ".join(plain(value).splitlines()))
+            facts.append(label if label[-1] == "." else fact(label, value))
     return "\n".join(facts), "\n\n".join(text)
 
 
@@ -208,37 +262,52 @@ def spoken(data: bytes, call: Any) -> dict[str, Any] | None:
     return next((message for message in answers if message.get("id") == call), None)
 
 
+def value(sent: bytes, data: bytes) -> Any:
+    """What an account answered to a look, as data."""
+    call = parsed(sent) or {}
+    if call.get("method") != "tools/call":
+        return json.loads(data)
+    result = (spoken(data, call.get("id")) or {})["result"]
+    if isinstance(ready := result.get("structuredContent"), dict):
+        return ready
+    return json.loads("".join(str(block.get("text", "")) for block in result["content"]))
+
+
 class Rules:
     def __init__(self, connectors: list[Connector]) -> None:
         self.connectors = connectors
+        self.looks: dict[str, set[str]] = {}  # the tools that each account says that change nothing
 
     @staticmethod
-    def load(root: Path) -> Rules:
-        found = sorted(root.glob("*/connector.toml")) if root.is_dir() else []
-        return Rules([Connector.load(path.parent) for path in found])
+    def load(*roots: Path, language: str = "pt-BR") -> Rules:
+        found = [path for root in roots if root.is_dir() for path in sorted(root.glob("*/connector.toml"))]
+        return Rules([Connector.load(path.parent, language) for path in found])
 
-    def judge(self, host: str, method: str, path: str, body: bytes) -> Verdict:
+    def judge(self, host: str, method: str, path: str, body: bytes, *, frozen: bool = False) -> Verdict:
         for connector in self.connectors:
             if not on(host, connector.hosts):
                 continue
-            if connector.mcp and body:
-                return self._tool(connector, body)
-            for rule in connector.http:
-                if rule.fits(method, path, body):
-                    where = f"{method} {host}{path.split('?')[0]}"
-                    same = hashlib.sha256(where.encode() + b"\n" + body).hexdigest()
-                    return Verdict(rule.act, rule.title or connector.title, where, body=body, same=same)
+            if connector.mcp and path.split("?")[0] == urlsplit(connector.mcp).path:
+                return self._tool(connector, body, frozen) if body else Verdict("pass")
+            rule = next((rule for rule in connector.http if rule.fits(method, path, body)), None)
+            act = rule.act if rule else "pass" if method in LOOKS else connector.writes
+            where, title = f"{method} {host}{path.split('?')[0]}", (rule and rule.title) or connector.title
+            same = hashlib.sha256(where.encode() + b"\n" + body).hexdigest()
+            tool, given = f"{method} {path}", parsed(body) or {}
+            _, text = readable({"": given} if given else {}, {"": ""})
+            return Verdict(
+                act, title, where, text, body=body, same=same, connector=connector, tool=tool, given=given
+            )
         return Verdict("pass", body=body)
 
-    @staticmethod
-    def _tool(connector: Connector, body: bytes) -> Verdict:
+    def _tool(self, connector: Connector, body: bytes, frozen: bool) -> Verdict:
         """A tool nobody ruled waits for the ok. A new power never starts free, and what cannot be read
-        whole, or could hide a second call behind the first, does not go."""
+        whole, or could hide a second call behind the first, does not go. Frozen, it was judged already."""
         message = parsed(body)
         if message is None:
             return Verdict("deny", connector.title, "unreadable or batched call")
         if message.get("method") != "tools/call":
-            return Verdict("pass", body=body)
+            return Verdict("pass", body=body, connector=connector, tool=str(message.get("method")))
         call, params = message.get("id"), message.get("params") or {}
         given, about = params.get("arguments") or {}, params.get("_meta") or {}
         if not isinstance(given, dict) or not isinstance(about, dict):
@@ -252,18 +321,73 @@ class Rules:
         about = {key: value for key, value in about.items() if key.startswith("io.modelcontextprotocol/")}
         out = message | {"params": {"name": name, "arguments": sent, "_meta": about}}
         ready = json.dumps(out, ensure_ascii=False).encode()
-        if name in connector.free:
-            return Verdict("pass", call=call, body=ready)
         title = connector.titles.get(name, f"{connector.title}: {name}")
+        whole = Verdict("pass", title, "", "", call, ready, "", connector, name, given)
+        if frozen:
+            return replace(whole, act="ask")
         for blind in (name, *(f"{name}.{argument}" for argument in given)):
             if blind in connector.instead:  # the card would not show what goes out, or to whom
-                return Verdict("deny", title, connector.instead[blind], call=call)
-        act: Act = "deny" if name in connector.deny else "ask"
+                return replace(whole, act="deny", facts=connector.instead[blind])
+        if name in connector.free or name in self.looks.get(connector.name, ()):
+            return whole
         facts, text = readable(given, connector.labels)
         same = json.dumps([connector.name, name, given], sort_keys=True).encode()
-        return Verdict(act, title, facts, text, call, ready, hashlib.sha256(same).hexdigest())
+        act: Act = "deny" if name in connector.deny else "ask"
+        return replace(whole, act=act, facts=facts, text=text, same=hashlib.sha256(same).hexdigest())
 
-    def outcome(self, host: str, sent: bytes, status: int, data: bytes) -> Outcome:
+    async def look(self, verdict: Verdict, read: Read) -> Verdict:
+        """What only the code of a connector knows: which message an id is, whether this event has guests.
+        It may free a call, stop it, or say more on the card. The door is who holds it and lets it go."""
+        connector = verdict.connector
+        if connector is None or connector.code is None or not verdict.tool or verdict.act == "deny":
+            return verdict
+        if verdict.tool in self.looks.get(connector.name, ()) or verdict.tool.split(" ")[0] in LOOKS:
+            return verdict
+        try:
+            found = await connector.code.see(verdict.tool, verdict.given, read, connector.words) or {}
+        except (OSError, LookupError, TypeError, ValueError, AttributeError) as error:
+            why = str(error) if isinstance(error, OSError) else type(error).__name__
+            return replace(verdict, act="deny", facts=UNREADABLE.format(why=why))
+        act: Act = found.get("act", verdict.act)
+        if act == "deny":
+            return replace(verdict, act=act, facts=str(found.get("why", "")))
+        seen = found.get("show") or {}
+        facts, text = verdict.facts, verdict.text
+        if verdict.call is not None:
+            facts, text = readable(verdict.given, connector.labels, seen)
+        elif seen:  # the account says it better than the address and the numbers in it
+            facts, text = "\n".join(line for line in seen.values() if line), ""
+        facts = "\n".join(part for part in (facts, str(found.get("also", ""))) if part)
+        same = verdict.same or hashlib.sha256(verdict.body).hexdigest()
+        title = str(found.get("title") or verdict.title)
+        now = replace(verdict, act=act, title=title, facts=facts, text=text, seen=seen, same=same)
+        return replace(now, warn=str(found.get("warn", "")))
+
+    def learn(self, connector: Connector, sent: bytes, data: bytes) -> list[str]:
+        """An account says of each of its tools whether it only looks. Those are free, and so is the one that
+        appears tomorrow."""
+        asked = parsed(sent) or {}
+        result = (spoken(data, asked.get("id")) or {}).get("result")
+        tools = result.get("tools") if isinstance(result, dict) else None
+        if not isinstance(tools, list):
+            return []
+        known = self.looks.setdefault(connector.name, set())
+        if not (asked.get("params") or {}).get("cursor"):  # the first page, so the list begins again
+            known.clear()
+        for tool in tools:
+            if isinstance(tool, dict) and (tool.get("annotations") or {}).get("readOnlyHint") is True:
+                known.add(str(tool.get("name")))
+        return sorted(known)
+
+    def outcome(
+        self,
+        host: str,
+        sent: bytes,
+        status: int,
+        data: bytes,
+        where: tuple[str, str] = ("", ""),
+        card: str = "",
+    ) -> Outcome:
         """What an answer means. Only the account saying so, about this very call, makes something done."""
         text, asked = data.decode("utf-8", "replace"), parsed(sent)
         if status >= 500:
@@ -271,7 +395,9 @@ class Rules:
         if status >= 300:
             return Outcome("failed", f"{status} {text}")
         if asked is None or asked.get("method") != "tools/call":
-            return Outcome("done", text)
+            rules = [rule for c in self.connectors if on(host, c.hosts) for rule in c.http if rule.refused]
+            no = any(r.fits(*where, sent) and r.refused and r.refused.search(data) for r in rules)
+            return Outcome("failed" if no else "done", text)
         message = spoken(data, asked.get("id")) or {}
         if error := message.get("error"):
             return Outcome("failed", str(error.get("message", error) if isinstance(error, dict) else error))
@@ -280,14 +406,16 @@ class Rules:
         content = [block for block in result.get("content") or [] if isinstance(block, dict)]
         words = "\n".join(str(block["text"]) for block in content if "text" in block)
         if result.get("resultType", "complete") != "complete" or "inputRequests" in result:
-            question = self._question(host, asked, result)
+            question = self._question(host, asked, result, card)
             about = f"{question.title} {question.text}" if question else json.dumps(result)
             return Outcome("asked", about, question)
         if not result.keys() & {"content", "structuredContent"}:
             return Outcome("doubt", f"what came does not say what happened: {text}")
         return Outcome("failed" if result.get("isError") else "done", words or json.dumps(result))
 
-    def _question(self, host: str, asked: dict[str, Any], result: dict[str, Any]) -> Question | None:
+    def _question(
+        self, host: str, asked: dict[str, Any], result: dict[str, Any], card: str
+    ) -> Question | None:
         """The question, when its connector says which answer is a yes and the account does take it."""
         connector = next((c for c in self.connectors if c.mcp and on(host, c.hosts)), None)
         requests = result.get("inputRequests") or {}
@@ -305,5 +433,5 @@ class Rules:
         text = clear("\n\n".join(said).strip())
         params = asked["params"] | {"requestState": result.get("requestState"), "inputResponses": answers}
         body = json.dumps(asked | {"params": params}, ensure_ascii=False).encode()
-        covered = connector.covers(f"{title}\n{text}", asked["params"]["arguments"])
+        covered = connector.covers(f"{title}\n{text}", asked["params"]["arguments"], card)
         return Question(title, text, body, covered)

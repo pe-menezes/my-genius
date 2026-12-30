@@ -11,6 +11,11 @@ dev = ["mypy>=1.19", "pytest>=9", "ruff>=0.14"]
 [tool.ruff]
 line-length = 110
 
+# The Python of the assistant's computer is the one of Debian, and older than the one of the service.
+[tool.ruff.per-file-target-version]
+"computer/**" = "py313"
+"deploy/laptop/**" = "py39"
+
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 

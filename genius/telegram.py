@@ -208,6 +208,10 @@ class Telegram:
             lines += ["", escape(self.words["above"].format(parts=len(above)))]
         if ask["again"]:
             lines += ["", escape(self.words["again"])]
+        elif before := self.store.find(ask["before"] or 0):
+            what = " ".join(f"{before['title']} {before['facts']}".split())[:200]
+            minutes = max(1, int(ask["made"] - before["settled"]) // 60)
+            lines += ["", escape(self.words["already"].format(minutes=minutes, what=what))]
         return "\n".join(lines)
 
     async def file(self, path: Path, caption: str = "") -> None:

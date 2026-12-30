@@ -118,7 +118,7 @@ def test_the_connectors_of_the_house() -> None:
     assert house.judge("github.com", "POST", push, b"00 11 refs/heads/fix\0").act == "pass"
     assert house.judge("github.com", "POST", "/pe/x.git/git-upload-pack", b"").act == "pass"
     gmail = "gmailmcp.googleapis.com"
-    assert house.judge(gmail, "POST", "/mcp/v1", call("get_thread")).act == "pass"
+    assert house.judge(gmail, "POST", "/mcp/v1", call("create_draft")).act == "pass"
     assert house.judge(gmail, "POST", "/mcp/v1", call("send_message")).act == "ask"
 
 
@@ -424,7 +424,7 @@ class House:
         (tmp_path / "ca").mkdir()
         self.world, self.tmp = World(), tmp_path
         self.keys, self.store = Keys(tmp_path / "keys.json"), Store(tmp_path / "db")
-        self.fake = self.keys.put("mail", ("mail.test",), "REAL")
+        self.fake = self.keys.put("mail", ("mail.test", ".googleapis.com", ".github.com"), "REAL")
         self.chat = Chat(self.store, tmp_path)
 
         async def told(text: str, there: bool) -> None:
@@ -457,14 +457,14 @@ class House:
         self.wall = Path(tempfile.mkdtemp(dir="/tmp")) / "door"  # the path of a socket has to be short
         await self.door.serve(self.wall)
 
-    async def post(self, host: str, body: bytes) -> bytes:
+    async def post(self, host: str, body: bytes, path: str = "/mcp") -> bytes:
         reader, writer = await asyncio.open_unix_connection(self.wall)
         writer.write(f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
         assert b"200" in await reader.readuntil(b"\r\n\r\n")
         await writer.start_tls(
             ssl.create_default_context(cafile=self.tmp / "ca/ca.pem"), server_hostname=host
         )
-        top = f"POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {self.fake}\r\n"
+        top = f"POST {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {self.fake}\r\n"
         writer.write(f"{top}Content-Length: {len(body)}\r\n\r\n".encode() + body)
         try:
             return await reader.read()

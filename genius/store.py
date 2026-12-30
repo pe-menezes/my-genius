@@ -6,6 +6,7 @@ import json
 import secrets
 import sqlite3
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS asks(
   id INTEGER PRIMARY KEY, made REAL NOT NULL, mark TEXT NOT NULL, title TEXT NOT NULL, facts TEXT NOT NULL,
   text TEXT NOT NULL, request TEXT NOT NULL, same TEXT NOT NULL, again INTEGER NOT NULL, card INTEGER,
-  state TEXT NOT NULL DEFAULT 'waiting', settled REAL);
+  state TEXT NOT NULL DEFAULT 'waiting', settled REAL, before INTEGER);
 CREATE TABLE IF NOT EXISTS alarms(
   id INTEGER PRIMARY KEY, due REAL NOT NULL, every REAL, mode TEXT NOT NULL, text TEXT NOT NULL,
   live INTEGER NOT NULL DEFAULT 1);
@@ -34,17 +35,36 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        with suppress(sqlite3.OperationalError):  # one that was made before this column
+            self.db.execute("ALTER TABLE asks ADD COLUMN before INTEGER")
 
     # Requests waiting for the person. What goes out is exactly what was frozen here, and the mark ties a
-    # card to it: after a copy of this file is put back, an old card says yes to nothing.
-    def ask(self, title: str, facts: str, text: str, request: dict[str, Any], same: str) -> int:
-        again = self.db.execute("SELECT 1 FROM asks WHERE same=? AND same<>'' AND state='done'", (same,))
+    # card to it: after a copy of this file is put back, an old card says yes to nothing. One card may hold
+    # many requests, and `same` then has a word for each.
+    def ask(self, title: str, facts: str, text: str, request: list[dict[str, Any]], same: str) -> int:
         given = (time.time(), secrets.token_hex(4), title, facts, text, json.dumps(request), same)
         row = self.db.execute(
-            "INSERT INTO asks(made,mark,title,facts,text,request,same,again) VALUES(?,?,?,?,?,?,?,?)",
-            (*given, again.fetchone() is not None),
+            "INSERT INTO asks(made,mark,title,facts,text,request,same,again) VALUES(?,?,?,?,?,?,?,0)", given
         )
         return int(row.lastrowid or 0)
+
+    def widen(self, ask_id: int, title: str, facts: str, request: list[dict[str, Any]], same: str) -> None:
+        """One more on a card that nobody saw yet."""
+        given = (title, facts, json.dumps(request), same, ask_id)
+        self.db.execute("UPDATE asks SET title=?, facts=?, text='', request=?, same=? WHERE id=?", given)
+
+    def followed(self, ask_id: int, before: int, again: bool) -> None:
+        """What had gone out before this one: the very same thing, or something else to the same people."""
+        self.db.execute("UPDATE asks SET before=?, again=? WHERE id=?", (before, again, ask_id))
+
+    def gone(self) -> list[sqlite3.Row]:
+        """What was done with a yes, the latest first."""
+        find = "SELECT * FROM asks WHERE state IN ('done','part','doubt') ORDER BY settled DESC"
+        return self.db.execute(find).fetchall()
+
+    def let_go(self, ask_id: int) -> None:
+        """It ended. What stays is to whom and about what, and never the words nor the request itself."""
+        self.db.execute("UPDATE asks SET text='', request='[]' WHERE id=?", (ask_id,))
 
     def find(self, ask_id: int) -> sqlite3.Row | None:
         row: sqlite3.Row | None = self.db.execute("SELECT * FROM asks WHERE id=?", (ask_id,)).fetchone()
@@ -57,8 +77,8 @@ class Store:
 
     def twin(self, same: str) -> int | None:
         """A request that would do the very same thing, and still waits."""
-        find = "SELECT id FROM asks WHERE same=? AND same<>'' AND state='waiting'"
-        row = self.db.execute(find, (same,)).fetchone()
+        find = "SELECT id FROM asks WHERE ?<>'' AND instr(same,?)>0 AND state='waiting'"
+        row = self.db.execute(find, (same, same)).fetchone()
         return row["id"] if row else None
 
     def shown(self, ask_id: int, card: int) -> None:
@@ -136,6 +156,22 @@ class Store:
             "INSERT INTO door VALUES(?,?,?,?,?,?,?)",
             (time.time(), host, method, path.split("?")[0][:200], what, status, ",".join(keys)),
         )
+
+    def record(self, since: float) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
+        """What was asked of them on a card, and what went out by itself with the key of an account."""
+        asked = "SELECT made,title,facts,state,settled FROM asks WHERE made>? ORDER BY made"
+        went = (
+            "SELECT at,host,method,path,status,keys FROM door WHERE at>? AND what='passed' AND keys NOT IN "
+        )
+        went += "('','model') AND method NOT IN ('GET','HEAD','OPTIONS') ORDER BY at"
+        return self.db.execute(asked, (since,)).fetchall(), self.db.execute(went, (since,)).fetchall()
+
+    def tidy(self, older_than: float) -> None:
+        """The record is for asking what was done, and not a second memory."""
+        old = time.time() - older_than
+        self.db.execute("DELETE FROM door WHERE at<?", (old,))
+        self.db.execute("DELETE FROM asks WHERE settled<?", (old,))
+        self.db.execute("DELETE FROM inputs WHERE taken=1 AND at<?", (old,))
 
     def fact(self, name: str, value: str | None = None) -> str | None:
         if value is not None:

@@ -1,15 +1,16 @@
-# Google's own Calendar server (MCP). Looking is free, and every change waits until events with no
-# guests can be told apart from the ones that reach someone.
+# Google's own Calendar server (MCP). It says which of its tools only look, and those are free. An event that
+# is only of the person is made and changed at once. What has guests, or is on a calendar that others see,
+# waits, and so does taking an event away and answering an invitation.
 name = "calendar"
-title = "Agenda"
 hosts = ["calendarmcp.googleapis.com"]
 mcp = "https://calendarmcp.googleapis.com/mcp/v1"
 
 [tools]
-free = ["list_calendars", "list_events", "get_event", "search_events", "suggest_time"]
-who = ["attendees"]
-titles = { create_event = "Marcar?", update_event = "Mudar este compromisso?", delete_event = "Apagar este compromisso?", respond_to_event = "Responder a este convite?" }
-labels = { summary = "O quê", title = "O quê", startTime = "Começa", endTime = "Termina", start = "Começa", end = "Termina", location = "Onde", attendees = "Convidados", description = "" }
+who = ["attendees", "attendeeEmails", "addedAttendees", "addedAttendeeEmails", "removedAttendeeEmails"]
+
+[tools.instead]
+"create_event.attendeeEmails" = "Use attendees."
+"update_event.addedAttendeeEmails" = "Use addedAttendees."
 
 # Google asks once more before a change. This is how it takes the yes that the person gave on the card.
 [tools.confirm]

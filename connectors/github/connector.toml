@@ -1,30 +1,47 @@
-# Code. Cloning, branches and pull requests are free. What reaches the main branch waits.
+# Code. Looking, cloning, branches and pull requests in what is theirs are free. What reaches the main branch,
+# somebody else, or cannot be undone waits. git and the API are ruled by address, and what no line here names
+# waits too.
 name = "github"
-title = "GitHub"
-hosts = ["github.com", "api.github.com"]
+hosts = ["github.com", "api.github.com", "uploads.github.com"]
+env = "GH_TOKEN"
+
+[[http]]
+method = "POST"
+path = "/(git-upload-pack|info/lfs/objects/batch|info/lfs/locks/verify)$"
+act = "pass"
 
 [[http]]
 method = "POST"
 path = "/git-receive-pack$"
-body = "refs/heads/(main|master)\\b"
+body = "refs/(heads/(main|master|prod|production|release)|tags/)"
 act = "ask"
-title = "Subir no ramo principal?"
+title = "main"
+refused = "[0-9a-f]{4}ng refs/|unpack (?!ok)"
+
+[[http]]
+method = "POST"
+path = "/git-receive-pack$"
+act = "pass"
 
 [[http]]
 method = "PUT"
 path = "^/repos/[^/]+/[^/]+/pulls/\\d+/merge$"
 act = "ask"
-title = "Juntar este pull request?"
+title = "merge"
 
 [[http]]
 method = "POST"
-path = "^/graphql"
-body = "mergePullRequest|enablePullRequestAutoMerge|delete[A-Z]"
+path = "^/repos/[^/]+/[^/]+/pulls$"
 act = "ask"
-title = "GitHub"
+title = "open"
+
+[[http]]
+method = "POST"
+path = "^/graphql$"
+act = "ask"
 
 [[http]]
 method = "DELETE"
 path = "^/"
 act = "ask"
-title = "Apagar no GitHub?"
+title = "delete"

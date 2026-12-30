@@ -62,6 +62,13 @@ TOOLS = [
         {"request": {"type": "integer"}},
     ),
     tool(
+        "record",
+        "What went out in their name, and what they answered on each card. When they ask what you did "
+        "outside, or whether something was sent, answer from here and not from what you remember.",
+        {},
+        {"days": {"type": "integer", "description": "How far back. One, unless they ask for more"}},
+    ),
+    tool(
         "new_conversation",
         "Begin a new conversation when they ask for one. This one closes at the end of your turn, and what "
         "was said in it stays in your memory.",
@@ -147,6 +154,8 @@ class Tools:
             return f"Set as {made}, for {told(due, self.zone)} ({self.zone})."
         if name == "withdraw":
             return await self.withdraw(int(given["request"]))
+        if name == "record":
+            return self._record(int(given.get("days") or 1))
         if name == "new_conversation":
             await self.fresh()
             return "It begins after this turn. Answer them first."
@@ -157,3 +166,18 @@ class Tools:
         if name == "cancel_alarm":
             return "Off." if self.store.cancel_alarm(int(given["id"])) else "There is no such alarm."
         raise ValueError(f"no tool {name}")
+
+    def _record(self, days: int) -> str:
+        asked, went = self.store.record(time.time() - days * 24 * 3600)
+        lines = [
+            (
+                row["made"],
+                f"on a card, {row['state']}: {row['title']} {' / '.join(row['facts'].splitlines())}",
+            )
+            for row in asked
+        ]
+        lines += [
+            (row["at"], f"by itself, answered {row['status']}: {row['keys']}, {row['method']} {row['path']}")
+            for row in went
+        ]
+        return "\n".join(f"{told(at, self.zone)} {text}" for at, text in sorted(lines)) or "Nothing went out."

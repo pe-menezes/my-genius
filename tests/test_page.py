@@ -114,6 +114,7 @@ def test_they_sign_in_at_the_account_and_come_back_with_a_code(
         assert "gmail.modify" in there and "access_type=offline" in there
         with pytest.raises(ValueError, match="did not begin here"):
             await desk.accounts.back_from("me-other", "code")
+        assert "said=wrong" in await desk.see("/connectors/google/callback?state=me-other&code=1")
 
     at_the_desk(tmp_path, life)
 

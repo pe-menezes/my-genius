@@ -89,6 +89,9 @@ class Page:
             writer.write(await self._reply(method, url.path, form))
         except Refused as no:
             writer.write(answer(no.status, no.text))
+        except (OSError, LookupError, ValueError) as error:  # what they were doing is not in the log
+            LOG.warning("%s: %s", url.path, type(error).__name__)
+            writer.write(self._go("/me?said=wrong"))
         await writer.drain()
 
     async def _reply(self, method: str, path: str, form: dict[str, str]) -> bytes:

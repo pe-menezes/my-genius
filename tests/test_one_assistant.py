@@ -417,7 +417,7 @@ class Chat(Telegram):
             place.mkdir()
         self.sent: list[dict[str, Any]] = []
         self.new: list[list[dict[str, Any]]] = []
-        self.refuse = ""
+        self.refuse, self.shut = "", 0  # how many times in a row a connection does not open
         self.heard: list[tuple[str, str]] = []
 
     def _post(self, method: str, body: bytes, kind: str, wait: int) -> Any:
@@ -430,6 +430,9 @@ class Chat(Telegram):
         data = json.loads(body) if kind == "application/json" else {"raw": body}
         if method == "getFile" and data["file_id"] == "big":
             raise Refused(method, 400, {"description": "file is too big"})
+        if method == "getFile" and self.shut:
+            self.shut -= 1
+            raise OSError("getFile: no connection (TimeoutError)")
         if method == "getFile":
             return {"file_path": f"x/{data['file_id']}"}
         if self.refuse and self.refuse in str(data.get("text")):
@@ -509,6 +512,23 @@ def test_what_they_send_has_one_place_and_a_name(tmp_path: Path) -> None:
         assert "they sent contrato.pdf" in said[3] and "too big" in said[3]
         assert said[4:] == ["(voice: 5.oga)", "fim"] and (chat.voice / "5.oga").read_text() == "v.oga"
         assert "stranger" in chat.db.db.execute("SELECT what FROM door").fetchone()[0]
+
+    asyncio.run(life())
+
+
+def test_what_they_send_gets_here_though_a_connection_does_not_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(telegram, "INSIST", (0.0,) * 3)
+    chat = Chat(tmp_path)
+
+    async def life() -> None:
+        chat.shut = 2
+        heard = await chat.hear(came(1, voice={"file_id": "v.oga"}), came(2, text="aliás"), until=2)
+        assert heard == [("(voice: 1.oga)", "1"), ("aliás", "2")]  # and what came next still comes next
+        chat.shut = 99
+        heard = await chat.hear(came(3, voice={"file_id": "v.oga"}), until=3)
+        assert "did not get here: getFile: no connection" in heard[2][0]
 
     asyncio.run(life())
 

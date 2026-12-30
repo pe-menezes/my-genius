@@ -326,9 +326,8 @@ class Telegram:
             return ""
         name = re.sub(r"[^\w. ()-]", "_", Path(found.get("file_name") or "").name)[-120:].strip()
         try:
-            inner = (await self._call("getFile", {"file_id": found["file_id"]}))["file_path"]
-            data = await asyncio.to_thread(self._get, f"{API}/file/bot{self._token}/{inner}")
-        except OSError as error:  # they should hear about it, and Telegram hands over up to 20 MB
+            inner, data = await self._download(found["file_id"])
+        except (OSError, http.client.HTTPException) as error:  # Telegram hands over up to 20 MB
             return f"(they sent {name or 'something'}, and it did not get here: {error})"
         end = Path(inner).suffix
         if voice:
@@ -338,6 +337,20 @@ class Telegram:
         when = time.strftime("%Y-%m-%d", time.localtime(message.get("date") or time.time()))
         path = self._place(name or f"{when} {message['message_id']}{end}", data)
         return f"(file: ~/{self.files.name}/{path.relative_to(self.files)})"
+
+    async def _download(self, file_id: str) -> tuple[str, bytes]:
+        """Where it was, and what is in it. A connection does not open now and then, and the next one does."""
+        tries = 0
+        while True:
+            try:
+                inner = str((await self._call("getFile", {"file_id": file_id}))["file_path"])
+                return inner, await asyncio.to_thread(self._get, f"{API}/file/bot{self._token}/{inner}")
+            except (OSError, http.client.HTTPException) as error:
+                tries += 1
+                if tries == 3 or isinstance(error, Refused):
+                    raise
+                LOG.warning("a file did not get here, again in %ss: %s", INSIST[0], type(error).__name__)
+                await asyncio.sleep(INSIST[0])
 
     def hush(self) -> None:
         """What was heard is words by now, and words can be forgotten. The sound does not stay."""

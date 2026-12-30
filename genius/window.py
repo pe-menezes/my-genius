@@ -17,10 +17,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from genius.clock import Clock
-from genius.door import DIAL, outside
 from genius.http import Refused, answer, read_head
 from genius.sites import Sites, site_of
-from genius.wall import copy, opening
+from genius.wall import Pipe, copy, dial, opening
 
 LOG = logging.getLogger("window")
 WIDE, HIGH = (500, 1920), (400, 1920)  # what a screen may measure
@@ -30,7 +29,6 @@ DONE = (
     "with `playwright-cli state-load`, and look whether you are in."
 )
 CLOSED = "They closed the browser before they said that they were done."
-Pipe = tuple[asyncio.StreamReader, asyncio.StreamWriter]
 
 
 class Window:
@@ -47,6 +45,7 @@ class Window:
         self.folder, self.page, self.sites, self.clock = folder, page, sites, clock
         self.say, self.told, self.label = say, told, label
         self.url, self.state = "", dict[str, Any]()  # where the assistant asked them to go, and from what
+        self.exit = ""  # their own way out, as in `genius/wall.py`
         self.reroute: dict[str, str] = {}  # tests only: host -> address
         self._going: set[asyncio.Task[None]] = set()
 
@@ -117,9 +116,10 @@ class Window:
                     return writer.close()
                 try:
                     at = self.reroute.get(host, "").rpartition(":")
-                    up, out = await (asyncio.open_connection(at[0], int(at[2])) if at[0] else dial(host))
-                except Refused as no:
-                    writer.write(answer(no.status, no.text))
+                    to = asyncio.open_connection(at[0], int(at[2])) if at[0] else None
+                    up, out = await (to or dial(host, [(443, None)], [self.exit, ""] if self.exit else [""]))
+                except (OSError, Refused) as no:
+                    writer.write(answer(502, f"could not reach {host}: {no}"))
                     return writer.close()
                 writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
                 await writer.drain()
@@ -128,17 +128,6 @@ class Window:
             writer.close()
 
         return await opening(self.folder / "out.sock", go, 1 << 20)
-
-
-async def dial(host: str) -> Pipe:
-    last: OSError = OSError("nowhere to go")
-    for address in await outside(host, 443):
-        try:
-            async with asyncio.timeout(DIAL):
-                return await asyncio.open_connection(address, 443)
-        except OSError as error:
-            last = error
-    raise Refused(502, f"could not reach {host}") from last
 
 
 async def either(one: Awaitable[None], other: Awaitable[None]) -> None:

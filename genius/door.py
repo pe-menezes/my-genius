@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import gzip
-import ipaddress
 import json
 import logging
 import secrets
@@ -32,12 +31,12 @@ from genius.keys import Keys, Leak
 from genius.rules import LOOKS, Connector, Outcome, Read, Rules, Verdict, addresses, plain, value
 from genius.sites import Sites
 from genius.store import Store
-from genius.wall import copy, opening
+from genius.wall import copy, dial, opening
 
 LOG = logging.getLogger("door")
 OURS = {b"proxy-connection", b"proxy-authorization", b"connection", b"keep-alive", b"expect"}
 SIZED = {b"content-length", b"transfer-encoding"}
-SLOW, DIAL, GLANCE = 300, 8, 20  # seconds: a whole answer, one connection, a look at an account for a card
+SLOW, GLANCE = 300, 20  # seconds: a whole answer, and a look at an account for a card
 HOUR, DAY, FELL = 3600, 24 * 3600, "this service fell"
 GATHER = 1.5  # seconds with no other like it, and a card for many of them is complete
 MCP = "2026-07-28"
@@ -77,14 +76,6 @@ Mark = Callable[[sqlite3.Row], Coroutine[Any, Any, None]]
 Told = Callable[[str, bool], Awaitable[None]]  # and whether the person is there, with the finger on the card
 
 
-async def outside(host: str, port: int) -> list[str]:
-    """The addresses to dial. The computer cannot use the door to look around the inner network."""
-    found = await asyncio.get_running_loop().getaddrinfo(host, port, type=1)
-    if addresses := [str(at[0]) for *_, at in found if ipaddress.ip_address(at[0]).is_global]:
-        return addresses
-    raise Refused(403, "that address is inside the house")
-
-
 def tool_result(call: object, text: str) -> bytes:
     """Our word in the place of the account's. Marked as an error because the call did not go through,
     and because a tool that promises a shape for its answer has any other one thrown away."""
@@ -118,10 +109,12 @@ class Door:
         told: Told,
         *,
         zone: Callable[[], str] = lambda: "UTC",
+        exit: str = "",
         reroute: dict[str, str] | None = None,
     ) -> None:
         self.authority, self.keys, self.rules, self.sites, self.store = authority, keys, rules, sites, store
         self.show, self.mark, self.told, self.zone = show, mark, told, zone
+        self.exit = exit
         self.reroute = reroute or {}  # tests only: host -> http://address
         self.rules.looks = {
             c.name: set(json.loads(store.fact(f"looks {c.name}") or "[]")) for c in rules.connectors
@@ -493,21 +486,12 @@ class Door:
         if host in self.reroute:
             to = urlsplit(self.reroute[host])
             return await asyncio.open_connection(to.hostname, to.port, limit=HEAD)
-        ways: list[tuple[int, dict[str, Any]]] = [(port, {})]
-        safe = {"ssl": ssl.create_default_context(), "server_hostname": host}
-        if scheme == "https":
-            ways = [(port, safe)]
-        elif port == 80:  # few sites answer only there, and where this runs it may be closed
+        safe = ssl.create_default_context()
+        ways: list[tuple[int, ssl.SSLContext | None]] = [(port, safe if scheme == "https" else None)]
+        if scheme == "http" and port == 80:  # few sites answer only there, and here it may be closed
             ways.append((443, safe))
-        last: OSError = OSError("nowhere to go")
-        for address in await outside(host, port):
-            for number, how in ways:
-                try:
-                    async with asyncio.timeout(DIAL):
-                        return await asyncio.open_connection(address, number, limit=HEAD, **how)
-                except OSError as error:
-                    last = error
-        raise last
+        # Where they are signed in it goes out as they would, when they have a way of their own.
+        return await dial(host, ways, [self.exit, ""] if self.exit and self.sites.knows(host) else [""])
 
     async def _open(
         self, scheme: str, host: str, port: int, head: bytes, body: bytes, upgrade: bool

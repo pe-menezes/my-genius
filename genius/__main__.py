@@ -101,6 +101,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
         chat.mark,
         lambda text, there: link.tell("answer" if there else "event", text),
         zone=lambda: clock.zone,
+        exit=person.get("exit", ""),
         reroute=json.loads(os.environ.get("GENIUS_REROUTE", "{}")),
     )
 
@@ -123,6 +124,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
     # The folder of the browser is of its two sides, and the assistant's computer never sees it.
     hand = Path(os.environ.get("GENIUS_WINDOW", str(data / "window")))
     window = Window(hand, page and f"{page}/browser", sites, clock, chat.say, answered, words["window"])
+    window.exit = person.get("exit", "")
     window.reroute = json.loads(os.environ.get("GENIUS_REROUTE_WINDOW", "{}"))
     settings = Settings(person, words, store, door, moved)
     tools = Tools(chat, clock, files, door, link, moved, programs, window, accounts, settings)

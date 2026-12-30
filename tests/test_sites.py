@@ -10,7 +10,7 @@ from urllib.parse import quote_plus
 
 import pytest
 
-from genius import forms
+from genius import forms, wall
 from genius.keys import Keys, Leak, typed
 from genius.rules import Rules
 from genius.sites import Sites, site_of
@@ -244,3 +244,30 @@ def test_paying_is_theirs_and_with_nobody_to_look_nothing_goes(tmp_path: Path) -
         assert shop.world.got == [] and not shop.chat.cards()
 
     at_the_shop(tmp_path, life)
+
+
+def test_where_they_are_signed_in_it_goes_out_by_their_own_way(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = list[bytes]()
+
+    async def home(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        assert await reader.readexactly(3) == b"\5\1\0"
+        writer.write(b"\5\0")
+        asked.append(await reader.readexactly(10))
+        writer.write(b"\5\0\0\1" + bytes(6) + b"from home\n")
+        writer.close()
+
+    async def there(host: str, port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    async def life() -> None:
+        server = await asyncio.start_server(home, "127.0.0.1", 0)
+        exit = f"127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        reader, _ = await wall.dial("loja.com.br", [(443, None)], [exit, ""])
+        assert await reader.readline() == b"from home\n"
+        assert asked == [b"\5\1\0\1" + bytes([93, 184, 216, 34]) + (443).to_bytes(2)]
+        server.close()
+        with pytest.raises(OSError):  # their laptop is off, and nothing else was allowed
+            await wall.dial("loja.com.br", [(443, None)], [exit])
+
+    monkeypatch.setattr(wall, "outside", there)
+    asyncio.run(life())

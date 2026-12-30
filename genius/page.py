@@ -25,8 +25,8 @@ from genius.clock import Clock
 from genius.http import Refused, answer, fields, read_body, read_head
 from genius.rules import Connector
 from genius.sites import site_of
-from genius.wall import opening
-from genius.window import Pipe, Window, either
+from genius.wall import Pipe, opening
+from genius.window import Window, either
 
 LOG = logging.getLogger("page")
 STATIC = Path(__file__).parent / "static"

@@ -19,6 +19,7 @@ from genius.door import Door
 from genius.keys import Keys
 from genius.link import Link
 from genius.notes import Notes
+from genius.programs import Programs
 from genius.rules import Rules
 from genius.store import Store
 from genius.telegram import Telegram
@@ -57,7 +58,7 @@ async def rounds(link: Link, clock: Clock, hours: float) -> None:
         await asyncio.sleep(60)
 
 
-def lend(rules: Rules, keys: Keys, shared: Path, zone: str) -> None:
+def lend(rules: Rules, keys: Keys, programs: Programs, shared: Path, zone: str) -> None:
     """What the computer gets of each account that is linked: where it is, a fake key, and how to use it, in
     the shapes that every harness and every program reads."""
     servers: dict[str, Any] = {"genius": {"type": "http", "url": "http://127.0.0.1:7071/mcp"}}
@@ -65,7 +66,13 @@ def lend(rules: Rules, keys: Keys, shared: Path, zone: str) -> None:
     shutil.rmtree(skills, ignore_errors=True)
     skills.mkdir()
     for connector in rules.connectors:
-        if not (key := keys.named(connector.name)):
+        key = keys.named(connector.name)
+        if not (programs.linked(connector) if connector.program else key):
+            continue
+        if connector.skill:
+            (skills / connector.name).mkdir()
+            shutil.copy(connector.skill, skills / connector.name / "SKILL.md")
+        if not key:
             continue
         if connector.mcp:
             headers = {"Authorization": f"Bearer {key.fake}"}
@@ -74,9 +81,6 @@ def lend(rules: Rules, keys: Keys, shared: Path, zone: str) -> None:
             env[connector.env] = key.fake
         if "github.com" in connector.hosts:
             git += f"https://x-access-token:{key.fake}@github.com\n"
-        if connector.skill:
-            (skills / connector.name).mkdir()
-            shutil.copy(connector.skill, skills / connector.name / "SKILL.md")
     (shared / "git-credentials").write_text(git, encoding="utf-8")
     (shared / "env.json").write_text(json.dumps(env), encoding="utf-8")
     (shared / "mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
@@ -106,7 +110,8 @@ async def main() -> None:
 
     store = Store(data / "genius.db")
     clock = Clock(store, words, person["zone"])
-    lend(rules, keys, shared, clock.zone)
+    programs = Programs(rules.connectors, data, shared, files, lambda: clock.zone)
+    lend(rules, keys, programs, shared, clock.zone)
     chat = Telegram(os.environ["TELEGRAM_TOKEN"], person["code"], store, files, shared / "voice", words)
     link = Link(store, words, clock, chat.say)
     chat.told = lambda text: link.tell("said", text)
@@ -123,7 +128,7 @@ async def main() -> None:
     )
 
     async def moved() -> None:
-        lend(rules, keys, shared, clock.zone)
+        lend(rules, keys, programs, shared, clock.zone)
         await link.reopen()
 
     async def event(text: str) -> None:
@@ -133,7 +138,7 @@ async def main() -> None:
         await chat.say(text)
         await link.tell("rang", text)  # or it would not know what they are talking about
 
-    tools = Tools(store, clock, files, chat.say, chat.file, door.withdraw, link.fresh, moved)
+    tools = Tools(store, clock, files, chat.say, chat.file, door.withdraw, link.fresh, moved, programs)
     notes = Notes(Path(person.get("hub", data / "memory.git")))
 
     async def heard(text: str, came: str) -> None:
@@ -172,7 +177,8 @@ async def main() -> None:
         group.create_task(typing())
         group.create_task(tidy())
         group.create_task(clock.run(ring, lambda text: event(f"Alarm: {text}")))
-        group.create_task(news.run(door, event))
+        group.create_task(news.run(door, programs, event))
+        group.create_task(programs.run(moved))
         group.create_task(rounds(link, clock, float(person.get("round_hours", 3))))
 
 

@@ -101,6 +101,8 @@ class Connector:
     writes: Act = "ask"  # what is not a look, that no line above names, and that its key would open
     env: str = ""  # where the programs of the computer look for the key
     words: dict[str, str] = field(default_factory=dict)
+    program: tuple[str, ...] = ()  # the one that speaks to the account, when nothing else does
+    stays: tuple[str, ...] = ()  # the words that keep it listening
     code: Any = None  # connector.py
     skill: Path | None = None
 
@@ -138,6 +140,8 @@ class Connector:
             writes=raw.get("writes", "ask"),
             env=raw.get("env", ""),
             words=titles | raw.get("words", {}) | said.get("words", {}),
+            program=tuple(raw.get("program", {}).get("line", ())),
+            stays=tuple(raw.get("program", {}).get("stays", ())),
             code=program(folder / "connector.py"),
             skill=skill if skill.is_file() else None,
         )

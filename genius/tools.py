@@ -13,6 +13,7 @@ from typing import Any
 
 from genius.clock import Clock
 from genius.door import answer, fields, read_body, read_head
+from genius.programs import Programs
 from genius.store import Store
 from genius.wall import opening
 
@@ -108,10 +109,11 @@ class Tools:
         withdraw: Callable[[int], Awaitable[str]],
         fresh: Callable[[], Awaitable[None]],
         moved: Callable[[], Awaitable[None]],
+        programs: Programs,
     ) -> None:
         self.store, self.clock, self.files = store, clock, files.resolve()
         self.say, self.send_file, self.withdraw = say, send_file, withdraw
-        self.fresh, self.moved = fresh, moved
+        self.fresh, self.moved, self.programs = fresh, moved, programs
 
     async def serve(self, path: Path) -> asyncio.Server:
         return await opening(path, self._client, 256 * 1024)
@@ -144,7 +146,7 @@ class Tools:
         if method == "ping":
             return {"result": {}}
         if method == "tools/list":
-            return {"result": {"tools": TOOLS}}
+            return {"result": {"tools": TOOLS + self.programs.tools()}}
         if method == "tools/call":
             try:
                 text, bad = await self._call(params.get("name", ""), params.get("arguments") or {}), False
@@ -185,6 +187,8 @@ class Tools:
             return self.clock.list()
         if name == "cancel_alarm":
             return "Off." if self.store.cancel_alarm(int(given["id"])) else "There is no such alarm."
+        if (text := await self.programs.call(name, given)) is not None:
+            return text
         raise ValueError(f"no tool {name}")
 
     def _record(self, days: int) -> str:

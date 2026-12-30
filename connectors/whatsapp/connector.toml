@@ -1,0 +1,9 @@
+# WhatsApp, read by wacli (https://github.com/openclaw/wacli), that joins the account as one more device of the
+# person. It only listens: it shows nobody online, marks nothing as read, and there is no way to send from here.
+# To write to somebody, the text goes ready to the phone of the person, and who sends it is them.
+name = "whatsapp"
+hosts = []
+
+[program]
+line = ["wacli", "--store", "{home}"]
+stays = ["sync", "--follow", "--presence-mode", "quiet", "--refresh-contacts", "--max-reconnect", "0"]

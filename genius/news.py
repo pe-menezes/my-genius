@@ -12,6 +12,7 @@ from asyncio import sleep, timeout
 from collections.abc import Awaitable, Callable
 
 from genius.door import Door, Refused
+from genius.programs import Programs
 from genius.rules import Connector
 
 LOG = logging.getLogger("news")
@@ -21,10 +22,10 @@ YOURS = "(You changed something in this account a moment ago, so this may be you
 DOWN = "The account {name} does not answer: {why}. What depends on it waits. Tell them once, if they need it."
 
 
-async def look(connector: Connector, door: Door) -> list[str]:
+async def look(connector: Connector, door: Door, copy: str = "") -> list[str]:
     """What is new since the last look, one line each. The first look only finds out where it begins."""
     store, name = door.store, connector.name
-    words = connector.words | {"here": door.zone()}
+    words = connector.words | {"here": door.zone(), "copy": copy}
     try:
         async with timeout(LIMIT):
             lines, mark = await connector.code.news(
@@ -45,10 +46,11 @@ async def look(connector: Connector, door: Door) -> list[str]:
     return list(lines)
 
 
-async def run(door: Door, wake: Callable[[str], Awaitable[None]]) -> None:
+async def run(door: Door, programs: Programs, wake: Callable[[str], Awaitable[None]]) -> None:
     while True:
         for connector in door.rules.connectors:
-            linked = hasattr(connector.code, "news") and door.keys.named(connector.name)
-            if linked and (lines := await look(connector, door)):
+            key = programs.linked(connector) if connector.program else door.keys.named(connector.name)
+            linked = hasattr(connector.code, "news") and key
+            if linked and (lines := await look(connector, door, str(programs.copy(connector)))):
                 await wake(f"{connector.title}\n" + "\n".join(lines))
         await sleep(EVERY)

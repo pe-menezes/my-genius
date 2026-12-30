@@ -342,6 +342,9 @@ silence on events, and the same conversation after a restart.
 - **A site of theirs, with this code.** The shop and the electricity site were made up. An earlier trial of the
   same idea, by hand, was on a real one. A site that scrambles the password before it sends it, or that ties the
   sign in to one device, will want them in the browser each time.
+- **A site that serves only one country.** Where this runs is another one, and three of twenty-six that were
+  tried there did not open, though they open at the house of the person. The way out of that is in the branch
+  `their-own-exit`, and it is not decided.
 - **What is sent to a site where they are not signed in.** The reviewer does not see it. The assistant is told to
   ask first, and nothing else holds it.
 - **WhatsApp and GitHub with a real account.** What reads them was tried on made-up ones.

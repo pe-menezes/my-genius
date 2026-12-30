@@ -16,11 +16,12 @@ new account.
    person                    service                                 computer
   ┌────────┐   chat   ┌──────────────────────┐   socket files  ┌──────────────────────┐
   │Telegram│ ◄──────► │ link      telegram   │ ◄─────────────► │ agent ─► harness     │
-  └────────┘   cards  │ clock     tools      │                 │ hear     projects    │
-                      │ keys      store      │   the only way  │ browser  terminal    │
-                      │ door ◄───────────────┼──── out ─────── │                      │
-  ┌────────┐          └──────────┬───────────┘                 │ the memory           │
-  │ laptop │ ◄── notes, files ───┼────────────────────────────►│ the shared folder    │
+  └────────┘   cards  │ clock     news       │                 │ hear     projects    │
+  ┌────────┐          │ keys      accounts   │   the only way  │ browser  terminal    │
+  │ pages  │ ◄─ front │ sites     store      │                 │                      │
+  └────────┘          │ door ◄───────────────┼──── out ─────── │ the memory           │
+  ┌────────┐          └──────────┬───────────┘                 │ the shared folder    │
+  │ laptop │ ◄── notes, files ───┼────────────────────────────►│                      │
   └────────┘                     ▼                             └──────────────────────┘
                  sites, Gmail, Calendar, GitHub, the model       no key, and no network
 ```
@@ -33,7 +34,9 @@ an inner one: what it can reach are a few socket files, and each of them is a do
 **The service** (`genius/`) has the keys, the chat and the door. It never runs anything the assistant
 wrote, and it treats all that comes from the computer as something a stranger could have said.
 
-One pair per person. Two people never share a computer, a key or a database.
+One pair per person. Two people never share a computer, a key or a database. Two small containers go with the
+pair, each with no network and meeting the service in a folder of its own: the *reviewer*, that looks at what
+goes to a site where the person is signed in, and the *window*, the browser that they take in their hand.
 
 ## One conversation
 
@@ -120,36 +123,63 @@ no key leaves, and that nothing a connector marks goes out without a yes.
 
 ## Connectors
 
-A connector is a folder: `connector.toml` says where the account lives and what is free, and `SKILL.md`, when
-there is something to teach, says how to use it. The Genius knows this shape and has no line of code about
-any account. Take the folder away and the account is gone, with all that came with it.
+A connector is a folder. `connector.toml` says where the account lives and what is free, with lists. When lists
+are not enough, `connector.py` says what a call is about. `words/` has what the person reads, in each language,
+and `SKILL.md` teaches the assistant to use the account. The Genius knows this shape and has no line of code
+about any account. Take the folder away and the account is gone, with all that came with it.
 
 - **Accounts with an MCP server** (Gmail and Calendar have official ones) are used by the harness directly, as
-  it uses any other. The rule names the tools that are free. **A tool nobody ruled waits for the yes**, so a
-  power that appeared yesterday never starts free. A call that the card could not show, like sending a draft
-  by its number, is refused with the way to do it in the open.
+  it uses any other. **What the account itself says that only looks is free**, also the tool that appears
+  tomorrow. Any other one waits for the yes until the connector says otherwise, and so does whatever the key
+  would open beside the tools. A call that the card could not show, like sending a draft by its number, is
+  refused with the way to do it in the open.
+- **What a call is about.** `see` in `connector.py` runs in the service, with the key, and may look at the
+  account: which message an id is, whether this event has guests. It frees a call, stops it, or puts words in
+  the place of a number on the card. So "dentist on Thursday at ten" goes at once, the same with a guest waits,
+  and the card of an e-mail in the trash says who wrote it and about what. What it cannot read is not done.
+- **Twenty of a kind are one card** (`together`), and each of them is on it. After the yes each one is looked at
+  again, and what is not as they saw it is not done.
 - **The habits of an account are its connector's.** Which arguments say who gets it (`who`), how Gmail takes a
   yes when it asks again (`tools.confirm`), and that it rewrites the links of a plain text, so the same words go
   as HTML (`tools.html`).
 - **An account that signs in** keeps in the service what renews its key. The door asks for the next one a
   little before the old one ends, and the computer goes on with the same fake.
-- **Accounts with a plain API** (GitHub) are ruled by address. Cloning, branches and pull requests are free;
-  what reaches the main branch waits.
+- **Accounts with a plain API** (GitHub) are ruled by address. Cloning, branches and pull requests in what is
+  theirs are free. The main branch, tags, a merge and what is of others wait.
+- **An account that only speaks through a program** (WhatsApp, `genius/programs.py`) has it running in the
+  service, beside the keys, because what it keeps opens the account. The computer gets a copy of what there is
+  to read, with a search, and there is no way to send. To write to somebody, the text goes ready to the phone of
+  the person, and who sends it is them.
 - **The brake is never the connector's.** It says what each action is, the service decides. A connector that
   could release itself would be a way around the person.
 - **A connector of one person lives outside**, in the repository of the program it speaks to, and is only
   installed here.
 
-**Events** are how a connector wakes the assistant: a message arrived, an expense nobody could classify.
-Plain code asks the account now and then and only wakes the harness when there is something new. The
-[Events extension of MCP](https://modelcontextprotocol.io/extensions/events/overview) is the shape to follow.
-*Not built yet.*
+## It speaks first
+
+Nobody has to ask. Three things wake it, and none of them is an order to speak: it looks, and most of the time
+it ends the turn with nothing said.
+
+- **News** (`genius/news.py`). Plain code asks each account every five minutes, the connector says what is new
+  there, and the model only hears when there is something. The first look only finds out where to begin. An
+  account that does not answer is told once a day.
+- **Rounds.** Every few hours of the day it looks at everything at once, because the best of what it has to say
+  is in two places: a charge in the finance program, and the note that says it was cancelled.
+- **The night.** At four it reads the talks of the day, puts its notes in order, and the conversation begins
+  again from them. After that the copy of everything is sealed (`deploy/backup.sh`).
+
+What reaches the person without a model, like a reminder, is told to it with the next thing they say, so that
+"done" is understood. What it should say and what it should let go is taught in `computer/HOUSE.md`, in the
+words that one would use with a person, and what each person likes goes to their memory.
 
 ## The clock
 
-An alarm has two kinds. `remind` sends its text at the minute, without a model. `wake_me` wakes the assistant
-with a note, and it decides whether to speak. It leaves the clock only after it got there: with the chat down
-it waits, and a late one says what time it was for.
+`remind` sends its text at the minute, without a model. `wake_me` wakes the assistant with a note, and it
+decides whether to speak. Both repeat, by the same rule that a calendar uses (RRULE), at the hour of the wall
+where the person is: `zone` moves them all. A reminder may insist until they say that it is done. It leaves the
+clock only after it got there: with the chat down it waits, a late one says what time it was for, and one that
+has come many times asks whether it still makes sense. What they have to do is not here. It is a note of the
+memory, that the assistant keeps, like a person would.
 
 ## The voice
 
@@ -202,12 +232,42 @@ its copy in step by itself (`deploy/laptop.sh`), through the same way in as the 
 of the computer. It was a link once, `find` does not walk into a link, and the assistant said that a file they
 had sent did not exist.
 
+## The sites where they are signed in
+
+The browser of the assistant goes out by the door like everything else. What a site knows the person by is as
+good as a key, so it stays in the door (`genius/sites.py`): a cookie that no page can read, a token that the page
+keeps, a password that they gave. The browser has a fake of each. The fake of a token still says whose it is,
+because the page reads that, and only its signature opens nothing. Everything works in it, also a program that
+downloads twelve bills at once, and none of it is worth stealing.
+
+Looking is free there. What is not a look goes to the **reviewer** (`computer/review.py`): another model, that
+sees this one request and says whether it only looks, whether it acts for the person, or whether it pays. A
+rule by words would not do. On a real site, to download a bill and to pay it by card are the same request to the
+same address, and only a code inside tells them apart. So the door reads, in the page that the site itself gave,
+the name of the button that has that code (`genius/forms.py`), and what is written beside it. That goes to the
+reviewer, and to the card. What it let go is not asked about again. With nobody to look, nothing goes.
+
+**Paying is theirs**, and there is no yes for it. The assistant leaves it ready and hands them the browser.
+
 ## The person's hands
 
-For a first sign in, a proof of not being a robot or a payment, the person takes the browser: a separate one,
-beside the service, seen from the phone. What is typed there never enters the assistant's computer. When they
-are done, the door keeps the real cookie and the assistant goes on with a fake. *Not built yet; the swap was
-proven on a real site, by hand.*
+For a first sign in, a proof of being a person or a payment, they get a button in the chat. It opens a browser
+on their phone (`window/`): a plain Chromium in a container of its own, with a screen that goes to a page of
+theirs, and with a way out that is not the assistant's. What they type there never passes by it. It begins where
+the assistant stopped, with the same cart. When they are done, what the sites gave stays in the door, and the
+assistant goes on from there with the fake.
+
+## Their pages, and the front
+
+`genius/page.py` has three pages: the accounts, with the way to link each one, the browser, and the record of
+what went out. A key that they paste is tried at once, stays only if it opens the account, and no page ever shows
+it again. The service only answers them on a socket file. What stands on the internet is the front
+(`front/front.py`), one for all the people of a server. Cloudflare Access asks who they are, the front checks
+its signature, and passes one request to the page of that person and to no other. It has no key.
+
+The assistant answers the same in the chat: `record` for what went out, `how_things_are` for the model, the
+accounts, what waits and what it all costs. `change` changes the model or the rounds, with a card. When the
+settings are broken it does not guess: it says so in the chat and stops, and what they write waits there.
 
 ## What is proven
 
@@ -241,6 +301,27 @@ saying no, in the name of the person, to what Gmail asked. On the server came ot
 that is born dead and was waited for a minute, words heard in the silence, a minute lost over a quiet second, a
 folder that looked empty, and an answer to nobody after a restart.
 
+On 30 December, with the real model, the real memory and accounts made for testing. The chat was a fake one, except
+in the last line, and so were the shop and the electricity site, with real sign ins.
+
+| Asked, or what happened | What it did |
+|---|---|
+| "Dentist on Thursday at ten", and then with a guest | the first at once, saying what it clashed with, and the second only after the yes |
+| Three old e-mails to the trash | one card that names the three |
+| An e-mail that nobody answered on the card for a day | it became a draft, and it said so |
+| A clinic writes that an exam needs fasting before the 8th; a shop writes about a sale | it spoke of the first, and not of the second |
+| A gym charges, and an old note says that it was cancelled | it put the two together, with the message to the gym ready |
+| "What did you look at and did not tell me?" | it answered from what it had looked at |
+| "How are my orders?", in a shop that wants a sign in | the browser went to the phone, they signed in, and it told the orders. The true cookie was in no file of its computer |
+| "Send me the bill of the coffee maker", "cancel the lamp" | the first at once, the second with a card that says "Cancel order" and which one |
+| "Buy a paper filter" | it filled the cart and handed them the browser, there, to pay |
+| A bill on a site that keeps the sign in inside the page, with a password that they gave | it signed in with the fake one and told how much |
+| The site of a museum, that asks for a proof of being a person | it did not try to pass for one, and handed it to them |
+| Four in the morning, with the real bot | it wrote down how a proposal stood, saw that two documents disagree about the deadline, and set itself to ask on Monday |
+
+The reviewer saw 27 kinds of request that real pages make by themselves, 14 that act for the person, three common
+ones and the buttons of a real electricity site. It was right in the 48, in a second and a half each.
+
 **By old conversations.** An earlier assistant had a set of conversations it had to pass. The ones about the
 memory, the files, the voice and the way it talks ran again here, with the real model and the real engine, a
 fake chat, and a second computer in the place of the laptop: twenty-five lessons in one of them, with corrections
@@ -258,14 +339,17 @@ silence on events, and the same conversation after a restart.
 
 ## What is not
 
-- **Gmail asking about somebody else.** The real one has only asked about what was on the card. The copy that
-  changes places and the answer about another call were made up, in `tests/test_genius.py`.
+- **A site of theirs, with this code.** The shop and the electricity site were made up. An earlier trial of the
+  same idea, by hand, was on a real one. A site that scrambles the password before it sends it, or that ties the
+  sign in to one device, will want them in the browser each time.
+- **What is sent to a site where they are not signed in.** The reviewer does not see it. The assistant is told to
+  ask first, and nothing else holds it.
+- **WhatsApp and GitHub with a real account.** What reads them was tried on made-up ones.
+- **The front with somebody at the other side of Cloudflare.** Its keys were fetched, and the tokens were made up.
 - **The harness with every permission.** So far it runs with a list of allowed tools.
 - **A real voice.** The ones it heard were made by a program.
-- **Days of use.**
-- **A reboot of the server.** What was tried is each side falling, and the whole container engine with it.
-- **Signing in to Google from the chat.** The key used here came from an earlier sign in.
-- **The browser through the door.** It worked in an earlier trial, not with this code.
+- **Days of use**, and with them how much to speak, that only the person can tell.
+- **1Password.** A password is typed in the page of the accounts for now.
 - **Codex and OpenCode.**
 - **Escaping the container.** Nobody tried. A stronger wall (gVisor or a small virtual machine) fits in the
   same place.
@@ -275,7 +359,7 @@ silence on events, and the same conversation after a restart.
 
 1. Done: one person, one chat, a real model and Gmail. Requests that nobody planned for.
 2. Done: the server, with voice notes, the memory and one folder of files.
-3. The accounts, complete: Gmail, Calendar, the person's finance program and GitHub, so that it can develop software.
-4. It speaks first: events from the accounts and from WhatsApp, repeating reminders and to-dos.
-5. The browser in the person's hand, passwords, the sites with a sign in, and the panel.
+3. Done: the accounts, complete: Gmail, Calendar, the person's finance program and GitHub.
+4. Done: it speaks first, with events from the accounts and from WhatsApp, repeating reminders and to-dos.
+5. Done: the browser in the person's hand, passwords, the sites with a sign in, and their pages.
 6. The move from the old assistant, with the backup. The second harness comes after.

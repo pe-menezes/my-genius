@@ -18,9 +18,11 @@ piece stays out. How it all fits is in [docs/architecture.md](docs/architecture.
 
 ## State
 
-It runs on a server for one test account: the chat, voice notes, the memory, one folder of files shared
-with the laptop, the door, the keys, requests for the ok and the clock. What is proven and what is not is
-written, line by line, at the end of the architecture.
+It runs on a server for one test account. The chat and voice notes, the memory, one folder of files shared with
+the laptop, Gmail, Calendar, a finance program and the sites where the person is signed in. It speaks first when
+something matters, keeps the to-dos and the reminders, and puts its notes in order at night. What waits for a yes
+goes on a card in the chat, and three pages have the accounts, the browser that the person takes in their hand,
+and the record. What is proven and what is not is written, line by line, at the end of the architecture.
 
 ## Try it
 

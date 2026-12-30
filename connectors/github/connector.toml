@@ -45,3 +45,9 @@ method = "DELETE"
 path = "^/"
 act = "ask"
 title = "delete"
+
+# How the person links it: they make a key on that page, that comes already filled in, and paste it.
+[link]
+way = "key"
+page = "https://github.com/settings/personal-access-tokens/new?name=Genius&expires_in=366&contents=write&pull_requests=write&issues=write&workflows=write&actions=read"
+try = "GET https://api.github.com/user"

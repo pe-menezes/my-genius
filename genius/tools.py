@@ -11,11 +11,16 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from genius.accounts import Accounts
 from genius.clock import Clock
-from genius.door import answer, fields, read_body, read_head
+from genius.door import Door
+from genius.http import answer, fields, read_body, read_head
+from genius.link import Link
 from genius.programs import Programs
-from genius.store import Store
+from genius.settings import Settings
+from genius.telegram import Telegram
 from genius.wall import opening
+from genius.window import Window
 
 LOG = logging.getLogger("tools")
 TEXT = {"type": "string"}
@@ -82,6 +87,32 @@ TOOLS = [
         "was said in it stays in your memory.",
         {},
     ),
+    tool(
+        "browser_to_them",
+        "Put a browser in their hand, on their phone, at this page: to sign in, to prove that they are a "
+        "person, or to pay. It is not yours, and you see nothing of what they do in it. They get `why` in "
+        "the chat with a button, and you are told when they are done.",
+        {"url": TEXT, "why": TEXT | {"description": "What to do there, in a few words to them"}},
+        {
+            "state": TEXT
+            | {
+                "description": "To go on from where you stopped, like a cart that is ready: the file that "
+                "`playwright-cli state-save` made, in the folder that you share"
+            }
+        },
+    ),
+    tool(
+        "how_things_are",
+        "How things stand with you, for when they ask, or when an account or a site does not work: the model "
+        "that you are, which accounts are linked and which do not answer, the sites where you go in as them, "
+        "what waits for their yes, what may be changed, how long they wait for you and what you cost.",
+        {},
+    ),
+    tool(
+        "change",
+        "Change something of you that they asked to change, as `how_things_are` lists it. They get a card.",
+        {"what": TEXT, "to": {"description": "The new value"}},
+    ),
     tool("alarms", "What is set on the clock.", {}),
     tool("cancel_alarm", "Take one off the clock, for good.", {"id": {"type": "integer"}}),
     tool(
@@ -101,19 +132,20 @@ TOOLS = [
 class Tools:
     def __init__(
         self,
-        store: Store,
+        chat: Telegram,
         clock: Clock,
         files: Path,
-        say: Callable[[str, str, str], Awaitable[None]],
-        send_file: Callable[[Path, str], Awaitable[None]],
-        withdraw: Callable[[int], Awaitable[str]],
-        fresh: Callable[[], Awaitable[None]],
+        door: Door,
+        link: Link,
         moved: Callable[[], Awaitable[None]],
         programs: Programs,
+        window: Window,
+        accounts: Accounts,
+        settings: Settings,
     ) -> None:
-        self.store, self.clock, self.files = store, clock, files.resolve()
-        self.say, self.send_file, self.withdraw = say, send_file, withdraw
-        self.fresh, self.moved, self.programs = fresh, moved, programs
+        self.chat, self.clock, self.store, self.files = chat, clock, clock.store, files.resolve()
+        self.door, self.link, self.moved, self.programs = door, link, moved, programs
+        self.window, self.accounts, self.settings = window, accounts, settings
 
     async def serve(self, path: Path) -> asyncio.Server:
         return await opening(path, self._client, 256 * 1024)
@@ -157,14 +189,10 @@ class Tools:
 
     async def _call(self, name: str, given: dict[str, Any]) -> str:
         if name == "say":
-            await self.say(given["text"], given.get("link", ""), given.get("label", ""))
+            await self.chat.say(given["text"], given.get("link", ""), given.get("label", ""))
             return "Said."
         if name == "send_file":
-            asked = re.sub(rf"^(~|/home/\w+)/{re.escape(self.files.name)}/", "", given["path"])
-            path = (self.files / asked).resolve()
-            if not path.is_relative_to(self.files) or not path.is_file():
-                raise ValueError(f"there is no {asked} in ~/{self.files.name}. Put it there first")
-            await self.send_file(path, given.get("caption", ""))
+            await self.chat.file(self._shared(given["path"]), given.get("caption", ""))
             return "Sent."
         if name in ("remind", "wake_me"):
             mode, text = ("say", given["text"]) if name == "remind" else ("wake", given["why"])
@@ -177,12 +205,24 @@ class Tools:
             await self.moved()
             return told
         if name == "withdraw":
-            return await self.withdraw(int(given["request"]))
+            return await self.door.withdraw(int(given["request"]))
         if name == "record":
-            return self._record(int(given.get("days") or 1))
+            lines = self.record(int(given.get("days") or 1))
+            return "\n".join(f"{at} {text}" for at, text in lines) or "Nothing went out."
         if name == "new_conversation":
-            await self.fresh()
+            await self.link.fresh()
             return "It begins after this turn. Answer them first."
+        if name == "browser_to_them":
+            state, kept = {}, self._shared(given["state"]) if given.get("state") else None
+            if kept:
+                state = json.loads(kept.read_text(encoding="utf-8"))
+                kept.unlink()  # it was only for this, and that folder is theirs too
+            return await self.window.give(given["url"], given["why"], state)
+        if name == "how_things_are":
+            return self._how()
+        if name == "change":
+            held = self.settings.ask(given["what"], given["to"])
+            return f"Held as request {held}. It changes with their yes on the card, from their next message."
         if name == "alarms":
             return self.clock.list()
         if name == "cancel_alarm":
@@ -191,7 +231,33 @@ class Tools:
             return text
         raise ValueError(f"no tool {name}")
 
-    def _record(self, days: int) -> str:
+    def _shared(self, path: str) -> Path:
+        """A file of the folder that the two share, by any of the names that it may have."""
+        asked = re.sub(rf"^(~|/home/\w+)/{re.escape(self.files.name)}/", "", path)
+        found = (self.files / asked).resolve()
+        if not found.is_relative_to(self.files) or not found.is_file():
+            raise ValueError(f"there is no {asked} in ~/{self.files.name}. Put it there first")
+        return found
+
+    def _how(self) -> str:
+        accounts, settings, store = self.accounts, self.settings, self.store
+        lines = [f"You: {json.dumps(settings.now())}. They may change it to {json.dumps(settings.may)}"]
+        lines += [f"Now: {self.clock.both(time.time())}"]
+        for connector in accounts.rules.connectors:
+            state = accounts.down(connector) if accounts.linked(connector) else "not linked"
+            lines.append(f"Account {connector.title}: {state or 'linked'}")
+        for site, how in self.window.sites.ways("signed in", "with a password that they gave"):
+            lines.append(f"Site {site}: {how}, in /shared/sites")
+        lines += [f"Waiting for their yes: request {row['id']}, {row['title']}" for row in store.waiting()]
+        lines += [f"To link an account, or change its key: {accounts.page}"] * bool(accounts.page)
+        for row in store.turns(time.time() - 7 * 24 * 3600):
+            waited = f", {row['waited']:.0f} s until your first word" if row["waited"] else ""
+            cost = f"US$ {row['cost']:.2f} at list price"
+            lines.append(f"In 7 days, {row['many']} turns from the {row['origin']}{waited}, {cost}")
+        return "\n".join(lines)
+
+    def record(self, days: int) -> list[tuple[str, str]]:
+        """What went out in their name, and what they answered, each with its hour."""
         asked, went = self.store.record(time.time() - days * 24 * 3600)
         lines = [
             (
@@ -204,4 +270,4 @@ class Tools:
             (row["at"], f"by itself, answered {row['status']}: {row['keys']}, {row['method']} {row['path']}")
             for row in went
         ]
-        return "\n".join(f"{self.clock.told(at)} {text}" for at, text in sorted(lines)) or "Nothing went out."
+        return [(self.clock.told(at), text) for at, text in sorted(lines)]

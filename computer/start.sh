@@ -12,6 +12,10 @@ export NODE_EXTRA_CA_CERTS=/shared/ca/ca.pem SSL_CERT_FILE=$HOME/.ca.pem REQUEST
 export HTTPS_PROXY=http://127.0.0.1:8080 HTTP_PROXY=http://127.0.0.1:8080 NO_PROXY=localhost,127.0.0.1
 export https_proxy=$HTTPS_PROXY http_proxy=$HTTP_PROXY no_proxy=$NO_PROXY
 export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 # one memory, and it is the person's
+# The browser does not read any of that. It has its own way to be told, whoever opens it.
+sed '/-----/d' /shared/ca/ca.pem | tr -d '\n' | jq -R '{CACertificates: [.], ProxyMode: "fixed_servers",
+  ProxyServer: "http://127.0.0.1:8080", ProxyBypassList: "localhost;127.0.0.1"}' > "$HOME/.chromium.json"
+export PLAYWRIGHT_MCP_EXECUTABLE_PATH=/usr/bin/chromium PLAYWRIGHT_MCP_SANDBOX=${GENIUS_SANDBOX:-true}
 # It installs what it misses, and that lasts, in its own home.
 export NPM_CONFIG_PREFIX=$HOME/.local PIP_USER=1 PIP_BREAK_SYSTEM_PACKAGES=1 PATH=$HOME/.local/bin:$PATH
 git config --global credential.helper "store --file /shared/git-credentials"
@@ -20,7 +24,6 @@ export GENIUS_LANGUAGE PATH=/opt/computer/bin:$PATH
 
 files=$(name files) talks=$(name talks) forgot=$(name forgot) tasks=$(name tasks) memory=$HOME/Genius
 mkdir -p "$memory/.claude" "$HOME/.claude"
-rm -rf "$HOME/.claude/skills" && ln -s /shared/skills "$HOME/.claude/skills" # how to use each account
 export GENIUS_FILES=$HOME/$files
 [ -d "$GENIUS_FILES" ] || { echo "$GENIUS_FILES is not mounted, and it is the folder that they share" >&2; exit 1; }
 sed -e "s|~/FILES|~/$files|" -e "s|TALKS/|$talks/|" -e "s|FORGOT|$forgot|" \

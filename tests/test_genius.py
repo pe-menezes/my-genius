@@ -19,6 +19,7 @@ from genius.ca import Authority
 from genius.door import Door
 from genius.keys import Keys, Leak
 from genius.rules import Rules
+from genius.sites import Sites
 from genius.store import Store
 from genius.telegram import Refused, Telegram, dressed, length, pieces
 
@@ -407,8 +408,18 @@ class House:
             self.told.append(text)
             self.there.append(there)
 
-        authority, chat = Authority(tmp_path, tmp_path / "ca"), self.chat
-        self.door = Door(authority, self.keys, rules, self.store, chat.show, chat.mark, told, zone=self.zone)
+        self.sites = Sites(self.keys, tmp_path, tmp_path / "ask.sock", WORDS)
+        self.door = Door(
+            Authority(tmp_path, tmp_path / "ca"),
+            self.keys,
+            rules,
+            self.sites,
+            self.store,
+            self.chat.show,
+            self.chat.mark,
+            told,
+            zone=self.zone,
+        )
 
     @staticmethod
     def zone() -> str:
@@ -438,13 +449,16 @@ class House:
         await self.door.serve(self.wall)
 
     async def post(self, host: str, body: bytes, path: str = "/mcp") -> bytes:
+        return await self.send(host, "POST", path, f"Authorization: Bearer {self.fake}", body)
+
+    async def send(self, host: str, method: str, path: str, head: str, body: bytes) -> bytes:
         reader, writer = await asyncio.open_unix_connection(self.wall)
         writer.write(f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
         assert b"200" in await reader.readuntil(b"\r\n\r\n")
         await writer.start_tls(
             ssl.create_default_context(cafile=self.tmp / "ca/ca.pem"), server_hostname=host
         )
-        top = f"POST {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {self.fake}\r\n"
+        top = f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n{head}\r\n"
         writer.write(f"{top}Content-Length: {len(body)}\r\n\r\n".encode() + body)
         try:
             return await reader.read()

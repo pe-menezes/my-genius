@@ -1,0 +1,355 @@
+"""The pages of the person: their accounts, the browser that they take in their hand, and what went out.
+
+Whoever reaches this socket file is them: a front (`front/front.py`) stands on the internet and knows who is
+asking. No page has a key in it, not even one that they have just typed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import logging
+import re
+import socket
+import struct
+import time
+from contextlib import suppress
+from html import escape
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from genius.accounts import Accounts
+from genius.clock import Clock
+from genius.http import Refused, answer, fields, read_body, read_head
+from genius.rules import Connector
+from genius.sites import site_of
+from genius.wall import opening
+from genius.window import Pipe, Window, either
+
+LOG = logging.getLogger("page")
+STATIC = Path(__file__).parent / "static"
+KINDS = {".js": "text/javascript", ".css": "text/css"}
+RULES = (
+    "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; "
+    "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+)
+GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # of every WebSocket
+MOST, PING = 1 << 20, 25  # of one message of the page, and seconds between two signs of life
+BAR, TOOLS = 56, 60  # what the page itself takes of the screen, as `page.css` says
+WEEK = 7 * 24 * 3600
+
+
+# The parts of noVNC, said at once: found one by one, they would take a while to come.
+LOADED = "".join(
+    f'<link rel="modulepreload" href="/me/static/{path.relative_to(STATIC)}">'
+    for path in sorted(STATIC.glob("novnc/**/*.js"))
+)
+
+
+def e(text: object) -> str:
+    return escape(str(text))
+
+
+class Page:
+    def __init__(
+        self, accounts: Accounts, window: Window, clock: Clock, words: dict[str, Any], lang: str
+    ) -> None:
+        self.accounts, self.window, self.clock, self.store = accounts, window, clock, clock.store
+        self.words, self.t, self.lang = words, words["pages"], lang
+
+    async def serve(self, path: Path, user: int | None = None) -> asyncio.Server:
+        """Only for the user that the front runs as, when it is another one."""
+
+        async def client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            if user is None or caller(writer) == user:
+                with suppress(ConnectionError, ValueError, asyncio.IncompleteReadError):
+                    await self._client(reader, writer)
+            writer.close()
+
+        return await opening(path, client, 256 * 1024)
+
+    async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if (head := await read_head(reader)) is None:
+            return
+        method, target, _ = head.split(b"\r\n", 1)[0].decode("latin1").split(" ", 2)
+        given, url = fields(head), urlsplit(target)
+        ours = given.get(b"origin", b"").split(b"://")[-1] == given.get(
+            b"host"
+        )  # and not another site's form
+        if url.path == "/me/browser/live" and ours:
+            await self._live(reader, writer, given.get(b"sec-websocket-key", b"").decode())
+            return
+        try:
+            if method == "POST" and not ours:
+                raise Refused(403, "not from here")
+            body = (await read_body(reader, given)).decode() if method == "POST" else ""
+            form = {name: values[0] for name, values in parse_qs(body or url.query).items()}
+            writer.write(await self._reply(method, url.path, form))
+        except Refused as no:
+            writer.write(answer(no.status, no.text))
+        await writer.drain()
+
+    async def _reply(self, method: str, path: str, form: dict[str, str]) -> bytes:
+        if found := re.fullmatch(r"/me/static/([\w./-]+)", path):
+            return self._file(found[1])
+        if path == "/connectors/google/callback":  # they said no there, or it is done
+            if "code" in form:
+                await self.accounts.back_from(form.get("state", ""), form["code"])
+            return self._go("/me")
+        if path == "/me/browser":
+            return self._window(await self.window.is_open())
+        if path == "/me/record":
+            return self._record()
+        if path == "/me":
+            return self._accounts(form.get("said", ""))
+        if method == "POST":
+            return await self._do(path, form)
+        raise Refused(404, "there is nothing here")
+
+    async def _do(self, path: str, form: dict[str, str]) -> bytes:
+        accounts, name = self.accounts, form.get("account", "")
+        if path == "/me/browser/open":
+            said = await self.window.open(int(form.get("width", 0)), int(form.get("height", 0)))
+            return self._go("/me/browser" if said else "/me?said=unopened")
+        if path == "/me/browser/close":
+            self.window.done()
+            return self._go("/me?said=browsed")
+        if path == "/me/key":
+            why = await accounts.key(name, form.get("key", ""))
+            return self._go(f"/me?said={'refused' if why else 'linked'}")
+        if path == "/me/sign-in":
+            return self._go(accounts.sign_in(name))
+        if path == "/me/pair":
+            accounts.pair(name, form.get("phone", ""))
+            return self._go("/me?said=pairing")
+        if path == "/me/unlink":
+            await accounts.unlink(name)
+            return self._go("/me?said=unlinked")
+        if path == "/me/login":
+            host = urlsplit(form["url"] if "//" in form["url"] else f"https://{form['url']}").hostname or ""
+            if "." not in host or not form.get("password"):
+                return self._go("/me?said=incomplete")
+            self.window.sites.login(site_of(host), form.get("user", ""), form["password"])
+            return self._go("/me?said=kept")
+        if path == "/me/leave":
+            self.window.sites.leave(form["site"])
+            return self._go("/me?said=left")
+        raise Refused(404, "there is nothing here")
+
+    # What they see
+    def _go(self, where: str) -> bytes:
+        extra = f"Location: {where}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n"
+        return answer(303, "", extra=extra)
+
+    def _file(self, name: str) -> bytes:
+        path = (STATIC / name).resolve()
+        if not path.is_relative_to(STATIC) or path.suffix not in KINDS or not path.is_file():
+            raise Refused(404, "there is nothing here")
+        kept = "Cache-Control: private, max-age=3600\r\n"
+        return answer(200, path.read_text(encoding="utf-8"), f"{KINDS[path.suffix]}; charset=utf-8", kept)
+
+    def _html(self, title: str, body: str, *, script: bool = False, kind: str = "") -> bytes:
+        code = f'<script type="module" src="/me/static/browser.js"></script>{LOADED}' if script else ""
+        page = (
+            f'<!doctype html><html lang="{self.lang}"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+            f'<title>{e(title)}</title><link rel="stylesheet" href="/me/static/page.css">{code}</head>'
+            f'<body class="{kind}">{body}</body></html>'
+        )
+        extra = f"Content-Security-Policy: {RULES} https://accounts.google.com\r\nCache-Control: no-store\r\n"
+        extra += "Referrer-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\n"
+        return answer(200, page, "text/html; charset=utf-8", extra)
+
+    def _body(self, at: str, title: str, lead: str, inside: str) -> str:
+        links = (("/me", "accounts"), ("/me/browser", "browser"), ("/me/record", "record"))
+        here = ' aria-current="page"'
+        nav = "".join(f'<a href="{to}"{here if to == at else ""}>{e(self.t[w])}</a>' for to, w in links)
+        return f'<nav>{nav}</nav><main><h1>{e(title)}</h1><p class="lead">{e(lead)}</p>{inside}</main>'
+
+    def _form(self, path: str, label: str, inside: str = "", kind: str = "", **hidden: str) -> str:
+        kept = "".join(f'<input type="hidden" name="{e(n)}" value="{e(v)}">' for n, v in hidden.items())
+        button = f'<button class="{kind}">{e(label)}</button>'
+        return f'<form method="post" action="{path}">{kept}{inside}{button}</form>'
+
+    def _field(self, name: str, label: str, kind: str = "text", hint: str = "") -> str:
+        quiet = 'autocomplete="off" autocapitalize="off" spellcheck="false" required'
+        return f'<label>{e(label)}<input name="{name}" type="{kind}" placeholder="{e(hint)}" {quiet}></label>'
+
+    def _accounts(self, said: str) -> bytes:
+        t, sites = self.t, self.window.sites
+        notice = f'<p class="said" role="status">{e(t[f"said_{said}"])}</p>' if f"said_{said}" in t else ""
+        cards = "".join(self._account(connector) for connector in self.accounts.rules.connectors)
+        lines = "".join(
+            f"<li><div><b>{e(site)}</b><span>{e(how)}</span></div>"
+            f"{self._form('/me/leave', t['leave'], kind='quiet', site=site)}</li>"
+            for site, how in sites.ways(t["with_cookie"], t["with_password"])
+        )
+        asked = self._field("url", t["address"], hint="light.com.br") + self._field("user", t["user"])
+        asked += self._field("password", t["password"], "password")
+        inside = f"{notice}<section>{cards}</section><h2>{e(t['sites'])}</h2><p>{e(t['about_sites'])}</p>"
+        inside += f'<ul class="rows">{lines}</ul><details><summary>{e(t["add_login"])}</summary>'
+        inside += f"<p>{e(t['about_login'])}</p>{self._form('/me/login', t['keep'], asked)}</details>"
+        return self._html(t["accounts"], self._body("/me", t["accounts"], t["about_accounts"], inside))
+
+    def _account(self, connector: Connector) -> str:
+        """One account: how it is, and the one thing to do about it."""
+        t, name, link, words = self.t, connector.name, connector.link, connector.words
+        linked = self.accounts.linked(connector)
+        down = self.accounts.down(connector) if linked else ""
+        way, about, form = link.get("way"), f"<p>{e(words.get('link', ''))}</p>", ""
+        if way == "key":
+            form = self._form("/me/key", t["link"], self._field("key", t["key"], "password"), account=name)
+            there = (
+                f'<a href="{e(link.get("page", ""))}" target="_blank" rel="noopener">{e(t["make_key"])}</a>'
+            )
+            about += f"<p>{there}</p>" if link.get("page") else ""
+        elif way == "sign in":
+            form = self._form("/me/sign-in", words.get("go", t["link"]), account=name)
+        elif way == "code":
+            phone = self._field("phone", t["phone"], "tel", "+55 21 99999-9999")
+            form = self._form("/me/pair", t["make_code"], phone, account=name)
+            if name in self.accounts.pairing:
+                code = self.accounts.pairing[name][0]
+                form = f'<p class="code" role="status">{e(code or t["code_comes"])}</p>{form}'
+        out = self._form("/me/unlink", t["unlink"], kind="quiet", account=name)
+        rest = f"<details><summary>{e(t['change'])}</summary>{about}{form}{out}</details>" if linked else ""
+        kind, state = ("on", t["linked"]) if linked else ("off", t["not_linked"])
+        kind, state = ("down", t["down"]) if down else (kind, state)
+        why = f"<p>{e(down)}</p>" if down else ""
+        head = f'<h3>{e(connector.title)}</h3><span class="state {kind}">{e(state)}</span>'
+        return f'<article id="{e(name)}">{head}{why}{rest or about + form}</article>'
+
+    def _record(self) -> bytes:
+        """What was asked of them, and what the assistant did by itself with an account."""
+        t, clock = self.t, self.clock
+        asked, went = self.store.record(time.time() - WEEK)
+        lines = [
+            (row["made"], row["title"], self.words[f"was_{row['state']}"], row["facts"]) for row in asked
+        ]
+        for row in went:
+            connector = next((c for c in self.accounts.rules.connectors if c.name == row["keys"]), None)
+            what = connector.titles.get(row["path"], row["path"]) if connector else row["path"]
+            lines.append((row["at"], connector.title if connector else row["keys"], t["by_itself"], what))
+        rows = "".join(
+            f"<li><time>{e(clock.told(at, '%d/%m %H:%M'))}</time><div><b>{e(title)}</b><span>{e(how)}</span>"
+            f"<p>{e(facts)}</p></div></li>"
+            for at, title, how, facts in sorted(lines, reverse=True)
+        )
+        inside = f'<ul class="rows record">{rows}</ul>' if rows else f"<p>{e(t['nothing'])}</p>"
+        turns = {row["origin"]: row for row in self.store.turns(time.time() - WEEK)}
+        if mine := turns.get("person"):
+            cost, waited = sum(row["cost"] or 0 for row in turns.values()), round(mine["waited"] or 0)
+            about = t["about_week"].format(many=mine["many"], waited=waited, cost=round(cost))
+            inside += f"<h2>{e(t['week'])}</h2><p>{e(about)}</p>"
+        return self._html(t["record"], self._body("/me/record", t["record"], t["about_record"], inside))
+
+    def _window(self, is_open: bool) -> bytes:
+        t, window = self.t, self.window
+        if not is_open:
+            site = urlsplit(window.url).hostname or ""
+            now = " data-now" if site else ""
+            lead = t["about_browser_at"].format(site=site) if site else t["about_browser"]
+            shape = f'data-bar="{BAR}" data-tools="{TOOLS}" data-opening="{e(t["opening"])}"{now}'
+            inside = '<div data-state="closed"></div><form method="post" action="/me/browser/open" '
+            inside += f"{shape}><button>{e(t['open'])}</button></form>"
+            page = self._body("/me/browser", t["browser"], lead, inside)
+            return self._html(t["browser"], page, script=True)
+        says = ("connecting", "with_you", "lost", "odd", "unread", "too_long", "offline")
+        said = "".join(f' data-say-{word.replace("_", "-")}="{e(t[word])}"' for word in says)
+        quiet = 'autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"'
+        typing, shut = f'class="window-typed" aria-label="{e(t["typing"])}" {quiet}', e(t["shut"])
+        bar = f'<a class="window-back" href="/me" aria-label="{e(t["accounts"])}">&#8249;</a>'
+        bar += f'<p class="window-now"><strong>{e(t["browser"])}</strong>'
+        bar += '<span id="now" role="status"></span></p>'
+        bar += f'<button type="button" class="window-shut" id="shut">{shut}</button>'
+        bar += '<form method="post" action="/me/browser/close" class="window-done">'
+        bar += f"<button>{e(t['done'])}</button></form>"
+        stage = '<div id="screen" class="window-screen"></div><div id="layer" class="window-layer"></div>'
+        stage += '<div id="cover" class="window-cover" hidden><p></p></div>'
+        stage += f'<div id="away" class="window-cover" hidden><p>{e(t["away"])}</p>'
+        stage += f'<button type="button" id="here">{e(t["here"])}</button></div>'
+        tools = f'<button type="button" id="keys" aria-pressed="false">{e(t["keyboard"])}</button>'
+        tools += f'<button type="button" id="paste">{e(t["paste"])}</button>'
+        tools += f'<button type="button" id="shut2">{shut}</button>'
+        page = (
+            f'<main class="window" data-state="person" data-live="/me/browser/live"{said}>'
+            f'<header class="window-bar">{bar}</header><div id="stage" class="window-stage">{stage}</div>'
+            f'<p id="note" class="window-note" role="status" hidden></p>'
+            f'<footer class="window-tools">{tools}</footer><textarea id="typed" {typing} rows="1"></textarea>'
+            f'<input id="secret" type="password" {typing}></main>'
+        )
+        return self._html(t["browser"], page, script=True, kind="window-body")
+
+    # The screen of the browser, as a WebSocket carries it
+    async def _live(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, key: str) -> None:
+        try:
+            up, out = await self.window.screen()
+        except OSError:
+            writer.write(answer(404, "it is not open"))
+            return
+        good = base64.b64encode(hashlib.sha1((key + GUID).encode(), usedforsecurity=False).digest()).decode()
+        writer.write(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            b"Sec-WebSocket-Accept: " + good.encode() + b"\r\n\r\n"
+        )
+
+        async def shown() -> None:
+            while data := await up.read(64 * 1024):
+                writer.write(framed(2, data))
+                await writer.drain()
+
+        async def alive() -> None:
+            while True:
+                await asyncio.sleep(PING)
+                writer.write(framed(9, b""))
+
+        breathing = asyncio.create_task(alive())
+        try:
+            await either(shown(), typed((reader, writer), out))
+        finally:
+            breathing.cancel()
+            out.close()
+            with suppress(ConnectionError):
+                writer.write(framed(8, struct.pack("!H", 1000)))
+                await writer.drain()
+
+
+def framed(kind: int, data: bytes) -> bytes:
+    size = len(data)
+    if size < 126:
+        return struct.pack("!BB", 0x80 | kind, size) + data
+    if size < 1 << 16:
+        return struct.pack("!BBH", 0x80 | kind, 126, size) + data
+    return struct.pack("!BBQ", 0x80 | kind, 127, size) + data
+
+
+async def typed(page: Pipe, out: asyncio.StreamWriter) -> None:
+    """What the page sends, until it closes. It is their hand, so nothing of it is kept."""
+    reader, writer = page
+    while True:
+        first, second = await reader.readexactly(2)
+        size = second & 0x7F
+        if size > 125:
+            size = int.from_bytes(await reader.readexactly(2 if size == 126 else 8))
+        if size > MOST or not second & 0x80:
+            return
+        mask = await reader.readexactly(4)
+        data = await reader.readexactly(size)
+        whole = (int.from_bytes(data) ^ int.from_bytes((mask * (size // 4 + 1))[:size])).to_bytes(size)
+        kind = first & 0x0F
+        if kind == 8:
+            return
+        if kind == 9:
+            writer.write(framed(10, whole))
+        elif kind < 8:
+            out.write(whole)
+            await out.drain()
+
+
+def caller(writer: asyncio.StreamWriter) -> int:
+    """The user at the other side of a socket file, by the word of the kernel."""
+    own, peer = writer.get_extra_info("socket"), getattr(socket, "SO_PEERCRED", 0)
+    _, user, _ = struct.unpack("3i", own.getsockopt(socket.SOL_SOCKET, peer, 12))
+    return int(user)

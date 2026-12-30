@@ -12,6 +12,7 @@ import time
 import tomllib
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -427,7 +428,9 @@ def test_what_the_clock_told_them_goes_with_the_next_thing_they_say(
         said = await desk.until("já levei")
         assert "the clock told them this by itself: Hora de sair. Leva o pudim." in said
         await desk.link.tell("person", "e agora?", "3")
-        assert "pudim" not in await desk.until("e agora?") and desk.store.unheard() == []
+        assert "pudim" not in await desk.until("e agora?")
+        while desk.store.unheard():
+            await asyncio.sleep(0.01)
 
     desk.run(life)
 
@@ -726,9 +729,8 @@ def test_a_file_goes_from_the_folder_and_from_nowhere_else(tmp_path: Path) -> No
     async def fresh() -> None:
         asked.append("fresh")
 
-    tools = Tools(
-        chat.db, clock(chat.db), chat.files, chat.say, chat.file, lambda n: asyncio.sleep(0, ""), fresh, fresh
-    )
+    here, nowhere = SimpleNamespace(fresh=fresh), SimpleNamespace()
+    tools = Tools(chat, clock(chat.db), chat.files, nowhere, here, fresh, nowhere, nowhere, nowhere, nowhere)
 
     async def life() -> None:
         for path in (

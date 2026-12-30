@@ -224,7 +224,7 @@ shell(
     "mg-genius",
     "python3",
     "-c",
-    "import sqlite3,time;d=sqlite3.connect('/data/genius.db');d.execute(\"INSERT INTO alarms(due,mode,text) VALUES(?,'wake','chegou e-mail do voo')\",(time.time(),));d.commit()",
+    "import sqlite3,time;d=sqlite3.connect('/data/genius.db');d.execute(\"INSERT INTO clock(due,mode,text,rule,start,insist) VALUES(?,'wake','chegou e-mail do voo','','',0)\",(time.time(),));d.commit()",
 )
 check("an event wakes it, and it speaks first", said("Mudaram o seu voo", 25, at))
 check("an event turn stays silent", not said("nao pode chegar", 1))

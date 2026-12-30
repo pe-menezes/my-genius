@@ -42,3 +42,12 @@ approval_choice = "ALLOW_ONCE"
 "forward.htmlBody" = "Write it in forwardText, as plain text."
 apply_sensitive_thread_label = "Use trash_thread or mark_thread_spam."
 apply_sensitive_message_label = "Use trash_message or mark_message_spam."
+
+# How the person links it: they sign in at Google, with the app of whoever keeps this server.
+[link]
+way = "sign in"
+app = "google"
+start = "https://accounts.google.com/o/oauth2/v2/auth"
+token = "https://oauth2.googleapis.com/token"
+more = { access_type = "offline", prompt = "consent" }
+scopes = ["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.settings.basic"]

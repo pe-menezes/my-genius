@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
@@ -37,14 +38,23 @@ class Programs:
     def copy(self, connector: Connector) -> Path:
         return self.shared / "accounts" / connector.name
 
+    def forget(self, connector: Connector) -> None:
+        for folder in (self.home(connector), self.copy(connector)):
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir(mode=0o700 if folder == self.home(connector) else 0o755, parents=True)
+
     def linked(self, connector: Connector) -> bool:
         return bool(connector.code.linked(self.home(connector)))
 
-    async def command(self, connector: Connector, *words: str, wait: float = 60) -> str:
-        """One thing that the program does and ends."""
+    async def command(
+        self, connector: Connector, *words: str, wait: float = 60, hear: Callable[[str], None] | None = None
+    ) -> str:
+        """One thing that the program does and ends. What it says meanwhile may be of use."""
         run = await self._open(connector, words)
         try:
             async with asyncio.timeout(wait):
+                while hear and run.stdout and (line := await run.stdout.readline()):
+                    hear(line.decode("utf-8", "replace"))
                 out, errors = await run.communicate()
         except TimeoutError:
             run.kill()

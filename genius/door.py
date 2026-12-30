@@ -11,6 +11,7 @@ the account says that something was done.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import ipaddress
 import json
 import logging
@@ -26,13 +27,14 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from genius.ca import Authority
+from genius.http import HEAD, Refused, answer, bare, fields, read_body, read_head, without
 from genius.keys import Keys, Leak
-from genius.rules import Connector, Outcome, Read, Rules, Verdict, addresses, plain, value
+from genius.rules import LOOKS, Connector, Outcome, Read, Rules, Verdict, addresses, plain, value
+from genius.sites import Sites
 from genius.store import Store
 from genius.wall import copy, opening
 
 LOG = logging.getLogger("door")
-HEAD, BODY = 256 * 1024, 200 * 1024 * 1024
 OURS = {b"proxy-connection", b"proxy-authorization", b"connection", b"keep-alive", b"expect"}
 SIZED = {b"content-length", b"transfer-encoding"}
 SLOW, DIAL, GLANCE = 300, 8, 20  # seconds: a whole answer, one connection, a look at an account for a card
@@ -75,59 +77,12 @@ Mark = Callable[[sqlite3.Row], Coroutine[Any, Any, None]]
 Told = Callable[[str, bool], Awaitable[None]]  # and whether the person is there, with the finger on the card
 
 
-class Refused(Exception):
-    def __init__(self, status: int, text: str) -> None:
-        super().__init__(text)
-        self.status, self.text = status, text
-
-
-async def read_head(reader: asyncio.StreamReader) -> bytes | None:
-    try:
-        return await reader.readuntil(b"\r\n\r\n")
-    except asyncio.IncompleteReadError, ConnectionError:
-        return None
-
-
-def fields(head: bytes) -> dict[bytes, bytes]:
-    pairs = (line.partition(b":") for line in head.split(b"\r\n")[1:] if b":" in line)
-    return {name.strip().lower(): value.strip() for name, _, value in pairs}
-
-
-async def read_body(reader: asyncio.StreamReader, head: dict[bytes, bytes]) -> bytes:
-    if b"chunked" in head.get(b"transfer-encoding", b"").lower():
-        parts, total = [], 0
-        while size := int((await reader.readline()).split(b";")[0], 16):
-            total += size
-            if total > BODY:
-                raise Refused(413, "too big")
-            parts.append(await reader.readexactly(size))
-            await reader.readexactly(2)
-        while await reader.readline() not in (b"\r\n", b"\n", b""):
-            pass
-        return b"".join(parts)
-    size = int(head.get(b"content-length", b"0"))
-    if size > BODY:
-        raise Refused(413, "too big")
-    return await reader.readexactly(size) if size else b""
-
-
 async def outside(host: str, port: int) -> list[str]:
     """The addresses to dial. The computer cannot use the door to look around the inner network."""
     found = await asyncio.get_running_loop().getaddrinfo(host, port, type=1)
     if addresses := [str(at[0]) for *_, at in found if ipaddress.ip_address(at[0]).is_global]:
         return addresses
     raise Refused(403, "that address is inside the house")
-
-
-def without(head: bytes, names: set[bytes]) -> list[bytes]:
-    first, *lines = head.rstrip(b"\r\n").split(b"\r\n")
-    return [first, *(line for line in lines if line.partition(b":")[0].strip().lower() not in names)]
-
-
-def answer(status: int, text: str, kind: str = "text/plain; charset=utf-8", extra: str = "") -> bytes:
-    body = text.encode()
-    top = f"HTTP/1.1 {status} Genius\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\n"
-    return f"{top}{extra}Connection: close\r\n\r\n".encode() + body
 
 
 def tool_result(call: object, text: str) -> bytes:
@@ -145,6 +100,7 @@ def word(call: object, text: str) -> bytes:
 @dataclass(frozen=True)
 class Answer:
     raw: bytes  # as it came, for whoever is on the line
+    status: int
     data: bytes
     means: Outcome
 
@@ -155,6 +111,7 @@ class Door:
         authority: Authority,
         keys: Keys,
         rules: Rules,
+        sites: Sites,
         store: Store,
         show: Show,
         mark: Mark,
@@ -163,12 +120,13 @@ class Door:
         zone: Callable[[], str] = lambda: "UTC",
         reroute: dict[str, str] | None = None,
     ) -> None:
-        self.authority, self.keys, self.rules, self.store = authority, keys, rules, store
+        self.authority, self.keys, self.rules, self.sites, self.store = authority, keys, rules, sites, store
         self.show, self.mark, self.told, self.zone = show, mark, told, zone
         self.reroute = reroute or {}  # tests only: host -> http://address
         self.rules.looks = {
             c.name: set(json.loads(store.fact(f"looks {c.name}") or "[]")) for c in rules.connectors
         }
+        self.own: Callable[[dict[str, Any]], Awaitable[str]] | None = None  # to change something of ours
         self._going: set[asyncio.Task[None]] = set()
         self._filling: dict[str, tuple[int, str, list[Asked], list[str]]] = {}  # the cards still being filled
         self._warned: set[str] = set()
@@ -228,7 +186,13 @@ class Door:
         asked["body"] = verdict.body.decode("latin1")
         if verdict.call is not None:
             asked["tool"] = verdict.tool
-        verdict = await self._look(verdict)
+        site = "" if verdict.connector else self.sites.knows(host)
+        if site:
+            asked["site"] = site
+        if site and method not in LOOKS:
+            verdict = await self.sites.look(site, verdict, host, method, path, given)
+        else:
+            verdict = await self._look(verdict)
         if verdict.act == "deny":
             self.store.log(host, *self._named(asked), "denied", None, [])
             writer.write(word(verdict.call, f"Not allowed: {verdict.title}. {verdict.facts}".strip()))
@@ -251,11 +215,15 @@ class Door:
             writer.write(raw)
         elif verdict.connector and verdict.tool == "tools/list":
             answer = await self._fetch(asked, "looked")
-            if looks := self.rules.learn(verdict.connector, body, answer.data):
-                self.store.fact(f"looks {verdict.connector.name}", json.dumps(looks))
+            self._learn(verdict.connector, body, answer.data)
             writer.write(answer.raw)
+        elif site and not given.keys() & {b"upgrade"} and b"event-stream" not in given.get(b"accept", b""):
+            try:
+                writer.write((await self._fetch(asked, "looked")).raw)
+            except (OSError, ValueError, asyncio.IncompleteReadError) as error:
+                raise Refused(502, f"{host} did not answer whole ({type(error).__name__})") from None
         else:
-            await self._send(scheme, host, port, head, body, reader, writer, given)
+            await self._send(scheme, host, port, head, body, reader, writer, given, site)
 
     async def _look(self, verdict: Verdict) -> Verdict:
         if verdict.connector is None:
@@ -265,42 +233,75 @@ class Door:
     @staticmethod
     def _named(asked: Asked) -> tuple[str, str]:
         """What it is, for the record: a tool by its name, and anything else by its address."""
+        if asked.get("tool"):
+            return "call", asked["tool"]
         method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
-        return ("call", asked["tool"]) if asked.get("tool") else (method, path)
+        return method, path
 
     def ask(self, connector: Connector) -> Read:
         """How the code of a connector looks at its own account, with its own key. Never for the computer."""
 
         async def read(tool: str, given: dict[str, Any]) -> Any:
-            key = self.keys.named(connector.name)
-            if key is None:
-                raise OSError("the account is not linked")
             if connector.mcp:
-                url, method = urlsplit(connector.mcp), "POST"
-                call = {"name": tool, "arguments": given, "_meta": SPEAKS}
-                sent = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
-                more = [f"MCP-Protocol-Version: {MCP}", "Mcp-Method: tools/call", f"Mcp-Name: {tool}"]
-            else:
-                method, _, address = tool.partition(" ")
-                url, sent, more = urlsplit(address), given, []
-            path = (url.path or "/") + "?" * bool(url.query) + url.query
-            lines = [f"{method} {path} HTTP/1.1", f"Host: {url.netloc}", f"Authorization: Bearer {key.fake}"]
-            lines += ["User-Agent: genius", "Content-Type: application/json", *more]
-            lines += ["Accept: application/json, text/event-stream" if connector.mcp else "Accept: */*"]
-            asked: Asked = {"scheme": "https", "host": url.netloc, "port": 443, "body": json.dumps(sent)}
-            asked |= {"head": "\r\n".join(lines) + "\r\n\r\n"} | ({"tool": tool} if connector.mcp else {})
-            try:
-                async with asyncio.timeout(GLANCE):
-                    answer = await self._fetch(asked | ({} if sent else {"body": ""}), "looked")
-            except Refused as no:
-                raise OSError(no.text) from None
-            if answer.means.how != "done":
-                raise OSError(answer.means.text[:300])
-            return value(asked["body"].encode(), answer.data)
+                sent: Any = {"name": tool, "arguments": given, "_meta": SPEAKS}
+                sent = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": sent}
+                return await self._glance(connector, "POST", connector.mcp, sent, tool)
+            method, _, address = tool.partition(" ")
+            return await self._glance(connector, method, address, given)
 
         return read
 
+    async def _glance(
+        self, connector: Connector, method: str, address: str, sent: dict[str, Any], tool: str = ""
+    ) -> Any:
+        key, url = self.keys.named(connector.name), urlsplit(address)
+        if key is None:
+            raise OSError("the account is not linked")
+        path = (url.path or "/") + "?" * bool(url.query) + url.query
+        lines = [f"{method} {path} HTTP/1.1", f"Host: {url.netloc}", f"Authorization: Bearer {key.fake}"]
+        lines += ["User-Agent: genius", "Content-Type: application/json"]
+        if connector.mcp:
+            lines += [f"MCP-Protocol-Version: {MCP}", f"Mcp-Method: {sent['method']}"]
+            lines += [f"Mcp-Name: {tool}"] * bool(tool) + ["Accept: application/json, text/event-stream"]
+        body = json.dumps(sent) if sent else ""
+        asked: Asked = {"scheme": "https", "host": url.netloc, "port": 443, "body": body}
+        asked |= {"head": "\r\n".join(lines) + "\r\n\r\n"} | ({"tool": tool} if tool else {})
+        try:
+            async with asyncio.timeout(GLANCE):
+                answer = await self._fetch(asked, "looked")
+        except Refused as no:
+            raise OSError(no.text) from None
+        if tool or not connector.mcp:
+            if answer.means.how != "done":
+                raise OSError(answer.means.text[:300])
+            return value(body.encode(), answer.data)
+        if answer.status != 200:
+            raise OSError(f"it answered {answer.status}")
+        self._learn(connector, body.encode(), answer.data)
+        return None
+
+    def _learn(self, connector: Connector, sent: bytes, data: bytes) -> None:
+        if looks := self.rules.learn(connector, sent, data):
+            self.store.fact(f"looks {connector.name}", json.dumps(looks))
+
+    async def knock(self, connector: Connector) -> str:
+        """Whether an account opens with the key that we have. If not, what it answered."""
+        try:
+            if connector.mcp:
+                ask = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": SPEAKS}}
+                await self._glance(connector, "POST", connector.mcp, ask)
+            elif connector.link.get("try"):
+                await self.ask(connector)(connector.link["try"], {})
+        except (OSError, ValueError, KeyError) as error:
+            return str(error) or type(error).__name__
+        return ""
+
     # What waits for the person
+    def hold_own(self, verdict: Verdict, change: dict[str, Any]) -> int:
+        """Something of ours that also waits for their yes."""
+        asked: Asked = {"own": change, "host": "genius", "tool": "settings"}
+        return self.store.twin(verdict.same) or self._hold(verdict, asked)
+
     def _hold(self, verdict: Verdict, asked: Asked, together: bool = False) -> int:
         item = asked | {"facts": verdict.facts, "seen": verdict.seen, "names": verdict.names}
         group = verdict.tool if together else ""
@@ -398,6 +399,9 @@ class Door:
 
     async def _one(self, row: sqlite3.Row, asked: Asked) -> tuple[str, str]:
         """One request of a card, as they saw it: how it ended, and what the account said."""
+        if "own" in asked:
+            assert self.own
+            return "done", await self.own(asked["own"])
         try:
             if asked["seen"]:
                 method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
@@ -455,25 +459,33 @@ class Door:
         method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
         head = b"\r\n".join([*without(head, {b"accept-encoding"}), b"Accept-Encoding: identity"])
         up, out, used = await self._open(asked["scheme"], host, asked["port"], head, body, False)
+        data, site = b"", asked.get("site", "")
         try:
             async with asyncio.timeout(SLOW):
                 top = await read_head(up)
                 if top is None:
                     raise ConnectionError("closed without an answer")
-                got = fields(top)
+                got, status = fields(top), int(top.split(b" ", 2)[1])
                 sized = b"chunked" in got.get(b"transfer-encoding", b"").lower() or b"content-length" in got
-                data = await read_body(up, got) if sized else await up.read()
+                if not bare(method, status):
+                    data = await read_body(up, got) if sized else await up.read()
         except Refused as no:
             raise ConnectionError(no.text) from None
         finally:
             out.close()
-        status = int(top.split(b" ", 2)[1])
         self.store.log(host, *self._named(asked), what, status, used)
+        if b"gzip" in got.get(b"content-encoding", b""):  # nobody asked for it
+            data, top = gzip.decompress(data), b"\r\n".join([*without(top, {b"content-encoding"}), b"", b""])
+        if site:
+            top, data = self.sites.hide(site, host, path, top, data)
         data = self.keys.hide(data)
-        lines = [*without(top, SIZED | {b"connection", b"alt-svc"}), b"Content-Length: %d" % len(data)]
+        lines = without(top, SIZED | {b"connection", b"alt-svc"})
+        if data or not bare(method, status):
+            lines.append(b"Content-Length: %d" % len(data))
         raw = self.keys.hide(b"\r\n".join([*lines, b"Connection: close"])) + b"\r\n\r\n" + data
-        means = self.rules.outcome(host, body, status, data, (method, path), card)
-        return Answer(raw, data, means)
+        if site:
+            return Answer(raw, status, data, self.sites.outcome(status, fields(top), data))
+        return Answer(raw, status, data, self.rules.outcome(host, body, status, data, (method, path), card))
 
     async def _dial(
         self, scheme: str, host: str, port: int
@@ -538,6 +550,7 @@ class Door:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         given: dict[bytes, bytes],
+        site: str,
     ) -> None:
         method, path, _ = head.split(b"\r\n", 1)[0].decode("latin1").split(" ", 2)
         upgrade = given.get(b"upgrade", b"").lower() == b"websocket"
@@ -548,7 +561,7 @@ class Door:
                 raise Refused(502, f"{host} closed without an answer")
             status = int(top.split(b" ", 2)[1])
             self.store.log(host, method, path, "passed", status, used)
-            keep = without(top, {b"connection", b"alt-svc"})
+            keep = without(self.sites.jar(site, host, top) if site else top, {b"connection", b"alt-svc"})
             keep.append(b"Connection: Upgrade" if status == 101 else b"Connection: close")
             writer.write(self.keys.hide(b"\r\n".join(keep)) + b"\r\n\r\n")
             await writer.drain()

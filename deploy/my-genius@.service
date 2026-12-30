@@ -15,6 +15,10 @@ WorkingDirectory=/opt/my-genius/app
 EnvironmentFile=/home/%i-keys/my-genius/env
 Environment=GENIUS_DATA=/home/%i-keys/my-genius GENIUS_SHARED=/srv/my-genius/%i/shared
 Environment=GENIUS_CONNECTORS=/opt/my-genius/app/connectors LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
+Environment=GENIUS_REVIEW=/srv/my-genius/%i/review GENIUS_WINDOW=/srv/my-genius/%i/window
+Environment=GENIUS_PAGE=/run/my-genius/%i/page.sock GENIUS_FRONT_USER=my-genius-front
+RuntimeDirectory=my-genius/%i
+RuntimeDirectoryPreserve=restart
 ExecStart=/opt/my-genius/venv/bin/python -u -m genius
 Restart=always
 RestartSec=5

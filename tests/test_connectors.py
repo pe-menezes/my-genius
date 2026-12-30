@@ -109,8 +109,9 @@ def test_what_an_account_says_that_only_looks_is_free(tmp_path: Path) -> None:
         assert "Oferta" in await home.use("get_thread", threadId="1")
         assert "Held" in await home.use("a_tool_of_tomorrow", threadId="1")
         after = Rules.load(ROOT / "connectors")  # and after a restart it still knows
+        old = home.door
         door.Door(
-            home.door.authority, home.keys, after, home.store, home.chat.show, home.chat.mark, home.door.told
+            old.authority, old.keys, after, old.sites, old.store, home.chat.show, home.chat.mark, old.told
         )
         assert after.looks["gmail"] == {"get_thread"}
 

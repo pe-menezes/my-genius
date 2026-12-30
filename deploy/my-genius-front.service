@@ -1,0 +1,34 @@
+# What stands on the internet, for all the people of a server. The tunnel goes to its socket file, and it goes to
+# the page of whoever Cloudflare Access says that is asking. It has no key.
+[Unit]
+Description=my-genius: who is asking, and whose page they open
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=my-genius-front
+ExecStart=/opt/my-genius/venv/bin/python -u /opt/my-genius/app/front/front.py /etc/my-genius/front.toml
+Restart=always
+RestartSec=5
+
+UMask=0007
+Environment=PYTHONDONTWRITEBYTECODE=1
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

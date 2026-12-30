@@ -24,7 +24,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.mypy]
 strict = true
-files = ["genius", "computer"]
+files = ["genius", "computer", "front"]
 
 [[tool.mypy.overrides]]
 module = "dateutil.*"

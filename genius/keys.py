@@ -7,19 +7,21 @@ import json
 import os
 import re
 import secrets
+import string
 import sys
 import time
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote_plus, urlencode
 
 from genius.rules import on
 
 PREFIX = re.compile(
     r"[a-z]{2,}(?:[-_][a-z0-9]{2,6}){0,2}[-_]"
 )  # sk-ant-oat01-, ghp_: public, and some programs look
+JWT = re.compile(r"eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{16,}")  # what says who it is of, and a signature
 BASIC = re.compile(rb"(?im)^(authorization: *basic +)([A-Za-z0-9+/=]+)")
 
 
@@ -35,6 +37,32 @@ class Key:
     real: str
     renew: dict[str, Any] = field(default_factory=dict)  # an account that signs in: {url, form}
     until: float = 0
+
+
+def like(name: str, real: str) -> str:
+    """A fake one, that looks enough like the real one for the programs that look."""
+    if name.endswith(" password"):  # a form says how long it may be, and of what
+        kinds = (string.digits, string.ascii_lowercase, string.ascii_uppercase)
+        plain = (c if c.isascii() else "a" for c in real)
+        return "".join(secrets.choice(next((k for k in kinds if c in k), c)) for c in plain)
+    if JWT.fullmatch(real):  # a page reads the first parts, and only the last one opens anything
+        *said, sign = real.split(".")
+        return ".".join([*said, secrets.token_urlsafe(len(sign))[: len(sign)]])
+    shape = found[0] if (found := PREFIX.match(real)) else ""
+    return f"{shape}genius-{re.sub(r'[^A-Za-z0-9]+', '-', name)}-{secrets.token_urlsafe(24)}"
+
+
+def typed(head: bytes, body: bytes, fake: str, real: str) -> bytes:
+    """A password in what a page sends, in the way that this page writes. It may be as short as four numbers,
+    so it only counts where it is a whole value."""
+    kind = re.search(rb"(?im)^content-type:(.*)$", head)
+    if kind and b"json" in kind[1]:
+        return body.replace(json.dumps(fake).encode(), json.dumps(real).encode())
+    if kind and b"multipart" in kind[1]:
+        return body.replace(f"\r\n\r\n{fake}\r\n".encode(), f"\r\n\r\n{real}\r\n".encode())
+    ways = (f"(?:{re.escape(c)}|%{ord(c):02X}|%{ord(c):02x}{'|[+]' * (c == ' ')})" for c in fake)
+    written = "".join(c if c.isalnum() else way for c, way in zip(fake, ways, strict=True))
+    return re.sub(rf"(?<==){written}(?=&|$)".encode(), lambda _: quote_plus(real).encode(), body)
 
 
 class Keys:
@@ -62,16 +90,23 @@ class Keys:
     ) -> str:
         """Keep a key and answer its fake. A new value for the same name keeps the same fake."""
         old = self.named(name)
-        shape = found[0] if (found := PREFIX.match(real)) else ""
-        fake = old.fake if old else f"{shape}genius-{name}-{secrets.token_urlsafe(24)}"
+        same = old and (old.real == real or not name.endswith(" password"))
+        fake = old.fake if old and same else like(name, real)
         new = Key(name, hosts, fake, real, renew or {}, until)
         self.all = [k for k in self.all if k.name != name] + [new]
+        self._save()
+        return fake
+
+    def drop(self, begins: str) -> None:
+        self.all = [k for k in self.all if not k.name.startswith(begins)]
+        self._save()
+
+    def _save(self) -> None:
         part = self.path.with_suffix(".part")
         handle = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(handle, "w", encoding="utf-8") as file:
             json.dump([vars(k) | {"hosts": list(k.hosts)} for k in self.all], file)
         part.replace(self.path)
-        return fake
 
     def stale(self, host: str) -> list[Key]:
         """The keys of this site that end in a moment and know how to get the next one."""
@@ -100,19 +135,23 @@ class Keys:
                     return found[0]
                 return found[1] + base64.b64encode(plain.replace(fake, real))
 
-            swapped = BASIC.sub(basic, head).replace(fake, real)
-            if swapped == head and fake not in body:
+            if key.name.endswith(" password"):
+                swapped, sent = head, typed(head, body, key.fake, key.real)
+            else:
+                swapped, sent = BASIC.sub(basic, head).replace(fake, real), body.replace(fake, real)
+            if (swapped, sent) == (head, body):
                 continue
             if not on(host, key.hosts):
                 raise Leak(key.name)
-            head, body = swapped, body.replace(fake, real)
-            used.append(key.name)
-        return head, body, used
+            head, body = swapped, sent
+            used.append(" ".join(key.name.split(" ")[:2]))
+        return head, body, list(dict.fromkeys(used))
 
     def hide(self, data: bytes) -> bytes:
         """If a site sends a real key back, the computer sees the fake one."""
         for key in self.all:
-            data = data.replace(key.real.encode(), key.fake.encode())
+            if not key.name.endswith(" password"):  # as short as it may be, it is in anything
+                data = data.replace(key.real.encode(), key.fake.encode())
         return data
 
 

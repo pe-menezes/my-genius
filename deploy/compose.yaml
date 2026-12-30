@@ -1,12 +1,13 @@
-# One person: the service, which has the keys, and the computer, which has no network. They meet in one
-# folder, with the doors of the service and the files that the person shares with the assistant.
+# One person. The service has the keys. The computer has no network, and it meets the service in one folder, with
+# the doors of the service and the files that the person shares with the assistant. The reviewer and the window
+# have no network either, and each one meets the service in a folder of its own.
 services:
   genius:
     build: {context: .., dockerfile: genius/Dockerfile}
     restart: always
-    environment: [TELEGRAM_TOKEN, TELEGRAM_API]
-    volumes: ["data:/data", "shared:/shared", "files:/shared/${FILES}"]
-  computer:
+    environment: [TELEGRAM_TOKEN, TELEGRAM_API, GENIUS_REVIEW=/review, GENIUS_WINDOW=/window]
+    volumes: ["data:/data", "shared:/shared", "files:/shared/${FILES}", "review:/review", "window:/window"]
+  computer: &alone
     build: {context: .., dockerfile: computer/Dockerfile}
     restart: always
     depends_on: [genius]
@@ -15,7 +16,20 @@ services:
     init: true # what the engine leaves running behind a turn is handed to it, and it buries the dead
     network_mode: none
     cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
+    # With this list the browser has its own sandbox, that the common one of Docker would not let it have.
+    security_opt: ["no-new-privileges:true", "seccomp=../window/seccomp.json"]
     pids_limit: 1024
     mem_limit: 4g
-volumes: {data: {}, shared: {}, home: {}, files: {}}
+  reviewer:
+    <<: *alone
+    command: /opt/computer/review.sh
+    environment: [CLAUDE_CODE_OAUTH_TOKEN]
+    volumes: ["review:/review"]
+    mem_limit: 1g
+  window:
+    <<: *alone
+    build: {context: .., dockerfile: window/Dockerfile}
+    environment: []
+    volumes: ["window:/door", "profile:/profile"]
+    mem_limit: 2g
+volumes: {data: {}, shared: {}, home: {}, files: {}, review: {}, window: {}, profile: {}}

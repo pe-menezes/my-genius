@@ -9,7 +9,10 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
 # Office files, PDFs and charts, and the program that hears. Its model comes from outside, in /models.
 RUN pip install --no-cache-dir --break-system-packages --root-user-action=ignore \
       faster-whisper==1.2.1 matplotlib openpyxl pandas pillow pypdf python-docx python-pptx reportlab
-RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.356
+RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.356 playwright-core@1.65.2
+# Whoever opens the browser, it goes out by the door and trusts it: `start.sh` writes that down.
+RUN mkdir -p /etc/chromium/policies/managed \
+    && ln -s /home/sol/.chromium.json /etc/chromium/policies/managed/genius.json
 RUN useradd --create-home --uid 1001 --shell /bin/bash sol
 COPY computer /opt/computer
 USER sol

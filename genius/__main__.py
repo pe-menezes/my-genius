@@ -6,24 +6,32 @@ import asyncio
 import json
 import logging
 import os
+import pwd
+import re
 import shutil
 import time
 import tomllib
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from genius import news
+from genius.accounts import Accounts
 from genius.ca import Authority
 from genius.clock import Clock
 from genius.door import Door
 from genius.keys import Keys
 from genius.link import Link
 from genius.notes import Notes
+from genius.page import Page
 from genius.programs import Programs
 from genius.rules import Rules
+from genius.settings import Settings
+from genius.sites import Sites
 from genius.store import Store
 from genius.telegram import Telegram
 from genius.tools import Tools
+from genius.window import Window
 
 HERE = Path(__file__).parent
 KEPT = 90 * 24 * 3600  # the record of what went out
@@ -42,10 +50,11 @@ AT_NIGHT = (
 )
 
 
-async def rounds(link: Link, clock: Clock, hours: float) -> None:
+async def rounds(link: Link, clock: Clock, person: dict[str, Any]) -> None:
     """Nobody asked, and now and then it looks at everything. At night it puts its things in order."""
     store = link.store
     while True:
+        hours = float(person.get("round_hours", 3))
         now, day = clock.told(time.time())[11:13], clock.told(time.time())[:10]
         if int(now) == NIGHT and store.fact("night") != day:
             store.fact("night", day)
@@ -58,47 +67,13 @@ async def rounds(link: Link, clock: Clock, hours: float) -> None:
         await asyncio.sleep(60)
 
 
-def lend(rules: Rules, keys: Keys, programs: Programs, shared: Path, zone: str) -> None:
-    """What the computer gets of each account that is linked: where it is, a fake key, and how to use it, in
-    the shapes that every harness and every program reads."""
-    servers: dict[str, Any] = {"genius": {"type": "http", "url": "http://127.0.0.1:7071/mcp"}}
-    env, git, skills = {"TZ": zone}, "", shared / "skills"
-    shutil.rmtree(skills, ignore_errors=True)
-    skills.mkdir()
-    for connector in rules.connectors:
-        key = keys.named(connector.name)
-        if not (programs.linked(connector) if connector.program else key):
-            continue
-        if connector.skill:
-            (skills / connector.name).mkdir()
-            shutil.copy(connector.skill, skills / connector.name / "SKILL.md")
-        if not key:
-            continue
-        if connector.mcp:
-            headers = {"Authorization": f"Bearer {key.fake}"}
-            servers[connector.name] = {"type": "http", "url": connector.mcp, "headers": headers}
-        if connector.env:
-            env[connector.env] = key.fake
-        if "github.com" in connector.hosts:
-            git += f"https://x-access-token:{key.fake}@github.com\n"
-    (shared / "git-credentials").write_text(git, encoding="utf-8")
-    (shared / "env.json").write_text(json.dumps(env), encoding="utf-8")
-    (shared / "mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
-
-
-async def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    data, shared = (
-        Path(os.environ.get("GENIUS_DATA", "/data")),
-        Path(os.environ.get("GENIUS_SHARED", "/shared")),
-    )
-    person = tomllib.loads((data / "person.toml").read_text(encoding="utf-8"))
-    language = person.get("language", "pt-BR")
-    words: dict[str, str] = tomllib.loads((HERE / "words" / f"{language}.toml").read_text(encoding="utf-8"))
+async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], words: dict[str, Any]) -> None:
+    """Everything that the Genius is, for as long as it is on."""
     files, run = shared / person.get("files", words["files"]), shared / "run"
     for folder in (files, run, shared / "voice", shared / "ca"):
         folder.mkdir(parents=True, exist_ok=True)
     files.chmod(0o777)  # the one place where both write
+    language, page = person.get("language", "pt-BR"), person.get("page", "")
 
     keys = Keys(data / "keys.json")
     # The connectors that come with the Genius, and the ones that only this person has.
@@ -108,17 +83,19 @@ async def main() -> None:
     names |= {"files": files.name, "language": language} | {"them": person.get("name", words["them"])}
     (shared / "names.json").write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
 
-    store = Store(data / "genius.db")
     clock = Clock(store, words, person["zone"])
     programs = Programs(rules.connectors, data, shared, files, lambda: clock.zone)
-    lend(rules, keys, programs, shared, clock.zone)
     chat = Telegram(os.environ["TELEGRAM_TOKEN"], person["code"], store, files, shared / "voice", words)
     link = Link(store, words, clock, chat.say)
     chat.told = lambda text: link.tell("said", text)
+    # The folder of the reviewer has its way to the model, and nothing of this person.
+    review = Path(os.environ.get("GENIUS_REVIEW", str(data / "review")))
+    sites = Sites(keys, shared, review / "ask.sock", words)
     door = Door(
         Authority(data, shared / "ca"),
         keys,
         rules,
+        sites,
         store,
         chat.show,
         chat.mark,
@@ -128,17 +105,27 @@ async def main() -> None:
     )
 
     async def moved() -> None:
-        lend(rules, keys, programs, shared, clock.zone)
+        accounts.lend(clock.zone, model=person.get("model", ""))
         await link.reopen()
 
     async def event(text: str) -> None:
         await link.tell("event", text)
 
+    async def answered(text: str) -> None:
+        await link.tell("answer", text)
+
     async def ring(text: str) -> None:
         await chat.say(text)
         await link.tell("rang", text)  # or it would not know what they are talking about
 
-    tools = Tools(store, clock, files, chat.say, chat.file, door.withdraw, link.fresh, moved, programs)
+    accounts = Accounts(rules, keys, programs, door, data, shared, page, moved)
+    accounts.lend(clock.zone, model=person.get("model", ""))
+    # The folder of the browser is of its two sides, and the assistant's computer never sees it.
+    hand = Path(os.environ.get("GENIUS_WINDOW", str(data / "window")))
+    window = Window(hand, page and f"{page}/browser", sites, clock, chat.say, answered, words["window"])
+    window.reroute = json.loads(os.environ.get("GENIUS_REROUTE_WINDOW", "{}"))
+    settings = Settings(person, words, store, door, moved)
+    tools = Tools(chat, clock, files, door, link, moved, programs, window, accounts, settings)
     notes = Notes(Path(person.get("hub", data / "memory.git")))
 
     async def heard(text: str, came: str) -> None:
@@ -168,6 +155,16 @@ async def main() -> None:
         await tools.serve(run / "tools.sock"),
         await notes.serve(run / "notes.sock"),
     ]
+    for folder in (review, hand):
+        folder.mkdir(exist_ok=True)
+        folder.chmod(0o777)
+    doors += [await door.serve(review / "door.sock"), await window.way_out()]
+    shutil.copy(shared / "ca/ca.pem", review / "ca.pem")
+    if page:
+        front = os.environ.get("GENIUS_FRONT_USER")  # who the front runs as, when it is not us
+        shown = Page(accounts, window, clock, words, language)
+        at = Path(os.environ.get("GENIUS_PAGE", str(hand / "page.sock")))
+        doors += [await shown.serve(at, pwd.getpwnam(front).pw_uid if front else None)]
     async with asyncio.TaskGroup() as group:
         for server in doors:
             group.create_task(server.serve_forever())
@@ -179,7 +176,36 @@ async def main() -> None:
         group.create_task(clock.run(ring, lambda text: event(f"Alarm: {text}")))
         group.create_task(news.run(door, programs, event))
         group.create_task(programs.run(moved))
-        group.create_task(rounds(link, clock, float(person.get("round_hours", 3))))
+        group.create_task(rounds(link, clock, person))
+
+
+async def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    data = Path(os.environ.get("GENIUS_DATA", "/data"))
+    shared = Path(os.environ.get("GENIUS_SHARED", "/shared"))
+    store, told = Store(data / "genius.db"), False
+    while True:
+        words = tomllib.loads((HERE / "words/pt-BR.toml").read_text(encoding="utf-8"))
+        try:
+            person = tomllib.loads((data / "person.toml").read_text(encoding="utf-8"))
+            words |= tomllib.loads(
+                (HERE / "words" / f"{person.get('language', 'pt-BR')}.toml").read_text(encoding="utf-8")
+            )
+            person |= json.loads(store.fact("settings") or "{}")  # what they changed in a talk
+            Rules.load(Path(os.environ.get("GENIUS_CONNECTORS", "/connectors")), data / "connectors")
+            zone, code = person["zone"], person["code"]
+            Clock(store, words, zone)
+        except (OSError, LookupError, TypeError, ValueError, re.error) as error:
+            # It does not work on what it had to guess. What they write waits in the chat, and comes after.
+            logging.error("the settings: %s", error)
+            if not told:
+                chat = Telegram(os.environ["TELEGRAM_TOKEN"], "", store, shared, shared, words)
+                with suppress(OSError):
+                    await chat.say(words["broken"].format(why=f"{type(error).__name__}: {error}"))
+                told = True
+            await asyncio.sleep(30)
+            continue
+        await live(data, shared, store, person | {"code": code}, words)
 
 
 if __name__ == "__main__":

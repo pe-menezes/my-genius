@@ -7,3 +7,8 @@ hosts = []
 [program]
 line = ["wacli", "--store", "{home}"]
 stays = ["sync", "--follow", "--presence-mode", "quiet", "--refresh-contacts", "--max-reconnect", "0"]
+
+# How the person links it: the program gives a code, and they type it on the phone.
+[link]
+way = "code"
+line = ["auth", "--phone", "{phone}"]

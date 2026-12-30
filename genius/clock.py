@@ -57,8 +57,8 @@ class Clock:
         when = rrulestr(rule, dtstart=datetime.fromisoformat(start)).after(wall)
         return when.replace(tzinfo=zone).timestamp() if when else None
 
-    def told(self, at: float) -> str:
-        return told(at, self.zone)
+    def told(self, at: float, shape: str = "%Y-%m-%d %H:%M") -> str:
+        return told(at, self.zone, shape)
 
     def both(self, at: float) -> str:
         """The hour where they are, and at home too when they are not there."""

@@ -11,7 +11,8 @@ import time
 from asyncio import sleep, timeout
 from collections.abc import Awaitable, Callable
 
-from genius.door import Door, Refused
+from genius.door import Door
+from genius.http import Refused
 from genius.programs import Programs
 from genius.rules import Connector
 
@@ -35,6 +36,7 @@ async def look(connector: Connector, door: Door, copy: str = "") -> list[str]:
         LOG.info("%s: %s", name, type(error).__name__)
         if isinstance(error, OSError) and time.time() - float(store.fact(f"down {name}") or 0) > AGAIN:
             store.fact(f"down {name}", str(time.time()))
+            store.fact(f"why {name}", str(error)[:200])
             return [DOWN.format(name=name, why=error)]
         return []
     before = float(store.fact(f"looked {name}") or 0)

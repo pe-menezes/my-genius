@@ -80,6 +80,9 @@ class Store:
         assert row is not None
         return row
 
+    def waiting(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM asks WHERE state='waiting' ORDER BY id").fetchall()
+
     def twin(self, same: str) -> int | None:
         """A request that would do the very same thing, and still waits."""
         find = "SELECT id FROM asks WHERE ?<>'' AND instr(same,?)>0 AND state='waiting'"

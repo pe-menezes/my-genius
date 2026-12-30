@@ -103,6 +103,7 @@ class Connector:
     words: dict[str, str] = field(default_factory=dict)
     program: tuple[str, ...] = ()  # the one that speaks to the account, when nothing else does
     stays: tuple[str, ...] = ()  # the words that keep it listening
+    link: dict[str, Any] = field(default_factory=dict)  # how the person links it
     code: Any = None  # connector.py
     skill: Path | None = None
 
@@ -142,6 +143,7 @@ class Connector:
             words=titles | raw.get("words", {}) | said.get("words", {}),
             program=tuple(raw.get("program", {}).get("line", ())),
             stays=tuple(raw.get("program", {}).get("stays", ())),
+            link=raw.get("link", {}),
             code=program(folder / "connector.py"),
             skill=skill if skill.is_file() else None,
         )

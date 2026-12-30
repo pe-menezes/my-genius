@@ -18,3 +18,12 @@ description = ""
 # Google asks once more before a change. This is how it takes the yes that the person gave on the card.
 [tools.confirm]
 approval_choice = "ALLOW_ONCE"
+
+# How the person links it: they sign in at Google, with the app of whoever keeps this server.
+[link]
+way = "sign in"
+app = "google"
+start = "https://accounts.google.com/o/oauth2/v2/auth"
+token = "https://oauth2.googleapis.com/token"
+more = { access_type = "offline", prompt = "consent" }
+scopes = ["https://www.googleapis.com/auth/calendar"]

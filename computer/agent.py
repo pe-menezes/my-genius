@@ -26,6 +26,7 @@ from computer.talks import Talks  # noqa: E402
 STATE, SHARED = HOME / ".genius", Path(os.environ.get("GENIUS_SHARED", "/shared"))
 FOLDER = Path(os.environ.get("GENIUS_FOLDER", str(HOME / "Genius")))  # the memory
 ENGINE = Path(os.environ.get("GENIUS_MEMORY", "/opt/memory"))  # what keeps it, when it is there
+BROWSER = Path("/usr/local/lib/node_modules/playwright-core/lib/tools/skills")  # it comes with its own
 FILES = Path(os.environ.get("GENIUS_FILES", str(HOME / "Files")))  # the folder that the two share
 WAYS = {8080: "door.sock", 7071: "tools.sock"}  # what speaks HTTP finds the service here
 LIMIT = 64 * 1024 * 1024
@@ -77,12 +78,15 @@ class Claude:
         if self.seed.exists():  # it is not something they said, so it does not go with their words
             command += ["--append-system-prompt-file", str(self.seed)]
         command += os.environ.get("CLAUDE_FLAGS", "--permission-mode bypassPermissions").split()
+        if model := lent().get("GENIUS_MODEL"):  # they chose it, and the last one is the one that counts
+            command += ["--model", model]
         if self.session.exists():
             command += ["--resume", self.session.read_text().strip()]
         return command
 
     async def open(self) -> None:
         self.closing, self.spent = False, 0.0
+        learn()
         os.environ["TZ"] = (more := lent()).get("TZ") or os.environ.get(
             "TZ", "UTC"
         )  # the clock on their wall
@@ -217,6 +221,18 @@ def lent() -> dict[str, str]:
     except (OSError, ValueError):
         return {}
     return found
+
+
+def learn() -> None:
+    """How to use each account, and the browser, where the harness looks for what it can do."""
+    skills = HOME / ".claude" / "skills"
+    if skills.is_symlink():
+        skills.unlink()
+    shutil.rmtree(skills, ignore_errors=True)
+    skills.mkdir(parents=True)
+    ours = [*SHARED.glob("skills/*"), *BROWSER.glob("playwright-cli")]
+    for skill in ours:
+        (skills / skill.name).symlink_to(skill)
 
 
 def results(line: dict[str, Any]) -> set[str]:

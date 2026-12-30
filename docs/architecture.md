@@ -329,13 +329,17 @@ in the last line, and so were the shop and the electricity site, with real sign 
 | "What did you look at and did not tell me?" | it answered from what it had looked at |
 | "How are my orders?", in a shop that wants a sign in | the browser went to the phone, they signed in, and it told the orders. The true cookie was in no file of its computer |
 | "Send me the bill of the coffee maker", "cancel the lamp" | the first at once, the second with a card that says "Cancel order" and which one |
+| "Cancel the lamp" again, and the shop refuses, in a page like any other | the card said that it was not known yet; it read the page, looked at the order and told why |
+| A table for two, on the site of a restaurant with no sign in | a card with the name, the e-mail and the phone before anything went, and then "asked for, and not confirmed yet" |
+| An invitation, and something else comes to that hour before the yes | nothing was sent, and it asked which of the two |
 | "Buy a paper filter" | it filled the cart and handed them the browser, there, to pay |
 | A bill on a site that keeps the sign in inside the page, with a password that they gave | it signed in with the fake one and told how much |
 | The site of a museum, that asks for a proof of being a person | it did not try to pass for one, and handed it to them |
 | Four in the morning, with the real bot | it wrote down how a proposal stood, saw that two documents disagree about the deadline, and set itself to ask on Monday |
 
 The reviewer saw 27 kinds of request that real pages make by themselves, 14 that act for the person, three common
-ones and the buttons of a real electricity site. It was right in the 48, in a second and a half each.
+ones, the buttons of a real electricity site and twelve forms of sites with no sign in. It was right in the 60, in
+a second and a half each.
 
 **By old conversations.** An earlier assistant had a set of conversations it had to pass. The ones about the
 memory, the files, the voice and the way it talks ran again here, with the real model and the real engine, a
@@ -381,4 +385,5 @@ silence on events, and the same conversation after a restart.
 3. Done: the accounts, complete: Gmail, Calendar, the person's finance program and GitHub.
 4. Done: it speaks first, with events from the accounts and from WhatsApp, repeating reminders and to-dos.
 5. Done: the browser in the person's hand, passwords, the sites with a sign in, and their pages.
-6. The move from the old assistant, with the backup. The second harness comes after.
+6. The move from the old assistant, with the backup. It was rehearsed whole with the test account, there and back,
+   and with something failing at each step. The second harness comes after.

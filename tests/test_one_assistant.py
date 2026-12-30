@@ -213,6 +213,47 @@ class Desk:
         asyncio.run(go())
 
 
+@pytest.mark.parametrize(
+    ("asked", "told", "answered"),
+    [
+        ("say that you are here", "heard: ", True),
+        ("no account", WORDS["account"], False),  # the notice is ours
+        ("breaks", WORDS["trouble"], False),
+        ("silence", "lembrete", False),  # what rings meanwhile is not an answer
+        ("the chat does not take it", "O Telegram não aceitou", False),
+    ],
+)
+def test_what_was_asked_is_answered_by_its_own_turn_and_by_nothing_else(
+    short: Path, monkeypatch: pytest.MonkeyPatch, asked: str, told: str, answered: bool
+) -> None:
+    monkeypatch.setattr(computer, "PAUSE", 1.0)
+    desk = Desk(short, monkeypatch)
+    chat = desk.link.to_person
+
+    async def picky(text: str) -> None:
+        if "does not take it" in text:
+            raise Refused("sendMessage", 400, {"description": "no"})
+        await chat(text)
+
+    def state() -> int:
+        return int(desk.store.db.execute("SELECT taken FROM inputs WHERE id=1").fetchone()[0])
+
+    async def life() -> None:
+        desk.link.to_person = picky
+        await desk.link.tell("answer", asked)
+        if asked == "silence":
+            await desk.link.to_person("lembrete")
+        await desk.until(told)
+        await asyncio.sleep(0.3)
+        assert state() == (2 if answered else 1)
+        if asked == "no account":  # and when the model is back, it goes on and answers
+            await desk.until("heard: (The model was out")
+            await asyncio.sleep(0.1)
+            assert state() == 2
+
+    desk.run(life)
+
+
 def test_a_voice_note_is_heard_and_what_comes_next_does_not_wait(
     short: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

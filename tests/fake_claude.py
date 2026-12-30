@@ -49,6 +49,14 @@ for raw in sys.stdin:
         result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "call"}]}}
         for said in (over, result) if text == "in front" else (result, over):
             put(**said)
+    if text.endswith("no account</event>") or text.endswith("breaks</event>"):  # and how each one ends
+        why, error = ("api_error", {"error": "authentication_failed"}) if "account" in text else ("", {})
+        put(type="assistant", message={"content": [{"type": "text", "text": "It went wrong."}]}, **error)
+        put(type="result", num_turns=1, is_error=True, terminal_reason=why, result="It went wrong.")
+        continue
+    if text.endswith("silence</event>"):
+        put(type="result", num_turns=1, result="", terminal_reason="completed", total_cost_usd=0.5)
+        continue
     time.sleep(0.4 if "slowly" in text else 0)
     knows = " after what was said" if "begins here" in before else " in a new one" if before else ""
     assistant(type="text", text=f"heard{knows}: {os.path.expandvars(text)}")

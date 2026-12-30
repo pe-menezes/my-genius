@@ -31,6 +31,7 @@ class Link:
         self.store, self.words, self.clock, self.to_person = store, words, clock, to_person
         self._out: asyncio.StreamWriter | None = None
         self.busy = False  # the person is waiting, and it is working on it
+        self.got = False  # something that it wrote in this turn did reach them
 
     async def serve(self, path: Path) -> asyncio.Server:
         return await opening(path, self._computer, 16 * 1024 * 1024)
@@ -91,23 +92,29 @@ class Link:
         elif kind in ("busy", "idle"):
             self.busy = kind == "busy"
         elif kind == "text":
-            await self._say(str(message["text"]))
+            self.got = await self._say(str(message["text"])) or self.got
         elif kind == "turn":
             self.store.turn(str(message["origin"]), message.get("waited"), float(message.get("cost") or 0))
+            if self.got:  # a notice of ours or a reminder also reach them, and answer nothing
+                self.store.answered([int(one) for one in message.get("answered") or ()])
+            self.got = False
         elif kind == "trouble":
             LOG.warning("harness: %s %s", message.get("why"), message.get("text", ""))
             if message.get("asked"):
                 await self._say(self._trouble(message))
 
-    async def _say(self, text: str, owed: int = 0) -> None:
-        owed = owed or self.store.owe(text)
+    async def _say(self, text: str, owed: int = 0) -> bool:
+        """Whether the chat took it."""
+        owed, took = owed or self.store.owe(text), True
         try:
             await self.to_person(text)
         except OSError as error:  # the chat did not want it, and they have to know that there was something
             LOG.warning("the chat refused an answer: %s", error)
+            took = False
             with suppress(OSError):
                 await self.to_person(self.words["refused"].format(why=error))
         self.store.paid(owed)
+        return took
 
     def _trouble(self, message: dict[str, Any]) -> str:
         """What went wrong, for the person. The harness says why, and the words are ours."""

@@ -160,6 +160,10 @@ class Store:
         """Once the harness has it, the text lives in the conversation and in the memory, not here."""
         self.db.execute("UPDATE inputs SET taken=1, text='' WHERE id=?", (input_id,))
 
+    def answered(self, inputs: list[int]) -> None:
+        """The turn that took these in ended well, and what it wrote got to the person."""
+        self.db.executemany("UPDATE inputs SET taken=2 WHERE id=?", [(one,) for one in inputs])
+
     # What the person still has to hear. It stays here until the chat has it.
     def owe(self, text: str) -> int:
         return int(self.db.execute("INSERT INTO owed(text) VALUES(?)", (text,)).lastrowid or 0)
@@ -197,7 +201,7 @@ class Store:
         old = time.time() - older_than
         self.db.execute("DELETE FROM door WHERE at<?", (old,))
         self.db.execute("DELETE FROM asks WHERE settled<?", (old,))
-        self.db.execute("DELETE FROM inputs WHERE taken=1 AND at<?", (old,))
+        self.db.execute("DELETE FROM inputs WHERE taken>0 AND at<?", (old,))
         self.db.execute("DELETE FROM turns WHERE at<?", (old,))
 
     def fact(self, name: str, value: str | None = None) -> str | None:

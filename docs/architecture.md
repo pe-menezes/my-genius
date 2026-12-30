@@ -56,7 +56,8 @@ what may run at the same time.
   harness says it took it in. If the computer falls, it comes back, resumes the same conversation, gets what
   it missed and finishes what it was doing, looking first at what may be done already. If it falls again in
   the middle of the same thing, it stops and says so. An answer is written down too, and insists until the chat
-  takes it, also after a fall of the service.
+  takes it, also after a fall of the service. What was asked is answered only when its own turn ends well and
+  what it wrote got there: a notice that the model is out, or a reminder that rings meanwhile, answers nothing.
 - **When the model is out.** The harness tries again by itself. After a few seconds the person is told, once
   and in their language, that the message is kept, and the turn goes on when the model is back.
 - **Who asked.** A turn the person opened is answered in the chat, and so is one that a tap on a card opened.

@@ -186,7 +186,8 @@ class Claude:
                     yield {"type": "trouble", "text": str(line.get("result") or line.get("subtype"))[:500]}
                 total = float(line.get("total_cost_usd") or 0)
                 cost, self.spent = max(total - self.spent, 0.0), total
-                yield {"type": "idle", "own": bool(line.get("origin")), "cost": cost}
+                well = not line.get("is_error")
+                yield {"type": "idle", "own": bool(line.get("origin")), "cost": cost, "well": well}
         said = (await errors).decode("utf-8", "replace")[-500:]
         if "No conversation found" in said:  # it was put away for being old, and a new one opens
             self.session.unlink(missing_ok=True)
@@ -395,6 +396,7 @@ class Agent:
         self.sending = asyncio.Lock()
         self.ready = asyncio.Event()
         self.marks: dict[str, dict[str, Any]] = {}  # handed over, and not taken in yet
+        self.taken: list[int] = []  # taken in, and with no answer yet
         self.known: set[str] = set()
         self.busy = False  # what the service last heard
         self.outs, self.wrote, self.noticed = 0, 0.0, 0.0  # the model is out: tries, their words, our word
@@ -500,6 +502,7 @@ class Agent:
                     if message:
                         self.speech.took(message["origin"])
                         self.next = self.next or ("night" if message["night"] else "")
+                        self.taken.append(message["id"])
                         await self.send(message)
                 elif kind in ("text", "tool"):
                     self.is_back()
@@ -516,8 +519,9 @@ class Agent:
                     await self.send({"type": "text", "text": text})
                 if kind == "idle":
                     turn = {"origin": "person" if asked else "event", "waited": self.waited}
-                    await self.send({"type": "turn", "cost": event["cost"]} | turn)
-                    self.waited = None
+                    done = {"cost": event["cost"], "answered": self.taken if event["well"] else []}
+                    await self.send({"type": "turn"} | turn | done)
+                    self.waited, self.taken = None, []
                 await self.show()
                 quiet = kind == "stale" or (kind == "idle" and not self.speech.jobs)
                 if quiet and self.next and self.stale < 3:

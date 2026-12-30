@@ -68,7 +68,8 @@ what may run at the same time.
 - **What they write while a voice note is heard goes ahead of it**, because it may be about something else. Its
   place is still when it came, in the conversation and in the notes. The assistant is told that there is one
   before those words, and when it is heard, which words came after it. So "no, make it 9,800" corrects the voice
-  note that said twelve thousand, and does not lose to it.
+  note that said twelve thousand, and does not lose to it. What is about something else is answered at once, and
+  the rest gets one answer.
 
 ### Another harness
 
@@ -225,7 +226,7 @@ account, with requests nobody rehearsed.
 | A recording of a meeting, "what was agreed?" | who does what and by when, and that the proposal was now out of date |
 | "Forget the one about gluten" | gone from the notes and from the conversation, and the rest stayed |
 | A video by its link, and a page six seconds later | both answered, and it said that of the video it could only open the title |
-| By voice, a shopping list with sausage, and in writing, while that was heard, "no sausage, Caio does not eat pork" | it said that the voice note was still on its way, and then sent one file, with no sausage |
+| By voice, a shopping list with sausage, and in writing, while that was heard, "no sausage, Caio does not eat pork" | one file, with no sausage, and a new conversation knew the list without it |
 | By voice, something to keep, and in writing "cancel that reminder" | cancelled at once, and the voice note answered after |
 
 Each of these broke something that a scripted model never would, and the fix has a test: notes to itself

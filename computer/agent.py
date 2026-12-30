@@ -36,7 +36,10 @@ FELL = (
     "you cannot tell, say so. The person is still waiting, and the last thing you write reaches them.)"
 )
 OUT = "(The model was out, and your last turn was cut. What you had done is done. Go on from there.)"
-AHEAD = "(before this they said something by voice, that is still being heard and comes next)"
+AHEAD = (
+    "(before this they said something by voice, that is still being heard and comes next. If this may be "
+    "about it, end the turn with NOTHING, and answer the two together when it comes)"
+)
 BEFORE = (
     "This conversation begins here, but the two of you go on from before. This is the end of what was said, "
     "as it is in your memory. It is there for you to know, and it was already answered.\n\n{last}"

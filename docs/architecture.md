@@ -36,7 +36,7 @@ wrote, and it treats all that comes from the computer as something a stranger co
 
 One pair per person. Two people never share a computer, a key or a database. Two small containers go with the
 pair, each with no network and meeting the service in a folder of its own: the *reviewer*, that looks at what
-goes to a site where the person is signed in, and the *window*, the browser that they take in their hand.
+goes to a site in their name, and the *window*, the browser that they take in their hand.
 
 ## One conversation
 
@@ -104,12 +104,18 @@ something done.
 - **What they see is what goes.** A long text comes in parts, in order, and the buttons only after the last
   one got there. If a part does not arrive, there are no buttons and nothing goes. What goes out is always
   inside a quote, so a text that imitates a card stays a text. A field nobody named shows up with its own name.
-- **What the account answers is what is told**, on the card and to the assistant: done, not done, or no answer,
-  in which case it has to look before trying again. An answer that is empty, or about another call, is no answer.
+- **What the account answers is what is told**, on the card and to the assistant: done, not done, or not known,
+  in which case it has to look before trying again. That it answered well is not enough. A merge is done when
+  GitHub says that it joined, and an answer that is empty, or about another call, says nothing. A site speaks to
+  a person, in a page, and a page that refuses comes as well as one that thanks. So there it is never known, and
+  the assistant reads the page and looks.
+- **It is for how things were.** Before it sends, the door looks again. A message that got an answer, another
+  branch to join, or something new at that hour of the calendar stops it, and the assistant is told how it is now.
 - **An account may ask again.** Gmail does, before it sends or archives. The door repeats the yes only when the
   question is about what was on the card: the same people, each in the same place. Someone who was in a hidden
-  copy and shows up in the open, someone the text of the e-mail merely mentions, or a question about something
-  else become a card of their own, that says so.
+  copy and shows up in the open, someone the text of the e-mail merely mentions, a place that we do not know, or
+  a question about something else become a card of their own, that says so. For what reaches nobody, like the
+  trash, the question may name whoever wrote those e-mails.
 - **It dies when it should.** They can give up on it by just saying so (`withdraw`), and a day without an answer
   is a no. The same thing asked twice is one card. Each card carries a mark of its own request, so an old one
   approves nothing after a backup is put back. A fall right after the yes is told as a doubt, and never resent.
@@ -145,7 +151,8 @@ about any account. Take the folder away and the account is gone, with all that c
 - **An account that signs in** keeps in the service what renews its key. The door asks for the next one a
   little before the old one ends, and the computer goes on with the same fake.
 - **Accounts with a plain API** (GitHub) are ruled by address. Cloning, branches and pull requests in what is
-  theirs are free. The main branch, tags, a merge and what is of others wait.
+  theirs are free. The main branch, tags, a merge and what is of others wait. A merge has to say which version it
+  is, so GitHub itself refuses one that is newer than what they saw.
 - **An account that only speaks through a program** (WhatsApp, `genius/programs.py`) has it running in the
   service, beside the keys, because what it keeps opens the account. The computer gets a copy of what there is
   to read, with a search, and there is no way to send. To write to somebody, the text goes ready to the phone of
@@ -161,12 +168,14 @@ Nobody has to ask. Three things wake it, and none of them is an order to speak: 
 it ends the turn with nothing said.
 
 - **News** (`genius/news.py`). Plain code asks each account every five minutes, the connector says what is new
-  there, and the model only hears when there is something. The first look only finds out where to begin. An
-  account that does not answer is told once a day.
+  there, and the model only hears when there is something. The first look only finds out where to begin, and each
+  one reads all the pages before it remembers where it stopped. An event is gone only when the calendar says so
+  of that very event. An account that does not answer is told once a day.
 - **Rounds.** Every few hours of the day it looks at everything at once, because the best of what it has to say
   is in two places: a charge in the finance program, and the note that says it was cancelled.
 - **The night.** At four it reads the talks of the day, puts its notes in order, and the conversation begins
-  again from them. After that the copy of everything is sealed (`deploy/backup.sh`).
+  again from them. After that the copy of everything is sealed (`deploy/backup.sh`). It is opened before, in
+  another place, and with any part missing there is no copy and it fails.
 
 What reaches the person without a model, like a reminder, is told to it with the next thing they say, so that
 "done" is understood. What it should say and what it should let go is taught in `computer/HOUSE.md`, in the
@@ -232,7 +241,7 @@ its copy in step by itself (`deploy/laptop.sh`), through the same way in as the 
 of the computer. It was a link once, `find` does not walk into a link, and the assistant said that a file they
 had sent did not exist.
 
-## The sites where they are signed in
+## The sites
 
 The browser of the assistant goes out by the door like everything else. What a site knows the person by is as
 good as a key, so it stays in the door (`genius/sites.py`): a cookie that no page can read, a token that the page
@@ -246,6 +255,11 @@ rule by words would not do. On a real site, to download a bill and to pay it by 
 same address, and only a code inside tells them apart. So the door reads, in the page that the site itself gave,
 the name of the button that has that code (`genius/forms.py`), and what is written beside it. That goes to the
 reviewer, and to the card. What it let go is not asked about again. With nobody to look, nothing goes.
+
+On a site where they are not signed in, most of what a page sends is the page working by itself, and to look at
+all of it would make every search slow. What gives a form away is that it says who the person is. So what has an
+address of somebody, or their name, goes to the reviewer too, wherever it goes. A form with a phone and nothing
+else still passes.
 
 **Paying is theirs**, and there is no yes for it. The assistant leaves it ready and hands them the browser.
 
@@ -345,8 +359,9 @@ silence on events, and the same conversation after a restart.
 - **A site that serves only one country.** Where this runs is another one, and three of twenty-six that were
   tried there did not open, though they open at the house of the person. The way out of that is in the branch
   `their-own-exit`, and it is not decided.
-- **What is sent to a site where they are not signed in.** The reviewer does not see it. The assistant is told to
-  ask first, and nothing else holds it.
+- **What depends on a model seeing what something is.** The reviewer tells what acts for the person from what does
+  not, and outside of the sites with a sign in it only sees what has a name or an address. When nobody asked for
+  anything, that the assistant only looks and files, and proposes the rest, is what it was told, and no wall.
 - **WhatsApp and GitHub with a real account.** What reads them was tried on made-up ones.
 - **The front with somebody at the other side of Cloudflare.** Its keys were fetched, and the tokens were made up.
 - **The harness with every permission.** So far it runs with a list of allowed tools.

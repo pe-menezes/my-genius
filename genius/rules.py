@@ -44,8 +44,9 @@ class Verdict:
     tool: str = ""  # its name, or `PUT /path`
     given: dict[str, Any] = field(default_factory=dict)
     seen: dict[str, str] = field(default_factory=dict)  # what the account says of the ids in it
+    also: str = ""  # what they should know before they say yes, as it is now
     warn: str = ""  # what the assistant should know before it goes
-    names: str = ""  # who else is in what it is about: not on the card, and the account may name them
+    names: str = ""  # who is in what it is about, when it reaches nobody: the account may name them
 
 
 @dataclass(frozen=True)
@@ -72,7 +73,8 @@ class Http:
     body: re.Pattern[bytes] | None
     act: Act
     title: str
-    refused: re.Pattern[bytes] | None  # in an answer that looks fine, what says that it was not done
+    done: re.Pattern[bytes] | None  # what an answer has to say for it to be done
+    refused: re.Pattern[bytes] | None  # in an answer that looks fine, what says that it was not
 
     def fits(self, method: str, path: str, body: bytes) -> bool:
         return (
@@ -134,7 +136,7 @@ class Connector:
                     re.compile(r["body"].encode()) if "body" in r else None,
                     r["act"],
                     titles.get(r.get("title", ""), r.get("title", "")),
-                    re.compile(r["refused"].encode()) if "refused" in r else None,
+                    *(re.compile(r[say].encode()) if say in r else None for say in ("done", "refused")),
                 )
                 for r in raw.get("http", ())
             ),
@@ -150,14 +152,13 @@ class Connector:
 
     def covers(self, question: str, given: dict[str, Any], seen: str = "") -> bool:
         """Whether the yes to a request also answers what its account asks about it. Whoever the question
-        names has to be on the card in that very place: `Cc: bia@...` only when Bia was in `cc`. Under a
-        label that is no place, like a subject, it may be anyone the card names, and the text that goes
-        out may name anybody. A question that names nobody of the card is about something else."""
+        names has to be on the card in that very place: `Cc: bia@...` only when Bia was in `cc`. A subject
+        may name anyone the card names, the text that goes out may name anybody, and under a label that we
+        do not know nobody may be named. A question that names nobody of the card is about something else.
+        What reaches nobody, like the trash, may name whoever is in what it is about."""
         card = {place.lower(): addresses(plain(given.get(place, ""))) for place in self.who}
         everyone = {address for place in card.values() for address in place}
-        if not everyone:  # it reaches nobody, and the names are of who is in what it is about
-            card = {}
-        anywhere, met = addresses("\n".join([seen, *map(plain, given.values())])), set[str]()
+        said, met = addresses("\n".join(map(plain, given.values()))), set[str]()
         for line in question.splitlines():
             label = LABEL.match(line)
             place = label[1].lower() if label else ""
@@ -165,8 +166,12 @@ class Connector:
                 break
             if place == "from":  # that is the person
                 continue
-            found = addresses(line)
-            if not found <= (card.get(place, anywhere) if label else everyone):
+            may = everyone
+            if label and everyone:
+                may = card.get(place, said if place in given else set())
+            elif label:
+                may = said | addresses(seen)
+            if not (found := addresses(line)) <= may:
                 return False
             met |= found
         return not everyone or bool(met & everyone)
@@ -246,6 +251,17 @@ def clear(text: str) -> str:
 
 def addresses(text: str) -> set[str]:
     return {address.lower() for address in ADDRESS.findall(text)}
+
+
+async def pages(read: Read, tool: str, given: dict[str, Any], name: str) -> list[dict[str, Any]]:
+    """All that a look finds, and not only its first page."""
+    found, more = list[dict[str, Any]](), dict[str, str]()
+    while True:
+        page = await read(tool, given | more)
+        found += page.get(name) or ()
+        if not page.get("nextPageToken"):
+            return found
+        more = {"pageToken": page["nextPageToken"]}
 
 
 def parsed(body: bytes) -> dict[str, Any] | None:
@@ -367,11 +383,12 @@ class Rules:
             facts, text = readable(verdict.given, connector.labels, seen)
         elif seen:  # the account says it better than the address and the numbers in it
             facts, text = "\n".join(line for line in seen.values() if line), ""
-        facts = "\n".join(part for part in (facts, str(found.get("also", ""))) if part)
         same = verdict.same or hashlib.sha256(verdict.body).hexdigest()
         title = str(found.get("title") or verdict.title)
+        also, warn, names = (str(found.get(name, "")) for name in ("also", "warn", "names"))
+        facts = "\n".join(part for part in (facts, also) if part)
         now = replace(verdict, act=act, title=title, facts=facts, text=text, seen=seen, same=same)
-        return replace(now, warn=str(found.get("warn", "")), names=str(found.get("names", "")))
+        return replace(now, also=also, warn=warn, names=names)
 
     def learn(self, connector: Connector, sent: bytes, data: bytes) -> list[str]:
         """An account says of each of its tools whether it only looks. Those are free, and so is the one that
@@ -405,9 +422,13 @@ class Rules:
         if status >= 300:
             return Outcome("failed", f"{status} {text}")
         if asked is None or asked.get("method") != "tools/call":
-            rules = [rule for c in self.connectors if on(host, c.hosts) for rule in c.http if rule.refused]
-            no = any(r.fits(*where, sent) and r.refused and r.refused.search(data) for r in rules)
-            return Outcome("failed" if no else "done", text)
+            rules = [rule for c in self.connectors if on(host, c.hosts) for rule in c.http]
+            rule = next((rule for rule in rules if rule.fits(*where, sent)), None)
+            if rule and rule.refused and rule.refused.search(data):
+                return Outcome("failed", text)
+            if rule and rule.done and not rule.done.search(data):
+                return Outcome("doubt", f"what came does not say that it was done: {text}")
+            return Outcome("done", text)
         message = spoken(data, asked.get("id")) or {}
         if error := message.get("error"):
             return Outcome("failed", str(error.get("message", error) if isinstance(error, dict) else error))

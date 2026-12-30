@@ -4,10 +4,12 @@ opens the account. And what is new there, when it is theirs."""
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import time
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -70,19 +72,22 @@ def linked(home: Path) -> bool:
 
 
 async def call(name: str, given: dict[str, Any], run: Any, files: Path) -> str:
-    folder = files / "WhatsApp"
-    folder.mkdir(exist_ok=True)
-    folder.chmod(0o777)
-    words = ("media", "download", "--chat", given["chat"], "--id", given["id"], "--output", str(folder))
-    before = set(folder.iterdir())
-    await run("--read-only", *words, wait=120)
-    new = (
-        sorted(set(folder.iterdir()) - before)
-        or sorted(folder.iterdir(), key=lambda one: one.stat().st_mtime)[-1:]
-    )
-    for one in new:
-        one.chmod(0o666)
-    return f"~/{files.name}/WhatsApp/{new[0].name}" if new else "It is not there any more."
+    with TemporaryDirectory() as apart:  # what is in it after is of this message, and of no other
+        words = ("media", "download", "--chat", given["chat"], "--id", given["id"], "--output", apart)
+        said = await run("--read-only", *words, wait=120)
+        came = [one for one in Path(apart).rglob("*") if one.is_file()]
+        if len(came) != 1:
+            return f"It did not come, so tell them that. What the program said: {said[-300:] or 'nothing'}"
+        folder, number = files / "WhatsApp", 1
+        folder.mkdir(exist_ok=True)
+        folder.chmod(0o777)
+        path = folder / came[0].name
+        while path.exists() and path.read_bytes() != came[0].read_bytes():
+            number += 1
+            path = folder / f"{came[0].stem} ({number}){came[0].suffix}"
+        shutil.copyfile(came[0], path)
+        path.chmod(0o666)
+        return f"~/{files.name}/WhatsApp/{path.name}"
 
 
 def share(home: Path, copy: Path, zone: str) -> None:

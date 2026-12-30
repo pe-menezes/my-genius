@@ -1,9 +1,10 @@
-"""The sites where the person is signed in.
+"""The sites, that are no account with a connector of its own.
 
-What a site knows them by is as good as a key, so it is kept like one: the assistant's browser has a fake of
-it, that the door makes good on the way to that very site. Looking is free there. What is not a look goes
-first to the reviewer, another model in a place of its own, that sees this one request and what was pressed
-for it, and nothing else. What acts for the person waits for their yes, and paying is theirs to do.
+Where the person is signed in, what the site knows them by is as good as a key, so it is kept like one: the
+assistant's browser has a fake of it, that the door makes good on the way to that very site. Looking is free.
+What is not a look goes first to the reviewer, another model in a place of its own, that sees this one request
+and what was pressed for it, and nothing else. So does, anywhere, what says who the person is. What acts for
+them waits for their yes, and paying is theirs to do.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from urllib.parse import urlsplit
 from genius.forms import carried, listed, pressed, words_of
 from genius.http import fields
 from genius.keys import JWT, Keys
-from genius.rules import How, Outcome, Verdict, on
+from genius.rules import ADDRESS, Outcome, Verdict, on
 
 LOG = logging.getLogger("sites")
 SECOND = {"com", "co", "org", "net", "gov", "edu", "ac", "gob", "jus", "leg", "mil", "blog", "tv"}
@@ -43,7 +44,7 @@ PAY = (
     "Paying is theirs to do, and never yours. Leave it ready, save the state of your browser and hand it to "
     "them with `browser_to_them`"
 )
-UNSEEN = "Whoever checks what goes to a site where they are signed in did not answer, so nothing was sent"
+UNSEEN = "Whoever checks what goes to a site in their name did not answer, so nothing was sent"
 
 
 def site_of(host: str) -> str:
@@ -62,9 +63,17 @@ def ends(token: str) -> float:
         return 0.0
 
 
+def kind_of(head: dict[bytes, bytes]) -> str:
+    return head.get(b"content-type", b"").decode("latin1").lower()
+
+
 class Sites:
-    def __init__(self, keys: Keys, shared: Path, reviewer: Path, words: dict[str, str]) -> None:
+    def __init__(
+        self, keys: Keys, shared: Path, reviewer: Path, words: dict[str, str], name: str = ""
+    ) -> None:
         self.keys, self.folder, self.reviewer, self.words = keys, shared / "sites", reviewer, words
+        names = "|".join(re.escape(one) for one in name.split() if len(one) > 2)
+        self.name = re.compile(rf"(?i)\b(?:{names})\b") if names else None
         self.pages: dict[str, deque[tuple[str, str]]] = {}  # the last ones of each site: their path, and all
         self.passed: set[str] = set()  # what the reviewer already let go, by its shape
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -73,6 +82,14 @@ class Sites:
         """The site where they are signed in that this address is of, or nothing."""
         ours = (key for key in self.keys.all if key.name.startswith("site ") and on(host, key.hosts))
         return next((key.name.split(" ")[1] for key in ours), "")
+
+    def about_them(self, host: str, given: dict[bytes, bytes], body: bytes) -> bool:
+        """Whether what goes to a stranger says who they are: an address of somebody, or their name. It is how
+        a form that anyone may fill in is told from what a page sends by itself all the time."""
+        if any(on(host, key.hosts) for key in self.keys.all):  # like the model
+            return False
+        said = " ".join(value for _, value in carried(kind_of(given), body))
+        return bool(ADDRESS.search(said) or (self.name and self.name.search(said)))
 
     # What a site gave
     def meet(self, site: str, state: dict[str, Any]) -> str:
@@ -194,15 +211,17 @@ class Sites:
 
     # What goes to it
     async def look(
-        self, site: str, verdict: Verdict, host: str, method: str, path: str, head: dict[bytes, bytes]
+        self, verdict: Verdict, host: str, method: str, path: str, head: dict[bytes, bytes]
     ) -> Verdict:
-        """Not a look, where they are signed in."""
-        kind = head.get(b"content-type", b"").decode("latin1").lower()
-        pairs, came = carried(kind, verdict.body), urlsplit(head.get(b"referer", b"").decode("latin1"))
+        """Not a look, where they are signed in or with something of theirs in it."""
+        site, inside = site_of(host), "signed in" if self.knows(host) else "not signed in"
+        pairs = carried(kind_of(head), verdict.body)
+        came = urlsplit(head.get(b"referer", b"").decode("latin1"))
         done = pressed(self.pages.get(site, ()), urlsplit(path).path, came.path, pairs)
         of = f"the page “{done.title}” {came.geturl()[:300]}" if came.path else "a program"
         what = ", ".join(f"“{name}”" for name in done.names) or "not known"
-        lines = [f"Site: {site}", f"Request: {method} https://{host}{path[:600]}", f"It comes from {of}"]
+        lines = [f"Site: {site}, where the person is {inside}"]
+        lines += [f"Request: {method} https://{host}{path[:600]}", f"It comes from {of}"]
         lines += [f"Pressed, as the site shows it: {what}", f"Beside it: {done.where}"]
         about = "\n".join([*lines, "It carries:", *listed(pairs, MUCH)])
         shape = hashlib.sha256(re.sub(r"\d{3,}", "#", about).encode()).hexdigest()
@@ -224,17 +243,18 @@ class Sites:
         facts = "\n".join(f"{self.words[name]}: {value}" for name, value in card.items() if value)
         text = "\n".join(listed([pair for pair in pairs if pair not in done.known], MUCH))
         same = hashlib.sha256(f"{method} {host}{path}\n".encode() + verdict.body).hexdigest()
-        name = f"{site}: {done.names[0]}" if done.names else site
+        name = f"{site}: {done.names[0]}" if done.names else self.words["form"].format(site=site)
         return replace(verdict, act="ask", title=name, facts=facts, text=text, same=same)
 
     def outcome(self, status: int, got: dict[bytes, bytes], data: bytes) -> Outcome:
-        """What a site answered to something that went with a yes. It says it to a person, in a page."""
+        """What a site answered to something that went with a yes. It says it to a person, in a page, and a
+        page that says no comes as well as one that says yes. So this is never the proof: who asked reads
+        it, and looks."""
         text, kind = data.decode("utf-8", "replace"), got.get(b"content-type", b"")
         text = words_of(text) if b"html" in kind else text if b"json" in kind or b"text" in kind else ""
         if 300 <= status < 400:
-            text = f"it went on to {got.get(b'location', b'').decode('latin1')}. Look there to be sure"
-        how: How = "doubt" if status >= 500 else "failed" if status >= 400 else "done"
-        return Outcome(how, f"{status} {text}".strip())
+            text = f"and went on to {got.get(b'location', b'').decode('latin1')}"
+        return Outcome("failed" if 400 <= status < 500 else "doubt", f"it answered {status} {text}".strip())
 
     async def _ask(self, about: str) -> str:
         async with asyncio.timeout(WAIT):

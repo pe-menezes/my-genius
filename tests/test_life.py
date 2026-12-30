@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 from contextlib import suppress
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +16,7 @@ from genius import news
 from genius.clock import Clock, told
 from genius.store import Store
 from tests.test_connectors import MINE, Home, agenda, at_home, event, mail
-from tests.test_genius import WORDS
+from tests.test_genius import WORDS, http, rpc
 
 HOME = "America/Sao_Paulo"
 
@@ -132,34 +132,119 @@ def looked(home: Home, name: str) -> Any:
     return news.look(next(c for c in home.door.rules.connectors if c.name == name), home.door)
 
 
+def ago(hours: float) -> str:
+    return (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def came(number: str, hours: float, *more: dict[str, Any]) -> dict[str, Any]:
+    """A conversation that came to the inbox."""
+    return {"id": f"t{number}", "messages": [mail(f"m{number}") | {"date": ago(hours)}, *more]}
+
+
+def paged(name: str, all_of_them: list[dict[str, Any]], many: int) -> Any:
+    """An account that gives them a page at a time."""
+
+    def answer(given: dict[str, Any]) -> dict[str, Any]:
+        at = int(given.get("pageToken") or 0)
+        more = {"nextPageToken": str(at + many)} if at + many < len(all_of_them) else {}
+        return {name: all_of_them[at : at + many], "timeZone": "America/Sao_Paulo"} | more
+
+    return answer
+
+
 def test_only_what_is_new_wakes_it(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
-        old = {"id": "t1", "messages": [mail("m1") | {"date": "2026-12-28T10:00:00Z", "labelIds": ["INBOX"]}]}
+        old = came("1", 30)
         home.world.has = {"search_threads": {"threads": [old]}}
         assert await looked(home, "gmail") == []  # the first time it only finds out where it begins
-        new = mail("m2", "Proposta") | {
-            "date": "2026-12-28T11:00:00Z",
-            "labelIds": ["INBOX"],
-            "snippet": "Topam?",
-        }
-        home.world.has = {"search_threads": {"threads": [{"id": "t2", "messages": [new]}, old]}}
+        new = {"id": "t2", "messages": [mail("m2", "Proposta") | {"date": ago(1), "snippet": "Topam?"}]}
+        home.world.has = {"search_threads": {"threads": [new, old]}}
         (line,) = await looked(home, "gmail")
         assert "Proposta" in line and "Topam?" in line and "m2" in line
         assert await looked(home, "gmail") == []
-        home.world.has = {}
+
+    at_home(tmp_path, life)
+
+
+def test_many_at_once_are_all_told_and_each_only_once(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        home.world.has = {"search_threads": {"threads": []}}
+        assert await looked(home, "gmail") == []
+        many = [came(str(number), 1) for number in range(120)]
+        home.world.has = {"search_threads": paged("threads", many, 50)}
+        assert len(await looked(home, "gmail")) == 120 and await looked(home, "gmail") == []
+        home.world.has = {"search_threads": paged("threads", many[7:], 50)}  # they put some away
+        assert await looked(home, "gmail") == []
+        back = came("3", 1, mail("m200", "Re: Oferta") | {"date": ago(0)})  # and somebody answers one
+        home.world.has = {"search_threads": paged("threads", [back, *many[7:]], 50)}
+        (line,) = await looked(home, "gmail")
+        assert "m200" in line
+        ages = came("4", 24 * 9, mail("m201") | {"date": ago(0)})  # one from before they were here
+        home.world.has = {"search_threads": paged("threads", [ages], 50)}
+        (line,) = await looked(home, "gmail")
+        assert "m201" in line
+
+    at_home(tmp_path, life)
+
+
+def test_a_long_conversation_is_read_whole(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        home.world.has = {"search_threads": {"threads": []}}
+        await looked(home, "gmail")
+        said = [mail(f"m{number}") | {"date": ago(24 * 7)} for number in range(6)]
+        said += [mail("m6", "Re: Oferta") | {"date": ago(0)}]
+        found = {"id": "t1", "messageCount": 7, "messages": said[:5]}
+        home.world.has = {"search_threads": {"threads": [found]}, "get_thread": {"messages": said}}
+        (line,) = await looked(home, "gmail")
+        assert "m6" in line
 
     at_home(tmp_path, life)
 
 
 def test_the_calendar_wakes_it_when_somebody_changes_something(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
-        home.world.has = agenda(event(updated="1"))
+        home.world.has = agenda(event(updated=ago(90)))
         assert await looked(home, "calendar") == []
-        moved = event(updated="2", organizer={"email": "ana@b.com"})
-        home.world.has = agenda(moved, event(id="e2", summary="Reunião", updated="1"))
+        moved = event(updated=ago(0), organizer={"email": "ana@b.com"})
+        home.world.has = agenda(moved, event(id="e2", summary="Reunião", updated=ago(0)))
         lines = await looked(home, "calendar")
         assert len(lines) == 2 and "Dentista" in lines[0] and "Reunião" in lines[1]
         assert await looked(home, "calendar") == [] and MINE
+
+    at_home(tmp_path, life)
+
+
+def test_an_event_is_gone_only_when_the_calendar_says_so(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        def day(number: int, **more: Any) -> dict[str, Any]:
+            return event(id=f"e{number}", summary=f"Dia {number}", updated=ago(90)) | more
+
+        many = [day(number) for number in range(260)]
+        home.world.has = {"list_events": paged("events", many, 250)}
+        assert await looked(home, "calendar") == []
+        old = day(300)  # it was set long ago, and with the days it came into these two weeks
+        new = day(301, updated=ago(0))
+        home.world.has = {"list_events": paged("events", [old, new, *many], 250)}
+        (line,) = await looked(home, "calendar")
+        assert line.startswith("New: Dia 301")  # and the one that went to the second page is still there
+
+        def one(given: dict[str, Any]) -> Any:
+            gone = "The requested event could not be found or has been deleted."
+            far = {"start": {"dateTime": "2028-03-01T13:00:00Z"}, "end": {"dateTime": "2028-03-01T14:00:00Z"}}
+            if given["eventId"] == "e5":
+                return rpc({"content": [{"type": "text", "text": gone}], "isError": True})
+            return day(6) | far if given["eventId"] == "e6" else http(b"", 503)
+
+        left = [one for one in [old, new, *many] if one["id"] not in ("e5", "e6")]
+        home.world.has = {"list_events": paged("events", left, 250), "get_event": one}
+        assert sorted(await looked(home, "calendar")) == [
+            "Changed: Dia 6, qua 01/03/2028, das 10h00 às 11h00 [eventId e6]",
+            "Gone: Dia 5, qui 07/01/2027, das 10h00 às 11h00",
+        ]
+        home.world.has["list_events"] = paged("events", left[1:], 250)  # and now it cannot tell
+        assert "does not answer" in (await looked(home, "calendar"))[0]
+        home.world.has["list_events"] = paged("events", left, 250)  # so it did not forget it
+        assert await looked(home, "calendar") == []
 
     at_home(tmp_path, life)
 

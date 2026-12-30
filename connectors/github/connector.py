@@ -11,8 +11,12 @@ API = "https://api.github.com"
 Words = dict[str, str]
 CHANGE = """query($id: ID!) { viewer { login } node(id: $id) {
   ... on Repository { nameWithOwner }
-  ... on PullRequest { number title additions deletions changedFiles headRefName headRefOid
+  ... on PullRequest { number title additions deletions changedFiles headRefName headRefOid baseRefName
     repository { nameWithOwner } } } }"""
+WHICH = (
+    "Say which version it is, so that what goes is what they saw and nothing newer. The last commit there "
+    "now is {sha}: it is `sha` in the API, and `gh pr merge --match-head-commit {sha}`."
+)
 
 
 async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dict[str, Any] | None:
@@ -22,7 +26,8 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
     if found := re.fullmatch(r"/repos/([^/]+/[^/]+)/pulls/(\d+)/merge", path):
         one = await read(f"GET {API}/repos/{found[1]}/pulls/{found[2]}", {})
         about = {"files": one["changed_files"], "more": one["additions"], "less": one["deletions"]}
-        return {"show": request(found[1], one | about, one["head"]["ref"], one["head"]["sha"], words)}
+        about |= {"head": one["head"]["ref"], "base": one["base"]["ref"]}
+        return request(found[1], one | about, one["head"]["sha"], given.get("sha"), words)
     if method == "POST" and (found := re.fullmatch(r"/repos/([^/]+)/([^/]+)/pulls", path)):
         me = await read(f"GET {API}/user", {})
         if found[1].lower() == str(me["login"]).lower():
@@ -46,18 +51,22 @@ async def graph(given: dict[str, Any], read: Read, words: Words) -> dict[str, An
     if calls[0] == "createPullRequest" and node["nameWithOwner"].split("/")[0].lower() == me:
         return {"act": "pass"}
     if calls[0] == "mergePullRequest":
-        sizes = {"files": node["changedFiles"], "more": node["additions"], "less": node["deletions"]}
-        repo, head = node["repository"]["nameWithOwner"], node["headRefName"]
-        show = request(repo, node | sizes, head, node["headRefOid"], words)
-        return {"show": show, "title": words["merge"]}
+        about = {"files": node["changedFiles"], "more": node["additions"], "less": node["deletions"]}
+        about |= {"head": node["headRefName"], "base": node["baseRefName"]}
+        repo, said = node["repository"]["nameWithOwner"], (put or {}).get("expectedHeadOid")
+        return request(repo, node | about, node["headRefOid"], said, words) | {"title": words["merge"]}
     return None
 
 
-def request(repo: str, one: dict[str, Any], head: str, sha: str, words: Words) -> dict[str, str]:
-    change = words["change"].format(files=one["files"], more=one["more"], less=one["less"], head=head)
-    return {
+def request(repo: str, one: dict[str, Any], sha: str, said: str | None, words: Words) -> dict[str, Any]:
+    """What joins what, and at which version. GitHub refuses it when a newer one came in the meantime."""
+    if said != sha:
+        return {"act": "deny", "why": WHICH.format(sha=sha)}
+    names = ("files", "more", "less", "head", "base")
+    show = {
         "repo": fact(words["repo"], repo),
         "request": fact(words["request"], f"#{one['number']} {one['title']}"),
-        "change": change,
-        "at": fact(words["at"], sha[:7]),
+        "change": words["change"].format(**{name: one[name] for name in names}),
+        "at": fact(words["at"], sha),
     }
+    return {"show": show}

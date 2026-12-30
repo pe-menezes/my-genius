@@ -32,8 +32,8 @@ import sys, time
 from pathlib import Path
 home = Path(sys.argv[2])
 (home / "calls").open("a").write(" ".join(sys.argv[3:]) + "\\n")
-if "download" in sys.argv:
-    (Path(sys.argv[-1]) / "exame.pdf").write_text("a file")
+if "download" in sys.argv and "GONE" not in sys.argv:
+    (Path(sys.argv[-1]) / "exame.pdf").write_text(sys.argv[sys.argv.index("--id") + 1])
 if "sync" in sys.argv:
     time.sleep(5)
 """
@@ -109,7 +109,14 @@ def test_the_computer_reads_the_messages_and_not_what_opens_the_account(
     assert b"SECRET" not in everything and b"KEYS" not in everything
     assert [tool["name"] for tool in ours.tools()] == ["whatsapp_file"]
     given = {"chat": "5521@s.whatsapp.net", "id": "F1"}
-    assert asyncio.run(ours.call("whatsapp_file", given)) == "~/files/WhatsApp/exame.pdf"
+    for name, at in (
+        ("F1", "exame.pdf"),
+        ("F2", "exame (2).pdf"),
+        ("F1", "exame.pdf"),
+    ):  # one name, two files
+        assert asyncio.run(ours.call("whatsapp_file", given | {"id": name})) == f"~/files/WhatsApp/{at}"
+        assert (tmp_path / "files/WhatsApp" / at).read_text() == name
+    assert "It did not come" in str(asyncio.run(ours.call("whatsapp_file", given | {"id": "GONE"})))
     assert "--read-only media download" in (account / "calls").read_text()
     assert asyncio.run(ours.call("another", {})) is None
 

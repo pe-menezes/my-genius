@@ -90,7 +90,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
     chat.told = lambda text: link.tell("said", text)
     # The folder of the reviewer has its way to the model, and nothing of this person.
     review = Path(os.environ.get("GENIUS_REVIEW", str(data / "review")))
-    sites = Sites(keys, shared, review / "ask.sock", words)
+    sites = Sites(keys, shared, review / "ask.sock", words, person.get("name", ""))
     door = Door(
         Authority(data, shared / "ca"),
         keys,

@@ -4,19 +4,27 @@ and what is at the same time."""
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from genius.rules import Read, fact
+from genius.rules import Read, fact, pages
 
 Words = dict[str, str]
 PEOPLE = ("attendees", "addedAttendees", "removedAttendeeEmails")
+GONE = "could not be found or has been deleted"  # as Google says it
 
 
 async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dict[str, Any] | None:
     if tool not in ("create_event", "update_event", "delete_event", "respond_to_event"):
         return None
+    edges = [given[name] for name in ("startTime", "endTime") if given.get(name)]
+    if any(datetime.fromisoformat(edge).tzinfo for edge in edges):
+        # With both, Google goes by this one, and the card would show the numbers as if they were of there.
+        return {
+            "act": "deny",
+            "why": "Write the hour of there, with no Z and no offset, and its timeZone apart.",
+        }
     calendar = given.get("calendarId") or "primary"
     event: dict[str, Any] = {}
     if "eventId" in given:
@@ -63,32 +71,44 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
 
 
 async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
-    """What appeared, moved or went away in the next two weeks."""
-    now = datetime.now(ZoneInfo(words["here"])).replace(tzinfo=None, microsecond=0)
+    """What appeared, moved or went away in the next two weeks. The mark has how each one was, and since when
+    a change is news: with the days, what was set long ago also comes into those two weeks."""
+    here = datetime.now(ZoneInfo(words["here"]))
+    now = here.replace(tzinfo=None, microsecond=0)
     window = {"startTime": now.isoformat(), "endTime": (now + timedelta(days=14)).isoformat()}
-    page = await read("list_events", window | {"timeZone": words["here"], "pageSize": 100})
+    look = window | {"timeZone": words["here"], "pageSize": 250}
     found = {
-        one["id"]: [
-            one.get("updated") or "",
-            told(one, words["here"], words),
-            (one.get("end") or {}).get("dateTime"),
-        ]
-        for one in page.get("events") or ()
+        one["id"]: [one.get("updated") or "", told(one, words["here"], words), over(one, words["here"])]
+        for one in await pages(read, "list_events", look, "events")
         if one.get("status") != "cancelled"
     }
+    since = (here - timedelta(hours=1)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if not mark:
-        return [], json.dumps(found)
-    before = json.loads(mark)
+        return [], json.dumps({"since": since, "events": found})
+    last = json.loads(mark)
+    before = last["events"]
     lines = [
         f"{'Changed' if one in before else 'New'}: {found[one][1]} [eventId {one}]"
         for one in found
-        if one not in before or before[one][0] != found[one][0]
+        if (before[one][0] != found[one][0] if one in before else found[one][0] >= last["since"])
     ]
-    limit = now.replace(tzinfo=ZoneInfo(words["here"]))
     for one in before.keys() - found.keys():  # and not because its time went by
-        if before[one][2] and datetime.fromisoformat(before[one][2].replace("Z", "+00:00")) > limit:
-            lines.append(f"Gone: {before[one][1]}")
-    return lines, json.dumps(found)
+        if datetime.fromisoformat(before[one][2]) > here:
+            lines.append(await left(one, before[one][1], read, words))
+    return lines, json.dumps({"since": since, "events": found})
+
+
+async def left(one: str, was: str, read: Read, words: Words) -> str:
+    """An event that is no longer in those two weeks: they took it away, or it went to another day."""
+    try:
+        event = await read("get_event", {"eventId": one})
+    except OSError as error:
+        if GONE not in str(error):
+            raise
+        event = {"status": "cancelled"}
+    if event.get("status") == "cancelled":
+        return f"Gone: {was}"
+    return f"Changed: {told(event, words['here'], words)} [eventId {one}]"
 
 
 async def own(read: Read) -> dict[str, Any]:
@@ -164,5 +184,9 @@ async def same_time(given: dict[str, Any], zone: str, read: Read, words: Words) 
 
 
 def stamp(edge: dict[str, Any], zone: str) -> datetime:
-    at = datetime.fromisoformat(edge["dateTime"])
+    at = datetime.fromisoformat(edge.get("dateTime") or edge["date"])
     return at if at.tzinfo else at.replace(tzinfo=ZoneInfo(edge.get("timeZone") or zone))
+
+
+def over(event: dict[str, Any], zone: str) -> str:
+    return stamp(event.get("end") or event["start"], zone).isoformat()

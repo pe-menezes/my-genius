@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from typing import Any
 
-from genius.rules import Read, fact
+from genius.rules import Read, fact, pages
 
 AWAY = {"TRASH", "SPAM"}
 MAY = {
@@ -19,6 +20,7 @@ MAY = {
     "removeLabelIds": ("INBOX", "UNREAD"),
 }  # what a filter may do, besides the labels of the person
 KNOWN = ("criteria", "action")
+FEW = 5  # messages of a conversation in what a search finds
 Words = dict[str, str]
 
 
@@ -53,20 +55,27 @@ def names(messages: list[dict[str, Any]]) -> str:
 
 
 async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
-    """The mail that came to the inbox, but for what only sells or tells of a network. The mark has the ones
-    already seen, because an old thread comes back whole when somebody answers it."""
+    """The mail that came to the inbox in the last two days, but for what only sells or tells of a network.
+    The mark has the ones already seen in them, also when they left the inbox, and where they begin: an old
+    conversation comes back whole when somebody answers it."""
     query = "in:inbox newer_than:2d -category:promotions -category:social"
-    page = await read("search_threads", {"query": query, "pageSize": 25})
-    came = [one for thread in page.get("threads") or () for one in thread.get("messages") or ()]
-    came = [one for one in came if "SENT" not in (one.get("labelIds") or ())]
-    seen = json.loads(mark) if mark else {"ids": [], "from": max([one["date"] for one in came], default="")}
+    came: list[dict[str, Any]] = []
+    for thread in await pages(read, "search_threads", {"query": query, "pageSize": 50}, "threads"):
+        said = thread.get("messages") or []
+        if FEW <= len(said) < thread.get("messageCount", 0):
+            whole = await read("get_thread", {"threadId": thread["id"], "messageFormat": "MINIMAL"})
+            said = whole["messages"]
+        came += [one for one in said if "SENT" not in (one.get("labelIds") or ())]
+    begins = (datetime.now(UTC) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    seen = json.loads(mark) if mark else {"ids": {}, "from": begins}
     fresh = [one for one in came if one["id"] not in seen["ids"] and one["date"] >= seen["from"]] * bool(mark)
+    ids = {name: at for name, at in seen["ids"].items() if at >= begins}
     lines = [
         f"From {one['sender']}, {one['date']}: {one.get('subject') or '-'}. {one.get('snippet') or ''} "
         f"[messageId {one['id']}]"
         for one in sorted(fresh, key=lambda one: str(one["date"]))
     ]
-    return lines, json.dumps({"ids": [one["id"] for one in came], "from": seen["from"]})
+    return lines, json.dumps({"ids": ids | {one["id"]: one["date"] for one in came}, "from": begins})
 
 
 def line(messages: list[dict[str, Any]], words: Words) -> str:

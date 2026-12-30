@@ -16,6 +16,7 @@ path = "/git-receive-pack$"
 body = "refs/(heads/(main|master|prod|production|release)|tags/)"
 act = "ask"
 title = "main"
+done = "[0-9a-f]{4}ok refs/"
 refused = "[0-9a-f]{4}ng refs/|unpack (?!ok)"
 
 [[http]]
@@ -28,6 +29,7 @@ method = "PUT"
 path = "^/repos/[^/]+/[^/]+/pulls/\\d+/merge$"
 act = "ask"
 title = "merge"
+done = '"merged"\s*:\s*true'
 
 [[http]]
 method = "POST"
@@ -39,6 +41,8 @@ title = "open"
 method = "POST"
 path = "^/graphql$"
 act = "ask"
+done = '"data"\s*:\s*\{\s*"\w+"\s*:\s*\{'
+refused = '"errors"\s*:\s*\['
 
 [[http]]
 method = "DELETE"

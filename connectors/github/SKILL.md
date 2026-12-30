@@ -11,3 +11,4 @@ You are signed in as them. `git clone https://github.com/OWNER/REPO` works, and 
   says 403, and it did not fail.
 - Before you ask for that yes, run it, and show them how it was and how it is now: a picture of each when it is
   something on a screen. They decide by that, and not by the code.
+- To merge, say the version that they saw: `gh pr merge NUMBER --merge --match-head-commit SHA`.

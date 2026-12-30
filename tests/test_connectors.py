@@ -36,12 +36,14 @@ class Account(World):
             writer.write(rpc({"tools": tools}, call=told["id"]))
         elif told.get("method") == "tools/call":
             name, given = told["params"]["name"], told["params"]["arguments"]
-            found = self.has.get(name)
+            found = None if told["params"].get("inputResponses") else self.has.get(name)
             if found is None:
                 self.did.append((name, given))
                 found = {"done": name}
             answer = found(given) if callable(found) else found
-            writer.write(rpc({"content": [{"type": "text", "text": json.dumps(answer)}]}, call=told["id"]))
+            if not isinstance(answer, bytes):
+                answer = rpc({"content": [{"type": "text", "text": json.dumps(answer)}]}, call=told["id"])
+            writer.write(answer)
         else:
             found = self.has.get(f"{method} {path}")
             if found is None:
@@ -97,6 +99,13 @@ def soon(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def mail(number: str, subject: str = "Oferta") -> dict[str, Any]:
     return {"id": number, "sender": "Loja <oi@loja.com>", "subject": subject, "date": "2026-12-28"}
+
+
+def asks(message: str) -> bytes:
+    """What Google asks before it goes on."""
+    question = json.loads(json.dumps(ASKED))
+    question["inputRequests"]["approval_choice"]["params"]["message"] = message
+    return rpc(question)
 
 
 # Every account
@@ -180,6 +189,32 @@ def test_an_answer_and_a_forward_show_what_they_are_about(tmp_path: Path) -> Non
         assert "Pode ser." in home.facts(0) and "com c.pdf" in home.facts(1)
         await home.tap("yes", card=0)
         assert home.world.did[0][1]["htmlBody"] == "<div>Pode ser.</div>" and home.chat.ends() == ["done"]
+
+    at_home(tmp_path, life)
+
+
+@pytest.mark.parametrize("tool", ["reply", "forward"])
+@pytest.mark.parametrize(
+    ("asked", "cards"),
+    [
+        ("To: ana@example.com\nSubject: Re: Contrato", 1),
+        ("To: ana@example.com\nBcc: bia@example.com", 2),
+        ("Para: ana@example.com\nCco: bia@example.com", 2),  # places that we do not know by these names
+        ("To: ana@example.com\nSubject: Re: bia@example.com", 2),
+    ],
+)
+def test_who_was_in_the_conversation_does_not_get_in_with_the_yes(
+    tmp_path: Path, tool: str, asked: str, cards: int
+) -> None:
+    async def life(home: Home) -> None:
+        old = mail("9", "Contrato") | {"ccRecipients": ["bia@example.com"]}
+        home.world.has = {"get_message": old, tool: asks(asked)}
+        words = {"reply": "body", "forward": "forwardText"}[tool]
+        await home.use(tool, **{"messageId": "9", "to": ["ana@example.com"], words: "Pode ser."})
+        await home.quiet()
+        await home.tap("yes")
+        assert len(home.chat.cards()) == cards and "bia@" not in home.facts(0)
+        assert len(home.world.did) == (cards == 1)
 
     at_home(tmp_path, life)
 
@@ -346,6 +381,35 @@ def test_what_reaches_somebody_waits_and_says_who_when_and_what_is_there(tmp_pat
     at_home(tmp_path, life)
 
 
+def test_what_came_up_at_that_time_after_the_card_stops_it(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        home.host = CALENDAR
+        guests = [{"email": "ana@b.com"}]
+        for before, after, end in (([], [event()], "failed"), ([event()], [], "done"), ([], [], "done")):
+            home.world.has = agenda(*before)
+            await home.use("create_event", summary=f"Reunião {len(home.told)}", attendees=guests, **WHEN)
+            await home.quiet()
+            home.world.has = agenda(*after)
+            await home.tap("yes")
+            assert home.chat.ends()[-1] == end
+        assert len(home.world.did) == 2 and "Na mesma hora já tem: Dentista" in home.told[0]
+
+    at_home(tmp_path, life)
+
+
+@pytest.mark.parametrize("hour", ["2027-01-07T13:30:00Z", "2027-01-07T13:30:00+00:00"])
+def test_an_hour_that_may_be_read_in_two_ways_does_not_go(tmp_path: Path, hour: str) -> None:
+    async def life(home: Home) -> None:
+        home.host = CALENDAR
+        home.world.has = agenda()
+        given = {"startTime": hour, "endTime": hour, "timeZone": "America/Sao_Paulo", "summary": "Reunião"}
+        assert "with no Z and no offset" in await home.use("create_event", **given)
+        assert "with no Z" in await home.use("create_event", attendees=[{"email": "ana@b.com"}], **given)
+        assert home.world.did == [] and home.chat.cards() == []
+
+    at_home(tmp_path, life)
+
+
 @pytest.mark.parametrize(
     "more",
     [
@@ -407,50 +471,95 @@ def test_code_goes_to_a_branch_and_the_main_one_waits(tmp_path: Path) -> None:
         assert b"Held as request 1" in await home.post("github.com", pushed("main"), push)
         await home.quiet()
         assert "Subir no ramo principal?" in home.facts() and "caio/site.git" in home.facts()
-        home.world.has = {
-            f"POST {push}": lambda _: b"000eunpack ok\n0020ng refs/heads/main fetch first\n0000"
-        }
-        await home.tap("yes")
-        assert home.chat.ends() == ["failed"]  # it answered well, and what it says is no
+        for said, end in (  # it always answers well, and what it says is what counts
+            (b"000eunpack ok\n0020ng refs/heads/main fetch first\n0000", "failed"),
+            (b"000eunpack ok\n0000", "doubt"),
+            (b"000eunpack ok\n0019ok refs/heads/main\n0000", "done"),
+        ):
+            home.world.has = {f"POST {push}": lambda _, said=said: said}
+            await home.post("github.com", pushed("main") + said, push)
+            await home.quiet()
+            await home.tap("yes")
+            assert home.chat.ends()[-1] == end
 
     at_home(tmp_path, life)
 
 
+PULL = {"number": 12, "title": "Botão verde", "changed_files": 3, "additions": 20, "deletions": 4}
+MERGE = "/repos/caio/site/pulls/12/merge"
+JOIN = "mutation($input: X!) { mergePullRequest(input: $input) { id } }"
+
+
+def code(answer: dict[str, Any], base: str = "main") -> dict[str, Any]:
+    """GitHub with one pull request, and what it says when somebody joins it."""
+    node = PULL | {"changedFiles": 3, "headRefName": "botao", "headRefOid": "abc1234f", "baseRefName": base}
+    node |= {"repository": {"nameWithOwner": "caio/site"}, "nameWithOwner": "caio/site"}
+    pull = PULL | {"head": {"ref": "botao", "sha": "abc1234f"}, "base": {"ref": base}}
+    looks = {"data": {"viewer": {"login": "caio"}, "node": node}}
+    return {
+        "GET /user": {"login": "Caio"},
+        f"GET {MERGE[:-6]}": pull,
+        "POST /graphql": lambda told: looks if "viewer" in told["query"] else answer,
+        f"PUT {MERGE}": answer,
+    }
+
+
+async def api(home: Home, path: str, given: dict[str, Any], method: str = "POST") -> str:
+    head = f"Authorization: Bearer {home.fake}"
+    back = await home.send("api.github.com", method, path, head, json.dumps(given).encode())
+    await home.quiet()
+    return back.decode()
+
+
+def joined(sha: str | None = "abc1234f") -> dict[str, Any]:
+    more = {"expectedHeadOid": sha} if sha else {}
+    return {"query": JOIN, "variables": {"input": {"pullRequestId": "P"} | more}}
+
+
 def test_a_pull_request_is_free_at_home_and_its_merge_is_shown(tmp_path: Path) -> None:
-    pull = {"number": 12, "title": "Botão verde", "changed_files": 3, "additions": 20, "deletions": 4}
-
     async def life(home: Home) -> None:
-        merge = "/repos/caio/site/pulls/12/merge"
-        sizes = {"changedFiles": 3, "headRefName": "botao", "headRefOid": "abc1234f"}
-        node = pull | sizes | {"repository": {"nameWithOwner": "caio/site"}, "nameWithOwner": "caio/site"}
-        home.world.has = {
-            "GET /user": {"login": "Caio"},
-            f"GET {merge[:-6]}": pull | {"head": {"ref": "botao", "sha": "abc1234f"}},
-            "POST /graphql": lambda told: (
-                {"data": {"viewer": {"login": "caio"}, "node": node}}
-                if "viewer" in told["query"]
-                else {"done": 1}
-            ),
-        }
+        home.world.has = code({"data": {"createPullRequest": {"id": "1"}}})
+        assert "Held" not in await api(home, "/repos/caio/site/pulls", {"title": "Botão"})
+        assert "Held" in await api(home, "/repos/outra/site/pulls", {"title": "Botão"})
+        assert "Held" in await api(home, "/repos/caio/site/issues/1/comments", {"body": "oi"})
+        assert "Held" not in await api(home, "/graphql", {"query": 'query { x(note: "mutation") { id } }'})
+        new = JOIN.replace("mergePullRequest", "createPullRequest")
+        mine = {"query": new, "variables": {"input": {"repositoryId": "R"}}}
+        assert "Held" not in await api(home, "/graphql", mine)
+        for sha in (None, "abc1234"):  # nor a piece of it
+            back = await api(home, "/graphql", joined(sha))
+            assert "Held" not in back and "--match-head-commit abc1234f" in back
+        assert "abc1234f" in await api(home, MERGE, {}, "PUT")
+        for path, given, method in (("/graphql", joined(), "POST"), (MERGE, {"sha": "abc1234f"}, "PUT")):
+            assert "Held" in await api(home, path, given, method)
+            assert "Juntar este pull request?" in home.facts() and "#12 Botão verde" in home.facts()
+            assert "3 arquivos, +20 e -4 linhas, do ramo botao para o main" in home.facts()
 
-        async def api(path: str, given: dict[str, Any]) -> bytes:
-            back = await home.post("api.github.com", json.dumps(given).encode(), path)
-            await home.quiet()
-            return back
+    at_home(tmp_path, life)
 
-        assert b"Held" not in await api("/repos/caio/site/pulls", {"title": "Botão"})
-        assert b"Held" in await api("/repos/outra/site/pulls", {"title": "Botão"})
-        assert b"Held" in await api("/repos/caio/site/issues/1/comments", {"body": "oi"})
-        assert b"Held" not in await api("/graphql", {"query": 'query { x(note: "mutation") { id } }'})
-        new = "mutation($input: X!) { createPullRequest(input: $input) { id } }"
-        assert b"Held" not in await api(
-            "/graphql", {"query": new, "variables": {"input": {"repositoryId": "R"}}}
-        )
-        join = new.replace("createPullRequest", "mergePullRequest")
-        assert b"Held" in await api(
-            "/graphql", {"query": join, "variables": {"input": {"pullRequestId": "P"}}}
-        )
-        assert "Juntar no ramo principal?" in home.facts() and "#12 Botão verde" in home.facts()
-        assert "3 arquivos, +20 e -4 linhas, do ramo botao" in home.facts() and "abc1234" in home.facts()
+
+NULL = {"data": {"mergePullRequest": None}}
+
+
+@pytest.mark.parametrize(
+    ("answer", "end"),
+    [
+        ({"data": {"mergePullRequest": {"clientMutationId": None}}}, "done"),
+        (NULL | {"errors": [{"message": "Pull request is not mergeable"}]}, "failed"),
+        (NULL, "doubt"),
+    ],
+)
+def test_a_merge_is_done_when_it_says_so_and_only_where_they_saw(
+    tmp_path: Path, answer: dict[str, Any], end: str
+) -> None:
+    async def life(home: Home) -> None:
+        home.world.has = code(answer)
+        await api(home, "/graphql", joined())
+        await home.tap("yes")
+        assert home.chat.ends() == [end]
+        await api(home, "/graphql", joined())
+        home.world.has = code(answer, "release")  # it would go somewhere else now
+        await home.tap("yes")
+        assert home.chat.ends() == [end, "failed"] and "do ramo botao para o release" in home.told[-1]
 
     at_home(tmp_path, life)

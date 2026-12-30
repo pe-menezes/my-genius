@@ -32,7 +32,7 @@ async def look(connector: Connector, door: Door, copy: str = "") -> list[str]:
             lines, mark = await connector.code.news(
                 door.ask(connector), store.fact(f"news {name}") or "", words
             )
-    except (OSError, Refused, LookupError, TypeError, ValueError) as error:
+    except (OSError, Refused, LookupError, TypeError, ValueError, AttributeError) as error:
         LOG.info("%s: %s", name, type(error).__name__)
         if isinstance(error, OSError) and time.time() - float(store.fact(f"down {name}") or 0) > AGAIN:
             store.fact(f"down {name}", str(time.time()))

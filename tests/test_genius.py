@@ -408,7 +408,7 @@ class House:
             self.told.append(text)
             self.there.append(there)
 
-        self.sites = Sites(self.keys, tmp_path, tmp_path / "ask.sock", WORDS)
+        self.sites = Sites(self.keys, tmp_path, tmp_path / "ask.sock", WORDS, "Beatriz de Sá")
         self.door = Door(
             Authority(tmp_path, tmp_path / "ca"),
             self.keys,
@@ -596,7 +596,7 @@ def test_a_free_tool_bothers_nobody_when_its_account_asks(tmp_path: Path, rules:
         house.world.answers = [rpc(STRANGER), rpc(SENT), b""]
         assert "message 1 sent" in await house.ask(tool="search")
         assert len(house.world.got) == 2 and house.chat.sent == []
-        assert "It may be done or not" in await house.ask(tool="search")  # the connection fell
+        assert "it may be done or not" in await house.ask(tool="search")  # the connection fell
 
     live(tmp_path, rules, life)
 
@@ -662,7 +662,7 @@ def test_a_fall_in_the_middle_is_told_and_nothing_is_repeated(tmp_path: Path, ru
             house.store.db.execute("UPDATE asks SET card=NULL WHERE id=2 AND id=?", (number,))
         house.store.settle(1, "yes")  # it fell right after the yes of the first, and before the second card
         await house.door.recover()
-        assert "It may be done or not" in house.told[0] and "never saw request 2" in house.told[1]
+        assert "it may be done or not" in house.told[0] and "never saw request 2" in house.told[1]
         assert house.world.got == [] and [house.store.ask_row(n)["state"] for n in (1, 2)] == [
             "doubt",
             "unseen",

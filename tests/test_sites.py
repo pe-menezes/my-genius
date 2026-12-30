@@ -227,8 +227,65 @@ def test_looking_is_free_and_what_acts_waits_with_the_words_of_the_page(tmp_path
         assert "__STATE" not in card and "row2" not in card and len(shop.world.got) == 3
         shop.world.answers = [page("", "Location: /pedidos?ok=1", status="302 X")]
         await shop.tap("yes")
-        assert b"SID=real-session-1" in shop.world.got[3] and shop.chat.ends() == ["done"]
-        assert "it went on to /pedidos?ok=1" in shop.told[-1]
+        assert b"SID=real-session-1" in shop.world.got[3] and shop.chat.ends() == ["doubt"]
+        assert "and went on to /pedidos?ok=1" in shop.told[-1]
+
+    at_the_shop(tmp_path, life)
+
+
+@pytest.mark.parametrize(
+    ("answer", "end", "told"),
+    [
+        (page("<p>Pedido cancelado.</p>"), "doubt", "Pedido cancelado."),
+        (page("<p>Cancelamento recusado. Já saiu para entrega.</p>"), "doubt", "Cancelamento recusado."),
+        (page("", "Location: /entrar", status="302 X"), "doubt", "and went on to /entrar"),
+        (page("<p>Dado inválido.</p>", status="400 X"), "failed", "Dado inválido."),
+        (page("", status="503 X"), "doubt", "it answered 503"),
+    ],
+)
+def test_a_page_is_no_proof_and_who_asked_reads_it(
+    tmp_path: Path, answer: bytes, end: str, told: str
+) -> None:
+    async def life(shop: Shop) -> None:
+        await shop.reviewer.open()
+        shop.reviewer.says = "ask"
+        await shop.go("POST", "/pedidos", "__TARGET=row2%24out")
+        await shop.quiet()
+        shop.world.answers = [answer]
+        await shop.tap("yes")
+        assert shop.chat.ends() == [end] and told in shop.told[-1] and "it is done" not in shop.told[-1]
+        assert ("Look there before you say that it is" in shop.told[-1]) == (end == "doubt")
+
+    at_the_shop(tmp_path, life)
+
+
+def test_what_says_who_they_are_is_theirs_to_send_anywhere(tmp_path: Path) -> None:
+    async def life(shop: Shop) -> None:
+        shop.door.reroute |= {name: shop.door.reroute["mail.test"] for name in ("mesa.test", "model.test")}
+        shop.keys.put("model", ("model.test",), "a-key-of-the-model")
+        form = "Content-Type: application/x-www-form-urlencoded"
+
+        async def post(host: str, body: str) -> str:
+            back = (await shop.send(host, "POST", "/reservas", form, body.encode())).decode()
+            await shop.quiet()
+            return back
+
+        shop.world.answers = [page("ok")] * 3
+        assert "ok" in await post("mesa.test", "page=2&seen=mesas")  # nobody has to look at this
+        assert "ok" in await post("model.test", "text=bia%40example.com")  # an account of ours
+        assert "Whoever checks" in await post("mesa.test", "nome=x&email=bia%40example.com")
+        await shop.reviewer.open()
+        assert "ok" in await post("mesa.test", "q=restaurante+da+Beatriz")  # a search
+        assert "where the person is not signed in" in shop.reviewer.asked[0]
+        shop.reviewer.says = "ask"
+        assert "Held" in await post("mesa.test", "nome=Beatriz&pessoas=2&dia=05%2F01")
+        card = shop.chat.cards()[0]["text"]
+        for told in ("Enviar isto para mesa.test?", "mesa.test/reservas", "nome: Beatriz", "dia: 05/01"):
+            assert told in card
+        shop.world.answers = [page("Mesa reservada")]
+        await shop.tap("yes")
+        assert shop.chat.ends() == ["doubt"] and "Mesa reservada" in shop.told[-1]
+        assert not shop.sites.knows("mesa.test") and len(shop.world.got) == 4
 
     at_the_shop(tmp_path, life)
 

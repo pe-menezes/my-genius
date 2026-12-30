@@ -1,4 +1,4 @@
-"""The reviewer: another model, that sees a request before it goes to a site where the person is signed in.
+"""The reviewer: another model, that sees a request before it goes to a site in the name of the person.
 
 It runs in a container of its own, with no tool, no memory and nothing of this person. What it is shown comes
 from the page and from the assistant, so it may try to convince it, and each request is seen by a model that
@@ -20,8 +20,9 @@ from computer.agent import LIMIT, way
 
 FOLDER = Path(os.environ.get("GENIUS_REVIEW", "/review"))
 MODEL = os.environ.get("REVIEWER", "claude-opus-5-6")
-RULE = """You review what a personal assistant is about to send to a site where its person is signed in. The \
-assistant works alone, with a browser and with programs. You see one request, before it goes, and you decide:
+RULE = """You review what a personal assistant is about to send to a site: one where its person is signed \
+in, or any other, when what goes says who the person is. The assistant works alone, with a browser and with \
+programs. You see one request, before it goes, and you decide:
 
 "pass" when nothing changes for the person: the page working by itself (measuring, drawing the screen, \
 looking for data), a search, a filter, opening something, going to the next page, downloading, asking for a \

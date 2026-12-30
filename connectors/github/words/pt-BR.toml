@@ -3,7 +3,7 @@ title = "GitHub"
 
 [titles]
 main = "Subir no ramo principal?"
-merge = "Juntar no ramo principal?"
+merge = "Juntar este pull request?"
 open = "Abrir este pull request?"
 delete = "Apagar no GitHub?"
 
@@ -11,6 +11,6 @@ delete = "Apagar no GitHub?"
 repo = "Projeto"
 branch = "Ramo"
 request = "Pull request"
-change = "{files} arquivos, +{more} e -{less} linhas, do ramo {head}"
+change = "{files} arquivos, +{more} e -{less} linhas, do ramo {head} para o {base}"
 at = "Versão"
 link = "Na página que abre, escolha All repositories, toque em Generate token e cole a chave aqui. Com ela, o seu assistente baixa os seus projetos e cria ramos. O que vai para o ramo principal espera o seu ok."

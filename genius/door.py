@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 from genius.ca import Authority
 from genius.http import HEAD, Refused, answer, bare, fields, read_body, read_head, without
 from genius.keys import Keys, Leak
-from genius.rules import LOOKS, Connector, Outcome, Read, Rules, Verdict, addresses, plain, value
+from genius.rules import LOOKS, Connector, Outcome, Read, Rules, Verdict, addresses, on, plain, value
 from genius.sites import Sites
 from genius.store import Store
 from genius.wall import copy, opening
@@ -54,17 +54,20 @@ HELD = (
 MORE = " If there are more like this one, ask for all of them now, one after the other: they go on one card."
 UNSAID = "What you just sent to {where} did not fail, whatever that program says. " + HELD
 WARN = "Not done yet. {text} If it still makes sense, ask for the very same thing again, and tell them this."
-CHANGED = "it is not as it was when they saw it, so nothing was done. Look at it again before you ask again"
+CHANGED = (
+    "it is not as it was when they saw it, so nothing was done. Now it is like this: {facts}\n"
+    "Look at it again before you ask again, and tell them what changed."
+)
 DOUBT = (
-    "no answer came ({text}). It may be done or not. Look before you try again, and if you cannot tell, "
-    "say so to them."
+    "it may be done or not: {text}\nLook there before you say that it is, and before you try again. Tell "
+    "them what you found, and if you cannot tell, say so."
 )
 SAID = {  # how a request ended, for the assistant
     "done": "The person said yes to {about}, and it is done. The answer was: {text}",
     "failed": "The person said yes to {about}, but it was not done. The answer was: {text}",
     "part": "The person said yes to {about}, and only part of it was done. {text}",
     "asked": "The person said yes to {about}, but it was not done, because the account asked back: {text}",
-    "doubt": "The person said yes to {about}, but " + DOUBT,
+    "doubt": "The person said yes to {about}, and " + DOUBT,
     "no": "The person said no to {about}. Do not try another way.",
     "expired": "Nobody answered {about} in a day, so it was not done. If that account keeps drafts, put it "
     "there as one, and tell them where it is. This is what was on the card:\n{text}",
@@ -189,10 +192,10 @@ class Door:
         site = "" if verdict.connector else self.sites.knows(host)
         if site:
             asked["site"] = site
-        if site and method not in LOOKS:
-            verdict = await self.sites.look(site, verdict, host, method, path, given)
-        else:
+        if verdict.connector or method in LOOKS:
             verdict = await self._look(verdict)
+        elif site or self.sites.about_them(host, given, body):
+            verdict = await self.sites.look(verdict, host, method, path, given)
         if verdict.act == "deny":
             self.store.log(host, *self._named(asked), "denied", None, [])
             writer.write(word(verdict.call, f"Not allowed: {verdict.title}. {verdict.facts}".strip()))
@@ -211,7 +214,7 @@ class Door:
             try:
                 raw = (await self._carry(asked, "looked" if look else "passed", free=True)).raw
             except (OSError, ValueError, asyncio.IncompleteReadError) as error:
-                raw = word(verdict.call, "It went out, but " + DOUBT.format(text=type(error).__name__))
+                raw = word(verdict.call, "It went out, and " + DOUBT.format(text=type(error).__name__))
             writer.write(raw)
         elif verdict.connector and verdict.tool == "tools/list":
             answer = await self._fetch(asked, "looked")
@@ -408,8 +411,10 @@ class Door:
                 sent = asked["body"].encode("latin1")
                 now = self.rules.judge(asked["host"], method, path, sent, frozen=True)
                 now = await self._look(now)
-                if now.act == "deny" or now.seen != asked["seen"]:
-                    return "failed", now.facts if now.act == "deny" else CHANGED
+                if now.act == "deny":
+                    return "failed", now.facts
+                if now.seen != asked["seen"] or now.also not in asked["facts"]:
+                    return "failed", CHANGED.format(facts=now.facts)
             card = f"{row['facts']}\n{asked['names']}"
             answer = (await self._carry(asked, "sent after the ok", card=card)).means
             if answer.how == "asked" and answer.question:  # and not about what was on the card
@@ -422,7 +427,7 @@ class Door:
             return "failed", no.text
         except Exception as error:
             LOG.warning("request %s: %s", row["id"], type(error).__name__)
-            return "doubt", type(error).__name__
+            return "doubt", f"no answer came ({type(error).__name__})"
 
     async def _end(self, ask_id: int, how: str, text: str = "") -> None:
         """Write down how it ended, mark the card and tell the assistant."""
@@ -483,7 +488,7 @@ class Door:
         if data or not bare(method, status):
             lines.append(b"Content-Length: %d" % len(data))
         raw = self.keys.hide(b"\r\n".join([*lines, b"Connection: close"])) + b"\r\n\r\n" + data
-        if site:
+        if not any(on(host, connector.hosts) for connector in self.rules.connectors):
             return Answer(raw, status, data, self.sites.outcome(status, fields(top), data))
         return Answer(raw, status, data, self.rules.outcome(host, body, status, data, (method, path), card))
 

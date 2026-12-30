@@ -249,6 +249,18 @@ def test_an_event_is_gone_only_when_the_calendar_says_so(tmp_path: Path) -> None
     at_home(tmp_path, life)
 
 
+def test_a_mark_that_it_does_not_understand_does_not_stop_it(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        home.world.has = {"search_threads": {"threads": [came("1", 1)]}} | agenda(event(updated=ago(1)))
+        for name in ("gmail", "calendar"):
+            home.store.fact(f"news {name}", '{"ids": ["m1"], "from": ""}')  # of another time
+            assert await looked(home, name) == [] == await looked(home, name)
+        home.world.has = {"search_threads": {"threads": [came("1", 1), came("2", 0)]}}
+        assert len(await looked(home, "gmail")) == 1
+
+    at_home(tmp_path, life)
+
+
 def test_an_account_that_does_not_answer_is_said_once(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
         home.door.reroute = {name: "http://127.0.0.1:9" for name in home.door.reroute}

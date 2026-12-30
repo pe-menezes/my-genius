@@ -50,9 +50,12 @@ def copied(home: Path, recipient: str = "age1x") -> subprocess.CompletedProcess[
 
 
 def test_the_copy_has_everything_and_it_opens(home: Path) -> None:
+    for day in range(10, 20):
+        (home / f"copies/caio-202612{day}T074000Z.tar.age").write_text("old")
     made = copied(home)
     assert made.returncode == 0, made.stderr
-    (sealed,) = (home / "copies").iterdir()
+    *old, sealed = sorted((home / "copies").iterdir())
+    assert [path.name[5:13] for path in old] == [f"202612{day}" for day in range(14, 20)]  # with it, a week
     assert made.stdout.startswith(sealed.name) and not list((home / "tmp").iterdir())
     (home / "back.tar").write_bytes(sealed.read_bytes()[::-1])
     back = home / "back"

@@ -34,7 +34,9 @@ async def look(connector: Connector, door: Door, copy: str = "") -> list[str]:
             )
     except (OSError, Refused, LookupError, TypeError, ValueError, AttributeError) as error:
         LOG.info("%s: %s", name, type(error).__name__)
-        if isinstance(error, OSError) and time.time() - float(store.fact(f"down {name}") or 0) > AGAIN:
+        if not isinstance(error, OSError | Refused):  # it is not the account, so it may be the mark
+            store.fact(f"news {name}", "")
+        elif isinstance(error, OSError) and time.time() - float(store.fact(f"down {name}") or 0) > AGAIN:
             store.fact(f"down {name}", str(time.time()))
             store.fact(f"why {name}", str(error)[:200])
             return [DOWN.format(name=name, why=error)]

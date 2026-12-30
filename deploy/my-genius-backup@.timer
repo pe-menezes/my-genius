@@ -1,0 +1,10 @@
+# After the assistant put the day in order, that is at four.
+[Unit]
+Description=my-genius: the copy of %i, every night
+
+[Timer]
+OnCalendar=*-*-* 04:40:00
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

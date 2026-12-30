@@ -1,0 +1,13 @@
+# The copy of one person, sealed. Where it goes and for whom is of each person: /etc/my-genius/backup-PERSON.env has
+# RECIPIENT, the public half of an age key, and FOLDER. Whoever keeps the server takes the copies out of it.
+[Unit]
+Description=my-genius: the copy of %i
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/my-genius/backup-%i.env
+ExecStart=/opt/my-genius/app/deploy/backup.sh %i ${RECIPIENT} ${FOLDER}/%i
+ProtectSystem=strict
+ReadWritePaths=${FOLDER}
+PrivateTmp=yes
+NoNewPrivileges=yes

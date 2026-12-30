@@ -7,6 +7,7 @@ beyond what whoever keeps this server allows.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -15,6 +16,12 @@ from genius.rules import Verdict
 from genius.store import Store
 
 MODELS = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"]
+
+
+def said(value: Any) -> str:
+    """`Opus 5.6` for `claude-opus-5-6`."""
+    model = re.fullmatch(r"claude-([a-z]+)-(\d+)-(\d+)", str(value))
+    return f"{model[1].title()} {model[2]}.{model[3]}" if model else str(value)
 
 
 class Settings:
@@ -43,7 +50,7 @@ class Settings:
     def ask(self, name: str, value: Any) -> int:
         if value not in self.may.get(name, ()):
             raise ValueError(f"{name} may only be one of these: {self.may.get(name)}")
-        facts = self.words[f"setting_{name}"].format(before=self.now()[name], after=value)
+        facts = self.words[f"setting_{name}"].format(before=said(self.now()[name]), after=said(value))
         verdict = Verdict("ask", self.words["settings"], facts, same=json.dumps(["settings", name, value]))
         return self.door.hold_own(verdict, {name: value})
 

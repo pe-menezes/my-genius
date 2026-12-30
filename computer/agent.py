@@ -37,8 +37,8 @@ FELL = (
 )
 OUT = "(The model was out, and your last turn was cut. What you had done is done. Go on from there.)"
 AHEAD = (
-    "(before this they said something by voice, that is still being heard and comes next. If this may be "
-    "about it, end the turn with NOTHING, and answer the two together when it comes)"
+    "(before this they sent {voices}, by voice, still being heard and coming next. If this may be about it, "
+    "end the turn with NOTHING, and answer the two together when it comes)"
 )
 BEFORE = (
     "This conversation begins here, but the two of you go on from before. This is the end of what was said, "
@@ -63,6 +63,7 @@ class Claude:
         self.given: dict[str, str] = {}  # handed over, and not yet taken into the conversation
         self.front: set[str] = set()  # the calls it is standing in front of, and that ran for a while
         self.error, self.until = "", 0.0  # of the model: what it last failed with, and when a limit ends
+        self.closing = False  # this conversation is over, and the next one will take what comes
 
     def _command(self) -> list[str]:
         command = ["claude", "--print", "--verbose"]
@@ -79,6 +80,7 @@ class Claude:
         return command
 
     async def open(self) -> None:
+        self.closing = False
         self.run = await asyncio.create_subprocess_exec(
             *self._command(),
             stdin=asyncio.subprocess.PIPE,
@@ -119,6 +121,8 @@ class Claude:
         assert self.run and self.run.stdout and self.run.stderr
         errors = asyncio.create_task(self.run.stderr.read())
         async for raw in self.run.stdout:
+            if self.closing:  # it may even say that it took a message in, and nobody would answer that one
+                continue
             try:
                 line = json.loads(raw)
             except ValueError:
@@ -182,6 +186,7 @@ class Claude:
     async def renew(self, seed: str, *, burn: bool) -> None:
         """Close this conversation, and begin the next one with these words. Burned, nothing stays of the
         ones before: what they asked to forget may be in the middle of any of them."""
+        self.closing = True
         self.session.unlink(missing_ok=True)
         self.seed.write_text(seed, encoding="utf-8")
         if self.run and self.run.returncode is None:
@@ -306,9 +311,9 @@ class Ears:
         except (OSError, ValueError) as error:
             said = {"error": type(error).__name__}
         if why := said.get("error"):
-            return "", f"they sent a voice note, and it could not be heard: {why}"
+            return "", f"a voice note that could not be heard: {why}"
         if not (words := str(said.get("text", ""))):
-            return "", "they sent a voice note, and nobody speaks in it"
+            return "", "a voice note where nobody speaks"
         return words, f"by voice{', and hard to hear, so some of it may be wrong' * bool(said.get('doubt'))}"
 
     async def _ask(self, path: Path) -> dict[str, Any]:
@@ -340,7 +345,7 @@ class Agent:
         self.speech, self.ears = Speech(STATE / "waiting"), Ears()
         self.talks = Talks(FOLDER, SHARED / "names.json", ENGINE)
         self.hearing: set[asyncio.Task[None]] = set()
-        self.late: dict[str, list[str]] = {}  # each voice note being heard, and what they wrote after it
+        self.late: dict[str, list[str]] = {}  # each voice note being heard, and what went ahead of it
         self.next = ""  # why a new conversation begins as soon as this one is quiet: asked, or forgot
         self.turning = self.renewing = False  # a turn is going on, or this conversation is being closed
         self.stale = 0  # how many times in a row the memory did not let a conversation go on
@@ -481,9 +486,9 @@ class Agent:
                 text = await self._heard(text[: voice.start()], voice[1], message["at"])
             else:
                 self.talks.add("them", text, message["at"])
-                for after in self.late.values():
-                    after.append(text)
-                text = f"{AHEAD}\n{text}" if self.late else text
+                if self.late:
+                    text = f"{AHEAD.format(voices=', '.join(f'🎤 {name}' for name in self.late))}\n{text}"
+                    self.ahead("what they wrote meanwhile")
                 await self.show()
         await self.ready.wait()
         if message["origin"] != "event":
@@ -497,13 +502,20 @@ class Agent:
         if not self.talks.fill(f"🎤 {name}", f"🎤 {name}", at):  # cut in the middle, it is there already
             self.talks.add("them", f"{before}🎤 {name}", at)
 
+    def ahead(self, what: str) -> None:
+        """Something goes ahead of the voice notes being heard. Each will say so by its name, that is also its
+        place in the talks, and never with the words: by then they may have asked to forget them."""
+        for passed in self.late.values():
+            if what not in passed:
+                passed.append(what)
+
     async def _heard(self, before: str, name: str, at: float) -> str:
         """The words of a voice note, where they belong."""
         words, how = await self.ears.hear(name)
         self.talks.fill(f"🎤 {name}", f"🎤 {words or how}", at)
-        after = self.late.pop(name)
-        sent = f", and sent before “{after[0][:200]}”" if after else ""
-        return f"{before}({how}{sent}) {words}".strip()
+        passed = " and ".join(self.late.pop(name))
+        sent = f", and sent before {passed}" if passed else ""
+        return f"{before}(🎤 {name}, {how}{sent}) {words}".strip()
 
     async def listen(self, reader: asyncio.StreamReader) -> None:
         while line := await reader.readline():
@@ -523,8 +535,7 @@ class Agent:
                 else:
                     await self.hand(message)
             elif message["type"] == "stop":
-                for after in self.late.values():
-                    after.append("/stop")
+                self.ahead("/stop")
                 await self.harness.stop()
                 if self.again:  # nothing is running, and it would start again by itself
                     self.speech.forget()

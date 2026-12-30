@@ -35,7 +35,6 @@ FILES, VOICES = ("audio", "document", "video", "animation"), ("voice", "video_no
 INSIST = (1.0, 2.0, 5.0, 10.0, 20.0, 40.0)  # and then every 40 s: an answer may be the only copy
 POLL = 25  # seconds to wait for something new. An answer lost on the way costs them this much, so it is short
 REACH = 4  # seconds to get there. A connection that does not open by then never does, and the next one opens
-DAY = 86_400
 ROOM, HEAD, PARTS = 3500, 700, 10  # of the 4096 a message holds, so that what we add still fits
 MARKS = (
     (re.compile(r"^#{1,6} +(.+?) *#*$", re.M), r"<b>\1</b>"),
@@ -333,15 +332,19 @@ class Telegram:
             return f"(they sent {name or 'something'}, and it did not get here: {error})"
         end = Path(inner).suffix
         if voice:
-            for old in self.voice.iterdir():  # by then it was heard, and the words are in the conversation
-                if time.time() - old.stat().st_mtime > DAY:
-                    old.unlink()
             kept = self.voice / f"{message['message_id']}{end}"
             kept.write_bytes(data)
             return f"(voice: {kept.name})"
         when = time.strftime("%Y-%m-%d", time.localtime(message.get("date") or time.time()))
         path = self._place(name or f"{when} {message['message_id']}{end}", data)
         return f"(file: ~/{self.files.name}/{path.relative_to(self.files)})"
+
+    def hush(self) -> None:
+        """What was heard is words by now, and words can be forgotten. The sound does not stay."""
+        waiting = " ".join(row["text"] for row in self.store.unheard())
+        for sound in self.voice.iterdir():
+            if sound.name not in waiting and time.time() - sound.stat().st_mtime > 60:
+                sound.unlink()
 
     def _place(self, name: str, data: bytes) -> Path:
         """A place of its own in the folder. The same file sent again is the same file."""

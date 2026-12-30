@@ -90,6 +90,7 @@ async def main() -> None:
     async def tidy() -> None:
         while True:
             await door.expire()
+            chat.hush()
             await asyncio.sleep(60)
 
     def late(due: float) -> str:

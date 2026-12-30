@@ -67,9 +67,10 @@ what may run at the same time.
   does the assistant show what it understood.
 - **What they write while a voice note is heard goes ahead of it**, because it may be about something else. Its
   place is still when it came, in the conversation and in the notes. The assistant is told that there is one
-  before those words, and when it is heard, which words came after it. So "no, make it 9,800" corrects the voice
+  before those words, and when it is heard, that they came after it. So "no, make it 9,800" corrects the voice
   note that said twelve thousand, and does not lose to it. What is about something else is answered at once, and
-  the rest gets one answer.
+  the rest gets one answer. It is told by the name of the voice note, that marks its place in the notes too, and
+  never by quoting them: a quote once brought back a name that they had just asked to forget.
 
 ### Another harness
 
@@ -157,8 +158,9 @@ gets the names of the notes along, and that is how it writes the name of a frien
 because it hears words in there, then looks only at what was said, and looks again with more care when it is
 not sure. A note costs three to five seconds, and ten more when nothing was heard for an hour. The quick look
 is one, with no insisting: left to itself, it took a minute over the quiet second at the end of a note. The
-answer is to the voice itself: what was understood is only said when it was hard to hear. `hear FILE` does the
-same with a recording or a video, of any length, and the harness calls it as any other program.
+answer is to the voice itself: what was understood is only said when it was hard to hear. The sound is deleted
+a minute after it was heard. `hear FILE` does the same with a recording or a video, of any length, and the
+harness calls it as any other program.
 
 ## The memory
 
@@ -186,6 +188,9 @@ for the memory this computer is one more computer of the person, and nothing of 
 - **After a forget** the conversation begins again. The harness keeps its own record of each one, so that record
   is burned, and it goes on from the note. When they forget something on the laptop, the engine does not let the
   old conversation of the chat go on, and the same happens.
+- **What they said lives in the notes and in the conversation, and nowhere else of ours**, because those are the
+  two that a forget reaches. The service blanks each message once the harness has it, and deletes the sound of a
+  voice note. The drafts that the assistant made of it are for the assistant to take out, like the notes.
 - **The engine is its own project.** It is mounted from outside, at `/opt/memory`. Without it, the memory is still
   a folder of notes, and only here.
 

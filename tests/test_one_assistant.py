@@ -223,7 +223,9 @@ def test_a_voice_note_is_heard_and_what_comes_next_does_not_wait(
     async def life() -> None:
         await desk.link.tell("person", "(voice: 1.oga)", "1")
         await desk.link.tell("person", "que horas são?", "2")
-        await desk.until("“que horas são?”) marca com o Tavinho")
+        await desk.until(
+            "(🎤 1.oga, by voice, and sent before what they wrote meanwhile) marca com o Tavinho"
+        )
         assert desk.said[0].endswith("que horas são?")
         await desk.link.tell("person", "olha\n(voice: 2.oga)", "3")
         assert "may be wrong) xis" in await desk.until("xis")
@@ -253,15 +255,14 @@ def test_what_they_write_while_a_voice_note_is_heard_comes_after_it(
         await desk.link.tell("person", "(voice: 1.oga)", "1")
         await desk.link.tell("person", "corrigindo, o preço é 9.800", "2")
         first = await desk.until("9.800")
-        assert "before this" in first and "still being heard" in first  # it is not the first thing they said
-        then = await desk.until("12 mil")
-        assert "sent before “corrigindo, o preço é 9.800”" in then
+        assert "before this they sent 🎤 1.oga" in first  # it is not the first thing they said
+        assert "(🎤 1.oga, by voice, and sent before what they wrote" in await desk.until("12 mil")
         await asyncio.sleep(0.1)
         kept = computer.Agent().talks.last()  # how a new conversation begins
         assert kept.index("🎤 muda o preço para 12 mil") < kept.index("Them: corrigindo, o preço é 9.800")
-        assert kept.count("Them: ") == 2 and "1.oga" not in kept
+        assert kept.count("Them: ") == 2 and "Them: 🎤 1.oga" not in kept
         await desk.link.tell("person", "(voice: 3.oga)", "3")  # and this one nothing overtakes
-        await desk.until("(by voice) muda")
+        await desk.until("(🎤 3.oga, by voice) muda")
 
     desk.run(life)
 
@@ -313,6 +314,40 @@ def test_after_a_forget_the_conversation_goes_on_without_it(
         assert "latex" not in past.read_text()
         seed = (short / ".genius/seed").read_text()
         assert "Thursday" in seed and "latex" not in seed
+
+    desk.run(life)
+
+
+@pytest.mark.parametrize("heard", ["in the middle of it", "in the new conversation"])
+def test_a_voice_note_heard_after_a_forget_does_not_bring_it_back(
+    short: Path, monkeypatch: pytest.MonkeyPatch, heard: str
+) -> None:
+    ears = short / "ears.py"
+    ears.write_text(
+        "import json, pathlib, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    while not pathlib.Path(__file__).with_name('go').exists():\n"
+        "        time.sleep(0.02)\n"
+        "    print(json.dumps({'text': 'how much is nine plus six?'}), flush=True)\n"
+    )
+    desk = Desk(short, monkeypatch, GENIUS_HEAR=f"{sys.executable} {ears}")
+
+    async def life() -> None:
+        await desk.link.tell("person", "(voice: 1.oga)", "1")
+        await desk.link.tell("person", "the DJ is called Breno", "2")
+        await desk.until("Breno")
+        await asyncio.sleep(0.1)
+        note = next((short / "Genius/Talks").iterdir())
+        note.write_text("\n".join(line for line in note.read_text().splitlines() if "Breno" not in line))
+        await desk.link.tell("person", "forget that, slowly", "3")
+        while heard != "in the middle of it" and not (short / ".genius/seed").exists():
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.1)
+        (short / "go").touch()
+        assert "after what was said" in await desk.until("nine plus six")
+        (past,) = (short / ".claude/projects/x").iterdir()
+        assert past.read_text().count("nine plus six") == 1 and "Breno" not in past.read_text()
+        assert "🎤 1.oga" in past.read_text()  # and it still tells which one it is, for its place in the talk
 
     desk.run(life)
 
@@ -449,9 +484,7 @@ def test_photos_sent_together_are_one_thing_said(tmp_path: Path) -> None:
 
 def test_what_they_send_has_one_place_and_a_name(tmp_path: Path) -> None:
     chat = Chat(tmp_path)
-    named, old = {"file_name": "contrato.pdf"}, chat.voice / "1.oga"
-    old.write_text("of last week")
-    os.utime(old, (0, 0))
+    named = {"file_name": "contrato.pdf"}
 
     async def life() -> None:
         first = came(1, document=named | {"file_id": "one"})
@@ -473,10 +506,21 @@ def test_what_they_send_has_one_place_and_a_name(tmp_path: Path) -> None:
         ]
         assert "they sent contrato.pdf" in said[3] and "too big" in said[3]
         assert said[4:] == ["(voice: 5.oga)", "fim"] and (chat.voice / "5.oga").read_text() == "v.oga"
-        assert not old.exists()  # it was heard, and the words are in the conversation
         assert "stranger" in chat.db.db.execute("SELECT what FROM door").fetchone()[0]
 
     asyncio.run(life())
+
+
+def test_the_sound_of_a_voice_note_stays_only_until_it_is_heard(tmp_path: Path) -> None:
+    chat = Chat(tmp_path)
+    for name in ("1.oga", "2.oga", "3.oga"):
+        (chat.voice / name).write_text("what they said")
+    for name in ("1.oga", "2.oga"):
+        os.utime(chat.voice / name, (0, 0))
+        chat.db.hear("person", f"(voice: {name})")
+    chat.db.heard(1)
+    chat.hush()  # the second is still to be heard, and the third got here right now
+    assert {sound.name for sound in chat.voice.iterdir()} == {"2.oga", "3.oga"}
 
 
 def test_they_know_when_the_chat_does_not_take_an_answer(

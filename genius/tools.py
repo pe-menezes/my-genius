@@ -190,9 +190,11 @@ class Tools:
     async def _call(self, name: str, given: dict[str, Any]) -> str:
         if name == "say":
             await self.chat.say(given["text"], given.get("link", ""), given.get("label", ""))
+            self.link.got = True  # it may have told it all here, and end the turn with nothing
             return "Said."
         if name == "send_file":
             await self.chat.file(self._shared(given["path"]), given.get("caption", ""))
+            self.link.got = True
             return "Sent."
         if name in ("remind", "wake_me"):
             mode, text = ("say", given["text"]) if name == "remind" else ("wake", given["why"])

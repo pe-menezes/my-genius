@@ -254,6 +254,28 @@ def test_what_was_asked_is_answered_by_its_own_turn_and_by_nothing_else(
     desk.run(life)
 
 
+def test_what_it_says_with_a_tool_answers_too(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk, nowhere = Desk(short, monkeypatch), SimpleNamespace()
+
+    async def say(text: str, link: str = "", label: str = "") -> None:
+        await desk.link.to_person(text)
+
+    chat, moved = SimpleNamespace(say=say), desk.link.reopen
+    tools = Tools(chat, desk.link.clock, short, nowhere, desk.link, moved, nowhere, nowhere, nowhere, nowhere)
+
+    async def life() -> None:
+        for asked, speaks in (("slowly, in silence", True), ("slowly, and in silence", False)):
+            await desk.link.tell("answer", asked)
+            await asyncio.sleep(0.2)
+            if speaks:
+                assert await tools._call("say", {"text": "Cheguei."}) == "Said."
+            await asyncio.sleep(0.6)
+        took = desk.store.db.execute("SELECT taken FROM inputs WHERE origin='answer' ORDER BY id")
+        assert desk.said == ["Cheguei."] and [row[0] for row in took] == [2, 1]
+
+    desk.run(life)
+
+
 def test_a_voice_note_is_heard_and_what_comes_next_does_not_wait(
     short: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

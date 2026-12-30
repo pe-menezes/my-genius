@@ -50,15 +50,20 @@ class Talks:
         except OSError as error:  # a full disk is not a reason to leave them with no answer
             print(f"not kept in the talks: {type(error).__name__}", flush=True)
 
-    def fill(self, held: str, text: str, at: float) -> bool:
-        """Put in its place what was still to be known when it was said. Whether there was a place."""
+    def has(self, place: str, at: float) -> bool:
         with suppress(OSError):
-            note = self._note(at)
-            if held in (now := note.read_text(encoding="utf-8")):
-                said = self._clean(text, self._words()["hidden"])
-                note.write_text(now.replace(held, said), encoding="utf-8")
-                return True
+            return place in self._note(at).read_text(encoding="utf-8")
         return False
+
+    def fill(self, place: str, text: str, at: float) -> None:
+        """What was still to be known when it was said goes after the name of its place. Nothing leaves the
+        note: when a word does, the memory stops the assistant to ask if it was to forget something."""
+        with suppress(OSError):
+            note, said = self._note(at), f"{place}: {self._clean(text, self._words()['hidden'])}"
+            now = note.read_text(encoding="utf-8")
+            note.write_text(
+                re.sub(rf"{re.escape(place)}$", lambda _: said, now, flags=re.M), encoding="utf-8"
+            )
 
     def _note(self, at: float | None) -> Path:
         day = time.strftime("%Y-%m-%d", time.localtime(at)) + self.place

@@ -233,7 +233,7 @@ def test_a_voice_note_is_heard_and_what_comes_next_does_not_wait(
         assert "could not be heard: broken" in await desk.until("broken")
         await asyncio.sleep(0.1)
         kept = computer.Agent().talks.last()
-        assert "Them: 🎤 marca com o Tavinho" in kept and "Them: que horas são?" in kept
+        assert "Them: 🎤 1.oga: marca com o Tavinho" in kept and "Them: que horas são?" in kept
         assert desk.store.unheard() == []
 
     desk.run(life)
@@ -256,11 +256,13 @@ def test_what_they_write_while_a_voice_note_is_heard_comes_after_it(
         await desk.link.tell("person", "corrigindo, o preço é 9.800", "2")
         first = await desk.until("9.800")
         assert "before this they sent 🎤 1.oga" in first  # it is not the first thing they said
+        was = computer.Agent().talks.last().splitlines()
         assert "(🎤 1.oga, by voice, and sent before what they wrote" in await desk.until("12 mil")
         await asyncio.sleep(0.1)
         kept = computer.Agent().talks.last()  # how a new conversation begins
-        assert kept.index("🎤 muda o preço para 12 mil") < kept.index("Them: corrigindo, o preço é 9.800")
-        assert kept.count("Them: ") == 2 and "Them: 🎤 1.oga" not in kept
+        assert kept.index("1.oga: muda o preço para 12 mil") < kept.index("Them: corrigindo, o preço é 9.800")
+        assert kept.count("Them: ") == 2
+        assert all(line in kept for line in was)  # nothing left the note, so the memory has nothing to ask
         await desk.link.tell("person", "(voice: 3.oga)", "3")  # and this one nothing overtakes
         await desk.until("(🎤 3.oga, by voice) muda")
 

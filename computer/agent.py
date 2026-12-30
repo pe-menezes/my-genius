@@ -499,7 +499,7 @@ class Agent:
     def hold(self, before: str, name: str, at: float) -> None:
         """A voice note takes its place when it comes, and what they write while it is heard goes after it."""
         self.late[name] = []
-        if not self.talks.fill(f"🎤 {name}", f"🎤 {name}", at):  # cut in the middle, it is there already
+        if not self.talks.has(f"🎤 {name}", at):  # cut in the middle, it is there already
             self.talks.add("them", f"{before}🎤 {name}", at)
 
     def ahead(self, what: str) -> None:
@@ -512,7 +512,7 @@ class Agent:
     async def _heard(self, before: str, name: str, at: float) -> str:
         """The words of a voice note, where they belong."""
         words, how = await self.ears.hear(name)
-        self.talks.fill(f"🎤 {name}", f"🎤 {words or how}", at)
+        self.talks.fill(f"🎤 {name}", words or how, at)
         passed = " and ".join(self.late.pop(name))
         sent = f", and sent before {passed}" if passed else ""
         return f"{before}(🎤 {name}, {how}{sent}) {words}".strip()

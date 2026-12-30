@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import time
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -247,6 +248,17 @@ def test_an_event_is_gone_only_when_the_calendar_says_so(tmp_path: Path) -> None
         assert await looked(home, "calendar") == []
 
     at_home(tmp_path, life)
+
+
+def test_a_copy_that_stopped_being_made_is_told_once_a_day(tmp_path: Path) -> None:
+    store, copied = Store(tmp_path / "db"), tmp_path / "copied"
+    assert news.late(copied, store) == ""  # nobody set one up
+    copied.touch()
+    assert news.late(copied, store) == ""
+    os.utime(copied, (0, time.time() - 50 * 3600))
+    assert "50 hours old" in news.late(copied, store) and news.late(copied, store) == ""
+    store.fact("late copy", str(time.time() - 25 * 3600))
+    assert news.late(copied, store)
 
 
 def test_a_mark_that_it_does_not_understand_does_not_stop_it(tmp_path: Path) -> None:

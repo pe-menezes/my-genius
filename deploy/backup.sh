@@ -35,4 +35,5 @@ if found != "ok" or not json.load(open(sys.argv[1] + "/keys.json")):
 age -r "$recipient" -o "$folder/.$name" "$work/all.tar"
 mv "$folder/.$name" "$folder/$name"
 ls -1r "$folder/$person"-*.tar.age | tail -n +8 | while read -r old; do rm -- "$old"; done # a week of them stays
+touch "$keys/copied" # the Genius looks at the age of this, and tells them when it is old
 echo "$name $(wc -c < "$folder/$name" | tr -d ' ')"

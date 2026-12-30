@@ -10,17 +10,24 @@ import logging
 import time
 from asyncio import sleep, timeout
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from genius.door import Door
 from genius.http import Refused
 from genius.programs import Programs
 from genius.rules import Connector
+from genius.store import Store
 
 LOG = logging.getLogger("news")
 EVERY, LIMIT = 300, 120  # seconds between two looks, and for one of them
 AGAIN = 24 * 3600  # before it says once more that an account does not answer
 YOURS = "(You changed something in this account a moment ago, so this may be your own doing.)"
 DOWN = "The account {name} does not answer: {why}. What depends on it waits. Tell them once, if they need it."
+OLD = 36 * 3600  # seconds since the copy that is made every night
+LATE = (
+    "The copy of every night, the one that would bring all of this back, is {hours} hours old. Tell them, so "
+    "that whoever keeps the server looks at it."
+)
 
 
 async def look(connector: Connector, door: Door, copy: str = "") -> list[str]:
@@ -50,8 +57,20 @@ async def look(connector: Connector, door: Door, copy: str = "") -> list[str]:
     return list(lines)
 
 
+def late(copied: Path, store: Store) -> str:
+    """Nobody would notice a copy that stopped being made, until the day that it is needed. Where nobody set
+    one up there is no mark of it, and nothing to say."""
+    age = time.time() - copied.stat().st_mtime if copied.exists() else 0
+    if age < OLD or time.time() - float(store.fact("late copy") or 0) < AGAIN:
+        return ""
+    store.fact("late copy", str(time.time()))
+    return LATE.format(hours=round(age / 3600))
+
+
 async def run(door: Door, programs: Programs, wake: Callable[[str], Awaitable[None]]) -> None:
     while True:
+        if old := late(programs.data / "copied", door.store):
+            await wake(old)
         for connector in door.rules.connectors:
             key = programs.linked(connector) if connector.program else door.keys.named(connector.name)
             linked = hasattr(connector.code, "news") and key

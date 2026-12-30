@@ -175,7 +175,8 @@ it ends the turn with nothing said.
   is in two places: a charge in the finance program, and the note that says it was cancelled.
 - **The night.** At four it reads the talks of the day, puts its notes in order, and the conversation begins
   again from them. After that the copy of everything is sealed (`deploy/backup.sh`). It is opened before, in
-  another place, and with any part missing there is no copy and it fails.
+  another place, and with any part missing there is no copy and it fails. One that is more than a day late is told
+  to the person, because nobody would notice it until the day that it is needed.
 
 What reaches the person without a model, like a reminder, is told to it with the next thing they say, so that
 "done" is understood. What it should say and what it should let go is taught in `computer/HOUSE.md`, in the

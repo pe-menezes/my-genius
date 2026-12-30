@@ -8,6 +8,6 @@ Type=oneshot
 EnvironmentFile=/etc/my-genius/backup-%i.env
 ExecStart=/opt/my-genius/app/deploy/backup.sh %i ${RECIPIENT} ${FOLDER}/%i
 ProtectSystem=strict
-ReadWritePaths=/var/backups
+ReadWritePaths=/var/backups /home/%i-keys/my-genius
 PrivateTmp=yes
 NoNewPrivileges=yes

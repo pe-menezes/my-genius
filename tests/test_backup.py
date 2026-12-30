@@ -57,6 +57,7 @@ def test_the_copy_has_everything_and_it_opens(home: Path) -> None:
     *old, sealed = sorted((home / "copies").iterdir())
     assert [path.name[5:13] for path in old] == [f"202612{day}" for day in range(14, 20)]  # with it, a week
     assert made.stdout.startswith(sealed.name) and not list((home / "tmp").iterdir())
+    assert (home / "keys/copied").exists()
     (home / "back.tar").write_bytes(sealed.read_bytes()[::-1])
     back = home / "back"
     shutil.unpack_archive(home / "back.tar", back, filter="data")
@@ -75,3 +76,4 @@ def test_with_a_part_missing_there_is_no_copy(home: Path, missing: str) -> None:
     made = copied(home, "age1x" if missing else "broken")
     assert made.returncode != 0 and made.stderr
     assert not list((home / "copies").iterdir()) and not list((home / "tmp").iterdir())
+    assert not (home / "keys/copied").exists()

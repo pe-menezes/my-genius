@@ -27,10 +27,10 @@ def project_command(name: str) -> list[str]:
     ]
 
 
-def check_chat(root: Path, project: str, code: str) -> None:
+def check_chat(root: Path, project: str, code: str, stage: str) -> None:
     with (root / "tests/rig/first.py").open() as probe:
         subprocess.run(
-            [*project_command(project), "exec", "-T", "genius", "python3", "-", code],
+            [*project_command(project), "exec", "-T", "genius", "python3", "-", code, stage],
             cwd=root / "deploy",
             stdin=probe,
             check=True,
@@ -66,7 +66,7 @@ def recover(root: Path, original: str, code: str) -> None:
         run("bash", "volumes.sh", "load", project, "new")
         assert not subprocess.check_output([*after, "ps", "-q"], cwd=cwd).strip()
         run(*after, "up", "--build", "-d")
-        check_chat(root, project, code)
+        check_chat(root, project, code, "restored")
         run(
             *after,
             "exec",
@@ -74,12 +74,27 @@ def recover(root: Path, original: str, code: str) -> None:
             "computer",
             "sh",
             "-ec",
-            "grep -qx remembered Genius/Memory.md && grep -qx document Files/doc && test -w Files/doc && test -w Genius/Memory.md",
+            """test "$(cat Genius/Memory.md)" = remembered
+            test "$(cat Files/doc)" = document
+            echo changed > Genius/Memory.md
+            echo edited > Files/doc""",
         )
         print("ok   sealed copy, separate volumes, pairing preserved, local memory and shared file restored")
     finally:
         if (cwd / f"{project}.env").exists():
             run(*after, "down", "-t", "2", "-v", "--rmi", "local")
+    run(*before, "start", "--wait")
+    check_chat(root, original, code, "original")
+    run(
+        *before,
+        "exec",
+        "-T",
+        "computer",
+        "sh",
+        "-ec",
+        'test "$(cat Genius/Memory.md)" = remembered && test "$(cat Files/doc)" = document',
+    )
+    print("ok   original notes and documents were unchanged")
 
 
 def install(root: Path) -> None:
@@ -108,7 +123,7 @@ def install(root: Path) -> None:
         settings = env.read_text()
         assert env.stat().st_mode & 0o077 == 0
         assert TOKEN not in settings and "000:fake" in settings and "genius-model-" in settings
-        check_chat(root, project, code)
+        check_chat(root, project, code, "fresh")
         again = subprocess.run(setup, cwd=root, input="", text=True, capture_output=True)
         assert again.returncode and "Settings already exist" in again.stderr and env.read_text() == settings
         env.rename(env.with_suffix(".saved"))

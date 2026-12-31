@@ -29,8 +29,9 @@ Look for `fresh install, private pairing and first reply in English`. The messag
 answer are scripted. No personal credentials or existing memory are needed. It removes the project
 when finished.
 
-With Git and `age` (including `age-keygen`) available on the host, run the same exercise through
-an encrypted backup, a restore to new volumes and a second conversation.
+With `age` and `age-keygen` available on the host, run the same exercise through an encrypted
+backup, a restore to new volumes and a return to the original chat. It changes a test note and
+document in the recovered project and checks that the originals remain intact.
 
 ```sh
 python3 tests/rig/install.py --recover

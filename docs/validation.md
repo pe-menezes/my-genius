@@ -32,7 +32,8 @@ Telegram, model output, mail and speech recognition are scripted. Each run uses 
 and a loopback port. To exercise sync, set `ENGINE` to the same source directory used above.
 
 Use the separate [Compose installer check](../README.md#try-a-conversation-without-keys) for pairing,
-first use, settings, a backup and recovery on new volumes. It starts with no external memory engine.
+first use, settings, recovery on new volumes and a return to the original volumes. Each stage
+requires a new reply. Only the first stage permits pairing. It starts without a memory engine.
 The first build needs network access. The fixture services run on an internal network. A successful
 run does not validate a real subscription or bot.
 
@@ -66,7 +67,7 @@ transcript and warning, so the test cannot evaluate speech recognition.
 ## Before moving an installation
 
 1. Keep the old code, matching environment, data and a verified backup. Practise the
-   [move and return](recovery.md) with test credentials first. Check the owner, notes, files,
+   [move and return](recovery.md#moving-between-installations) with test credentials first. Check the owner, notes, files,
    pending work and the ability to converse on both sides.
 2. Check simultaneous messages, a restart during work, delayed decisions and a changed or removed
    account. Count external effects. Reconcile uncertain actions before requesting them again.

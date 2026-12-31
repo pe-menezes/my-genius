@@ -127,6 +127,43 @@ inventory for comparison. A missing audio file or missing hub requires another c
    page, reminders and the next backup. A copied session may require a fresh sign-in. Keep the previous
    installation offline until verification is complete.
 
+## Moving between installations
+
+Write down the last accepted chat update, queued work, reminders, open cards and in-flight actions.
+Keep the old runtime, configuration and volumes together. Freeze changes to the files and notes
+on every device. A stopped computer can still have local edits or an outgoing receipt on disk.
+
+**From an earlier My Genius.** Make a verified copy before starting a binary that migrates SQLite.
+The Compose helper expects a service image containing `deploy/archive.py`. For releases without that
+helper, retain the old release's own backup and make a separate offline copy of the stopped
+volumes, including the computer home. Test the newer archiver against that copy. Never let a
+trial change the only usable version of the data. A restored database deliberately retires old
+cards and can require manual reconciliation even during a planned transfer.
+
+**From the earlier Genius application.** Its sealed archive has a different format. Use its own
+tools to verify the archive. Retain the entire previous installation. Check the old inbox,
+scheduled work and outstanding approvals there. Compare the working notes against the `notas`
+branch of `notes.bundle` and the original hub. Resolve unsynchronized changes and inventory any
+additional Git refs separately. Stop if the archive reports missing notes or history.
+
+Create a fresh installation. Transfer reviewed documents and Markdown, preserving the original
+directory structure for earlier notes. Keep the old application’s structured memory, database
+and configuration available offline. A Markdown copy of a task preserves its text only. Recreate
+and verify any needed reminders deliberately. Do not copy an old executable plugin, access grant
+or active session into the new computer. Verify the owner, link accounts individually and check
+their identity. Reconcile the old chat position before connecting a previously used bot.
+
+**Returning to the old version.** Stop the candidate first and make a separate sealed snapshot.
+Inventory new messages and changed notes and files since cutover. Reconcile those changes and
+any actions that reached external systems. Resolve pending authorizations in the original
+installation before accepting taps there. Bring back only the original code and its matching
+state. Check the owner, a fresh reply and a known file, then verify another backup. Avoid copying
+the candidate's SQLite files into the earlier runtime.
+
+The [isolated installer exercise](../README.md#try-a-conversation-without-keys) tests the
+same-version return path with synthetic changes. Cross-version checks also require the actual
+older code and a representative, isolated snapshot.
+
 ## Outstanding work
 
 - Old buttons lose their authority. A recorded approval without a final result requires checking the

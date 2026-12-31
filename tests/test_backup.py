@@ -4,16 +4,21 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from genius.http import answer, fields, read_body, read_head
 from genius.keys import Keys
 from genius.rules import Rules
 from genius.store import Store
-from tests.test_genius import MAIL, House
+from tests.test_genius import MAIL, WORDS, House
+from tests.test_one_assistant import came
 
 ROOT = Path(__file__).parent.parent
 AGE = """#!/usr/bin/env python3
@@ -33,7 +38,9 @@ def home(tmp_path: Path) -> Path:
     (tmp_path / "bin/age").write_text(AGE)
     (tmp_path / "bin/age").chmod(0o755)
     Keys(tmp_path / "keys/keys.json").put("model", ("model.test",), "made-up")
-    (tmp_path / "keys/person.toml").write_text(f'hub = "{tmp_path / "hub.git"}"\n')
+    (tmp_path / "keys/person.toml").write_text(
+        'code = "123"\nzone = "UTC"\nfiles = "Sol"\n' + f'hub = "{tmp_path / "hub.git"}"\n'
+    )
     (tmp_path / "shared/names.json").write_text(json.dumps({"files": "Sol"}))
     (tmp_path / "shared/Sol/proposta.txt").write_text("R$ 9.800")
     store = Store(tmp_path / "keys/genius.db")
@@ -173,3 +180,223 @@ def test_the_explicit_restore_step_for_manual_copies_is_repeatable(home: Path) -
         assert back.ask_row(number)["state"] == "restored"
         back.db.close()
     assert source.ask_row(number)["mark"] == mark and source.ask_row(number)["state"] == "waiting"
+
+
+def pending(home: Path) -> None:
+    store = Store(home / "keys/genius.db")
+    store.hear("person", "note\n(voice: 15.oga)", "3")
+    store.hear("person", "(file: ~/Sol/proposta.txt)", "4")
+    store.hear("person", "already taken", "5")
+    store.heard(3)
+    with store.receiving("unsure", "turn"):
+        store.owe("caption", "unsure", {"name": "copy.bin"}, b"unsent bytes")
+    store.db.close()
+    voice = home / "shared/voice"
+    voice.mkdir()
+    (voice / "15.oga").write_bytes(b"new voice")
+    (voice / "14.oga").write_bytes(b"already heard")
+
+
+@pytest.mark.parametrize("missing", ["shared/voice/15.oga", "shared/Sol/proposta.txt"])
+def test_a_missing_input_prevents_a_false_success(home: Path, missing: str) -> None:
+    pending(home)
+    (home / missing).unlink()
+    assert copied(home).returncode != 0
+    assert not list((home / "copies").iterdir()) and not (home / "keys/copied").exists()
+
+
+def aged(home: Path) -> tuple[Path, str]:
+    if not shutil.which("age") or not shutil.which("age-keygen"):
+        pytest.skip("install age to exercise encryption and decryption")
+    (home / "bin/age").unlink()
+    key = home / "private"
+    subprocess.run(["age-keygen", "-o", key], check=True, capture_output=True)
+    return key, subprocess.check_output(["age-keygen", "-y", key], text=True).strip()
+
+
+def restore(archive: Path, key: Path, target: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["python3", "-I", ROOT / "deploy/archive.py", "restore", archive, "--identity", key, target],
+        capture_output=True,
+        text=True,
+    )
+
+
+def refs(repo: Path) -> bytes:
+    return subprocess.check_output(["git", "-C", repo, "for-each-ref", "--format=%(refname) %(objectname)"])
+
+
+def test_restore_from_the_sealed_copy_alone(home: Path) -> None:
+    key, recipient = aged(home)
+    pending(home)
+    source = home / "hub.git"
+    # This commit has no path from the public branches, just like a private memory key.
+    hidden = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            source,
+            "-c",
+            "user.name=x",
+            "-c",
+            "user.email=x@example.com",
+            "commit-tree",
+            "HEAD^{tree}",
+            "-m",
+            "private",
+        ],
+        text=True,
+    ).strip()
+    subprocess.run(["git", "-C", source, "update-ref", "refs/memoria/chave", hidden], check=True)
+    for ref in ["refs/notes/review", "refs/tags/first"]:
+        subprocess.run(["git", "-C", source, "update-ref", ref, "HEAD"], check=True)
+    all_refs = refs(source)
+    made = copied(home, recipient)
+    assert made.returncode == 0, made.stderr
+    (archive,) = (home / "copies").iterdir()
+    for location in ("keys", "notes", "hub.git", "shared"):
+        (home / location).rename(home / f"unavailable-{location}")
+    target = home / "new"
+    done = restore(archive, key, target)
+    assert done.returncode == 0, done.stderr
+    assert target.stat().st_mode & 0o077 == 0
+    data, shared = target / "my-genius", target / "shared"
+    assert refs(data / "memory.git") == all_refs
+    assert str(source) not in (data / "person.toml").read_text()
+    assert {item.name for item in (shared / "voice").iterdir()} == {"15.oga"}
+    assert (shared / "voice/15.oga").read_bytes() == b"new voice"
+    assert (shared / "Sol/proposta.txt").read_text() == "R$ 9.800"
+    store = Store(data / "genius.db")
+    assert [row["came"] for row in store.unheard() if row["origin"] == "person"] == ["3", "4"]
+    assert "already taken" not in str([row["text"] for row in store.unheard()])
+    assert any("response" in row["text"] for row in store.unheard() if row["origin"] == "answer")
+    assert store.owed()[0]["sending"] and store.owed()[0]["attachment"] == b"unsent bytes"
+    assert restore(archive, key, target).returncode != 0
+    assert refs(data / "memory.git") == all_refs
+    broken = home / "truncated.tar.age"
+    broken.write_bytes(archive.read_bytes()[:-50])
+    assert restore(broken, key, home / "half").returncode != 0 and not (home / "half").exists()
+
+
+def test_an_empty_default_hub_survives_the_first_night(home: Path) -> None:
+    key, recipient = aged(home)
+    (home / "keys/person.toml").write_text('files = "Sol"\n')
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "notas", home / "keys/memory.git"], check=True)
+    made = copied(home, recipient)
+    assert made.returncode == 0, made.stderr
+    (archive,) = (home / "copies").iterdir()
+    restored = home / "clean"
+    done = restore(archive, key, restored)
+    assert done.returncode == 0, done.stderr
+    hub = restored / "my-genius/memory.git"
+    assert refs(hub) == b""
+    assert subprocess.check_output(["git", "-C", hub, "symbolic-ref", "HEAD"]) == b"refs/heads/notas\n"
+
+
+def test_the_service_and_computer_talk_after_recovery(home: Path, short: Path) -> None:
+    """Two fresh processes, a local Telegram and a scripted harness. No live service, account or home."""
+    key, recipient = aged(home)
+    original = Store(home / "keys/genius.db")
+    original.hear("person", "my pending question", "1")
+    original.fact("telegram", "1")
+    with original.receiving("old", "last"):
+        original.owe("never replay me", "old")
+    original.db.close()
+    (home / "keys/env").write_text("TELEGRAM_TOKEN=made-up")
+    made = copied(home, recipient)
+    assert made.returncode == 0, made.stderr
+    (archive,) = (home / "copies").iterdir()
+    here = short / "new"
+    done = restore(archive, key, here)
+    assert done.returncode == 0, done.stderr
+    for old in ("keys", "shared", "hub.git", "notes"):
+        (home / old).rename(home / f"old-{old}")
+    data, shared = here / "my-genius", here / "shared"
+    (here / "bin").mkdir()
+    (here / "bin/claude").symlink_to(ROOT / "tests/fake_claude.py")
+    subprocess.run(["git", "clone", "-q", "--no-local", data / "memory.git", here / "Genius"], check=True)
+    assert "pork" in (here / "Genius/Sol.md").read_text()
+    replies: list[str] = []
+
+    async def telegram(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            top = await read_head(reader)
+            assert top
+            method = top.split()[1].split(b"/")[-1]
+            body = json.loads(await read_body(reader, fields(top)))
+            result: Any = True
+            if method == b"getUpdates":
+                await asyncio.sleep(0.04)
+                result = [came(2, text="a new request")] if body["offset"] == 2 else []
+            elif method == b"sendMessage":
+                replies.append(body["text"])
+                result = {"message_id": len(replies)}
+            writer.write(answer(200, json.dumps({"ok": True, "result": result}), "application/json"))
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async def run() -> None:
+        server = await asyncio.start_server(telegram, "127.0.0.1", 0)
+        env = dict(
+            HOME=str(here),
+            PATH=f"{here}/bin:{os.environ['PATH']}",
+            GENIUS_MEMORY=str(here / "none"),
+            GENIUS_DATA=str(data),
+            GENIUS_SHARED=str(shared),
+            GENIUS_CONNECTORS=str(ROOT / "connectors"),
+            GENIUS_FILES=str(shared / "Sol"),
+            PYTHONDONTWRITEBYTECODE="1",
+            LANG="C.UTF-8",
+        )
+        bot = (data / "env").read_text().split("=", 1)[1]
+        services = env | {
+            "TELEGRAM_API": f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}",
+            "TELEGRAM_TOKEN": bot,
+        }
+        program = "import asyncio, computer.agent as a; a.WAYS={}; asyncio.run(a.Agent().main())"
+        processes = []
+        async with server:
+            try:
+                for words, options in [(["-m", "genius"], services), (["-c", program], env)]:
+                    child = await asyncio.create_subprocess_exec(
+                        sys.executable, *words, cwd=ROOT, env=options, start_new_session=True
+                    )
+                    processes.append(child)
+                async with asyncio.timeout(15):
+                    while not all(
+                        any(expected in line for line in replies)
+                        for expected in ("my pending question", "a new request", WORDS["delivery_unknown"])
+                    ):
+                        assert all(child.returncode is None for child in processes)
+                        await asyncio.sleep(0.04)
+                    with sqlite3.connect(data / "genius.db") as db:
+                        while (
+                            db.execute(
+                                "SELECT count(*) FROM inputs WHERE origin='person' AND taken=2"
+                            ).fetchone()[0]
+                            != 2
+                        ):
+                            await asyncio.sleep(0.04)
+            finally:
+                for child in processes:
+                    if child.returncode is None:
+                        os.killpg(child.pid, signal.SIGTERM)
+                    await child.wait()
+
+    asyncio.run(run())
+    assert not any("never replay me" in line for line in replies)
+    assert sum("my pending question" in line for line in replies) == 1
+
+
+def test_an_unknown_future_database_is_not_reported_as_restorable(home: Path) -> None:
+    with sqlite3.connect(home / "keys/genius.db") as db:
+        db.execute("PRAGMA user_version=50000")
+    assert copied(home).returncode != 0 and not (home / "keys/copied").exists()
+    with sqlite3.connect(home / "keys/genius.db") as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (50000,)
+
+
+def test_a_link_outside_the_shared_folder_is_not_followed(home: Path) -> None:
+    (home / "shared/Sol/link").symlink_to(home / "keys/keys.json")
+    assert copied(home).returncode != 0 and not list((home / "copies").iterdir())

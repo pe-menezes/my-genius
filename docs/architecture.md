@@ -243,34 +243,12 @@ What reaches the person without a model, like a reminder, is told to it with the
 "done" is understood. What it should say and what it should let go is taught in `computer/HOUSE.md`, in the
 words that one would use with a person, and what each person likes goes to their memory.
 
-### Approvals when restoring a copy
+### Recovery
 
-The mark on a card survives an ordinary restart. It would also survive a database copy. To keep an old
-tap from working again, `deploy/backup.sh` runs `genius/restore.py` on the **staged database** before
-sealing it. Only the live service can still accept a tap. Opening a database from before this change
-also retires its old cards once, on upgrade.
-
-For a restore, open the archive in a **new private directory**. Run the same step there, even for older
-copies. It is safe to repeat on a staged database. For example, from the checkout, with the recovery key
-and archive paths in `KEY` and `ARCHIVE`:
-
-```sh
-umask 077
-work=$(mktemp -d)
-age -d -i "$KEY" -o "$work/copy.tar" "$ARCHIVE"
-tar -C "$work" -xf "$work/copy.tar"
-python3 -I genius/restore.py "$work/my-genius/genius.db"
-```
-
-Keep the service stopped while installing the restored files. Use a clean destination including the
-database side files. Keep the previous installation separate until verified. A manual SQLite copy also
-needs the preparation step. The service cannot distinguish an unprepared byte-for-byte rollback from
-an ordinary restart. Never run the preparation command against the live database.
-
-On the next start, before handling taps, the service reports the numbers of cards that were pending at
-the time of the copy. It cannot establish the original sign-in from a disarmed card, so the notice
-omits its contents and asks the person to check the original account. A recorded yes with no result
-also needs checking. Neither case sends anything.
+A restart continues the same database. A restored copy may have missed approvals, deliveries and
+other external effects. The [recovery procedure](recovery.md) defines what is preserved, disarms
+old buttons in a staged copy, verifies the restored Git refs and files, and explains which outcomes
+must be checked before resuming. A byte-for-byte copy of a live database cannot disarm itself.
 
 ## The clock
 

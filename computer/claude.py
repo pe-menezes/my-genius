@@ -13,6 +13,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from computer.children import last_error, stop
+
 BROWSER = Path("/usr/local/lib/node_modules/playwright-core/lib/tools/skills")  # it comes with its own
 # Each step reads the whole conversation again, and it goes on all day. The harness sums it up by itself when
 # it gets to this many tokens. By its own count it would wait for more than twice as many.
@@ -31,6 +33,7 @@ class Claude:
         self.config = Path.home() / ".claude"
         self.session, self.seed = state / "claude", state / "seed"  # which it is, and how the next begins
         self.run: asyncio.subprocess.Process | None = None
+        self.errors: asyncio.Task[str] | None = None
         self.front: set[str] = set()  # the calls it is standing in front of, and that ran for a while
         self.error, self.until = "", 0.0  # of the model: what it last failed with, and when a limit ends
         self.closing = False  # this conversation is over, and the next one will take what comes
@@ -76,6 +79,8 @@ class Claude:
             env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": ROOM} | os.environ | settings,
             limit=LIMIT,
         )
+        assert self.run.stderr
+        self.errors = asyncio.create_task(last_error(self.run.stderr))
 
     async def tell(self, mark: str, text: str) -> None:
         content = [{"type": "text", "text": text}]
@@ -99,8 +104,7 @@ class Claude:
             await self.run.stdin.drain()
 
     async def events(self) -> AsyncIterator[dict[str, Any]]:
-        assert self.run and self.run.stdout and self.run.stderr
-        errors = asyncio.create_task(self.run.stderr.read())
+        assert self.run and self.run.stdout and self.errors
         async for raw in self.run.stdout:
             if self.closing:  # it may even say that it took a message in, and nobody would answer that one
                 continue
@@ -158,7 +162,7 @@ class Claude:
                 cost, self.spent = max(total - self.spent, 0.0), total
                 well = not line.get("is_error")
                 yield {"type": "idle", "own": bool(line.get("origin")), "cost": cost, "well": well}
-        said = (await errors).decode("utf-8", "replace")[-500:]
+        said = await self.errors
         if "No conversation found" in said:  # it was put away for being old, and a new one opens
             self.session.unlink(missing_ok=True)
         yield {"type": "closed", "text": said}
@@ -170,10 +174,9 @@ class Claude:
     async def close(self) -> None:
         """What it only reads when it opens is new. The conversation goes on in the next process."""
         self.closing = True
-        if self.run and self.run.returncode is None:
-            with suppress(ProcessLookupError):
-                self.run.terminate()
-            await self.run.wait()
+        await stop(self.run)
+        if self.errors:
+            await self.errors
 
     async def renew(self, seed: str, *, burn: bool) -> None:
         """Close this conversation, and begin the next one with these words. Burned, nothing stays of the

@@ -19,6 +19,7 @@ from uuid import uuid4
 
 HERE, HOME = Path(__file__).resolve().parent, Path.home()
 sys.path.insert(0, str(HERE.parent))
+from computer.children import stop  # noqa: E402
 from computer.claude import Claude  # noqa: E402
 from computer.conversation import Conversation, Phase, Renewal  # noqa: E402
 from computer.delivery import Delivery  # noqa: E402
@@ -69,7 +70,13 @@ class Ears:
         """The words of a voice note, and what the assistant should know about them."""
         try:
             async with self.turn:
-                said = await self._ask(SHARED / "voice" / Path(name).name)
+                try:
+                    async with asyncio.timeout(600):
+                        said = await self._ask(SHARED / "voice" / Path(name).name)
+                except BaseException:
+                    # The next recording must never consume a late answer to this one.
+                    await self.close()
+                    raise
         except (OSError, ValueError) as error:
             said = {"error": type(error).__name__}
         if why := said.get("error"):
@@ -87,24 +94,24 @@ class Ears:
         assert self.run.stdin and self.run.stdout
         self.run.stdin.write(f"{path}\n".encode())
         await self.run.stdin.drain()
-        said: dict[str, Any] = json.loads(await self.run.stdout.readline())
+        said = json.loads(await self.run.stdout.readline())
+        if not isinstance(said, dict):
+            raise ValueError("invalid transcription")
         print(f"heard in {said.get('took')} s, and sure {said.get('sure')} of it", flush=True)
-        self.used = time.time()
+        self.used = time.monotonic()
         return said
 
     async def rest(self, after: float = 3600) -> None:
         while True:
             await asyncio.sleep(60)
-            idle = not self.turn.locked() and time.time() - self.used > after
+            idle = not self.turn.locked() and time.monotonic() - self.used > after
             if idle:
                 async with self.turn:
                     await self.close()
 
     async def close(self) -> None:
-        if self.run and self.run.returncode is None:
-            with suppress(ProcessLookupError):
-                self.run.terminate()
-            await self.run.wait()
+        await stop(self.run)
+        self.run = None
 
 
 class Agent:

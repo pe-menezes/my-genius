@@ -227,7 +227,7 @@ def test_looking_is_free_and_what_acts_waits_with_the_words_of_the_page(tmp_path
         assert "Held" in await shop.go("POST", "/pedidos", "__STATE=abcdef&__TARGET=row2%24out&why=barato")
         await shop.quiet()
         card = shop.chat.cards()[0]["text"]
-        for told in ("Botão: Cancelar pedido", "A-1077 · Luminária", "why: barato"):
+        for told in ("Possível botão: Cancelar pedido", "A-1077 · Luminária", "why: barato"):
             assert told in card
         assert "__STATE: abcdef" in card and "__TARGET: row2$out" in card and len(shop.world.got) == 3
         shop.world.answers = [page("", "Location: /pedidos?ok=1", status="302 X")]
@@ -496,3 +496,22 @@ def test_headers_affect_reuse_but_stay_out_of_the_review(tmp_path: Path) -> None
         assert "Bearer" not in shown and shop.sid not in shown
 
     at_the_shop(tmp_path, life)
+
+
+def test_ambiguous_buttons_do_not_identify_a_specific_row() -> None:
+    page = """<form><li>Order 1<button>Remove</button></li>
+                      <li>Order 2<button>Remove</button></li></form>"""
+    assert forms.pressed([("/orders", page)], "/orders", "/orders", []) == forms.Pressed("", ("Remove",), "")
+
+
+def test_repeated_fields_and_relative_actions_only_suggest_possible_controls() -> None:
+    page = """<form action="../ship">
+       <button name=do value=a>Ship <script>danger()</script>here</button>
+       <button name=do value=b>Ship elsewhere</button>
+       <button name=do value=a formaction="./ship">Refund</button>
+    </form>"""
+    pages = [("/orders/1", page)]
+    pairs = [("do", "a"), ("do", "b")]
+    assert forms.pressed(pages, "/ship", "/orders/1", pairs).names == ("Ship here", "Ship elsewhere")
+    assert forms.pressed(pages, "/orders/ship", "/orders/1", pairs).names == ("Refund",)
+    assert forms.pressed(pages, "/other/ship", "/orders/1", pairs).names == ()

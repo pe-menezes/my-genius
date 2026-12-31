@@ -280,7 +280,7 @@ class Sites:
         where = f"the page “{done.title}” {came.path}" if came.path else "a program"
         what = ", ".join(f"“{name}”" for name in done.names) or "not known"
         lines = [f"Site: {site}, where the person is {inside}", f"It comes from {where}"]
-        lines += [f"Pressed, as the site shows it: {what}", f"Beside it: {done.where}"]
+        lines += [f"Possible controls on the page: {what}", f"Beside it: {done.where}"]
         about = "\n".join([*lines, "Request:", text])
         for key in self.keys.all:
             if key.fake in about or (key.distinctive and key.real in about):

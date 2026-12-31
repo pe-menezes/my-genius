@@ -6,12 +6,12 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email import policy
 from email.parser import BytesParser
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from genius.rules import once
 
@@ -26,91 +26,115 @@ class Pressed:
     where: str = ""  # the line of the page where that is
 
 
+@dataclass
+class Control:
+    attributes: dict[str, str]
+    label: str = ""
+    action: str | None = None
+    row: list[str] = field(default_factory=list)
+    text: str = ""
+
+    @property
+    def name(self) -> str:
+        return " ".join((self.text.strip() or self.label).split())
+
+
 class Page(HTMLParser):
     """What there is to press: how the site calls each thing, and what a person reads on it and beside it."""
 
     def __init__(self, html: str) -> None:
         super().__init__()
-        self.title, self.words, self.found = "", list[str](), list[dict[str, Any]]()
-        self._open: list[tuple[str, dict[str, Any]]] = []
+        self.title, self.words, self.found = "", list[str](), list[Control]()
+        self._open: list[tuple[str, Control]] = []
         self._rows: list[tuple[str, list[str]]] = []
-        self._form, self._silent = "", 0
+        self._form: str | None = None
+        self._silent = 0
         self.feed(html)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         given = {name: value or "" for name, value in attrs}
         self._silent += tag in SILENT
         if tag == "form":
-            self._form = given.get("action") or "."  # to the page itself
+            self._form = given.get("action", "")
         elif tag in ROWS:
             if self._rows and self._rows[-1][0] == tag:  # one that did not say where it ends
                 self._rows.pop()
             self._rows.append((tag, []))
         elif tag == "title":
-            self._open.append((tag, {"text": ""}))
+            self._open.append((tag, Control(given)))
         elif tag == "img" and self._open and given.get("alt"):
-            self._open[-1][1]["text"] += f" {given['alt']}"
-        kind = given.get("type", "") if tag == "input" else ""
-        press = kind in ("submit", "button", "image")
+            self._open[-1][1].text += f" {given['alt']}"
+        kind = given.get("type", "").lower()
+        press = tag == "input" and kind in ("submit", "button", "image")
         if press or tag in PRESSED or "onclick" in given or given.get("role") == "button":
             said = next((given[n] for n in ("aria-label", "title", "alt") if given.get(n)), "")
-            sends = press or (tag == "button" and given.get("type", "submit") == "submit")
-            thing = {"given": given, "said": given.get("value", said) if press else said, "text": ""}
-            thing |= {"form": self._form if sends else "", "row": self._rows[-1][1] if self._rows else []}
-            self.found.append(thing)
+            sends = (press and kind != "button") or (tag == "button" and kind in ("", "submit"))
+            control = Control(
+                attributes=given,
+                label=given.get("value", said) if press else said,
+                action=given.get("formaction", self._form) if sends else None,
+                row=self._rows[-1][1] if self._rows else [],
+            )
+            self.found.append(control)
             if tag != "input":
-                self._open.append((tag, thing))
+                self._open.append((tag, control))
 
     def handle_endtag(self, tag: str) -> None:
         self._silent -= tag in SILENT and self._silent > 0
         if tag == "form":
-            self._form = ""
+            self._form = None
         elif tag in ROWS and self._rows and self._rows[-1][0] == tag:
             self._rows.pop()
         if tag in (name for name, _ in self._open):
             while self._open:
-                name, thing = self._open.pop()
+                name, control = self._open.pop()
                 if name == "title":
-                    self.title = " ".join(thing["text"].split())
+                    self.title = control.name
                 if name == tag:
                     break
 
     def handle_data(self, data: str) -> None:
-        for _, thing in self._open:
-            thing["text"] += data
-        if not self._silent and (words := " ".join(data.split())):
+        if self._silent:
+            return
+        for _, control in self._open:
+            control.text += data
+        if words := " ".join(data.split()):
             self.words.append(words)
             if self._rows and not self._open:
                 self._rows[-1][1].append(words)
 
 
 def pressed(pages: Iterable[tuple[str, str]], path: str, came: str, pairs: Pairs) -> Pressed:
-    """What the person would have pressed for this request, on one of the last pages that they were given."""
-    names, values = dict(pairs), {value for _, value in pairs if 3 < len(value) < 300}
+    """Page labels give context. They cannot establish which control actually submitted a request."""
+    submitted = set(pairs)
+    values = {value for _, value in pairs if 3 < len(value) < 300}
     title = ""
     for number, (at, html) in enumerate(sorted(pages, key=lambda page: page[0] != came)):
         page = Page(html)
         if number == 0:
             title = page.title
-        sends = [thing for thing in page.found if thing["form"]]
-        exact = [t for t in sends if names.get(t["given"].get("name", "")) == t["given"].get("value", "")]
-        inside = [t for t in page.found if any(v in given for given in t["given"].values() for v in values)]
-        there = [t for t in sends if at == path if t["form"] == "."] or [
-            t for t in sends if leads(t["form"], path)
+        sends = [
+            control
+            for control in page.found
+            if control.action is not None and urlsplit(urljoin(at, control.action)).path == path
         ]
-        for found in (exact, inside, there):
-            if said := list(dict.fromkeys(filter(None, map(named, found)))):
-                where = " · ".join(found[0]["row"]) if len(said) == 1 else ""
-                return Pressed(page.title, tuple(said), where)
+        exact = [
+            control
+            for control in sends
+            if (control.attributes.get("name", ""), control.attributes.get("value", "")) in submitted
+        ]
+        linked = [
+            control
+            for control in page.found
+            if control.action is None
+            and any(value in attribute for attribute in control.attributes.values() for value in values)
+        ]
+        for candidates in (exact, linked, sends):
+            labels = tuple(dict.fromkeys(control.name for control in candidates if control.name))
+            if labels:
+                where = " · ".join(candidates[0].row) if len(candidates) == 1 else ""
+                return Pressed(page.title, labels, where)
     return Pressed(title)
-
-
-def leads(action: str, path: str) -> bool:
-    return action != "." and path.endswith("/" + urlsplit(action).path.lstrip("./"))
-
-
-def named(thing: dict[str, Any]) -> str:
-    return " ".join((thing["text"].strip() or thing["said"]).split())
 
 
 @dataclass(frozen=True)

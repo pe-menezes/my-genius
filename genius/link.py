@@ -48,9 +48,15 @@ class Link:
         return await opening(path, self._computer, 16 * 1024 * 1024)
 
     async def tell(
-        self, origin: Origin, text: str | Notice, came: str | None = None, facts: dict[str, str] | None = None
+        self,
+        origin: Origin,
+        text: str | Notice | sqlite3.Row,
+        came: str | None = None,
+        facts: dict[str, str] | None = None,
     ) -> None:
-        if row := self.store.hear(origin, text, came, facts):
+        # Decisions have already been queued in the same transaction as the action's outcome.
+        row = text if isinstance(text, sqlite3.Row) else self.store.hear(origin, text, came, facts)
+        if row:
             await self._input(row)
 
     async def stop(self) -> None:

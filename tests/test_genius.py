@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+import sqlite3
 import ssl
 import tempfile
 import tomllib
@@ -23,7 +24,7 @@ from genius.door import Door
 from genius.keys import Keys, Leak
 from genius.rules import Rules
 from genius.sites import Sites
-from genius.store import Notice, Store
+from genius.store import Store
 from genius.telegram import Refused, Telegram, dressed, length, pieces
 
 ROOT = Path(__file__).parent.parent
@@ -472,8 +473,8 @@ class House:
         self.fake = self.keys.put("mail", ("mail.test", ".googleapis.com", ".github.com"), "REAL")
         self.chat = Chat(self.store, tmp_path)
 
-        async def told(text: str | Notice, there: bool) -> None:
-            self.told.append(text.text if isinstance(text, Notice) else text)
+        async def told(row: sqlite3.Row, there: bool) -> None:
+            self.told.append(row["text"])
             self.there.append(there)
 
         self.sites = Sites(self.keys, tmp_path, tmp_path / "ask.sock", WORDS, "Beatriz de Sá")

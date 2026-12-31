@@ -95,7 +95,7 @@ Asked = dict[str, Any]  # one request, frozen: scheme, host, port, head, body, a
 Group = tuple[str, ...]  # account, sign-in, tool, title
 Show = Callable[[sqlite3.Row], Awaitable[int]]
 Mark = Callable[[sqlite3.Row], Coroutine[Any, Any, None]]
-Told = Callable[[str | Notice, bool], Awaitable[None]]  # and whether the person is there, tapping the card
+Told = Callable[[sqlite3.Row, bool], Awaitable[None]]  # forward a committed input to the computer
 
 
 def notice(asked: Asked, text: str) -> str | Notice:
@@ -281,7 +281,8 @@ class Door:
             held = self.store.twin(verdict.same) or self._hold(verdict, asked, together)
             if verdict.call is None:  # a program shows its own words in the place of ours
                 text = UNSAID.format(id=held, where=f"{host}{path.split('?')[0]}")
-                await self.told(notice(asked, text), False)
+                if queued := self.store.hear("event", notice(asked, text)):
+                    await self.told(queued, False)
             writer.write(word(verdict.call, HELD.format(id=held) + MORE * together))
         elif verdict.call is not None:  # a free tool, and its account may still ask back
             look = verdict.read
@@ -516,10 +517,14 @@ class Door:
         """What a fall of this process cut in the middle."""
         self._retire()
         for row in self.store.cut():
-            if row["state"] == "restored":
-                await self._end(row["id"], "restored")
+            state = row["state"]
+            if state in ("yes", "waiting"):
+                await self._end(row["id"], "doubt" if state == "yes" else "unseen", FELL)
             else:
-                await self._end(row["id"], "doubt" if row["state"] == "yes" else "unseen", FELL)
+                # A tap or expiry can be committed before its handler runs. Older services also
+                # settled the action before queuing the outcome. Never invoke the action here.
+                detail = self._contents(row) if state == "expired" else "the original reply was interrupted"
+                await self._end(row["id"], state, detail)
 
     async def _do(self, ask_id: int) -> None:
         row = self.store.ask_row(ask_id)
@@ -576,21 +581,21 @@ class Door:
 
     async def _end(self, ask_id: int, how: str, text: str = "") -> None:
         """Write down how it ended, mark the card and tell the assistant."""
-        there = self.store.ask_row(ask_id)["state"] in ("yes", "no") and text != FELL
-        if how not in ("expired", "no") and not self.store.settle(
-            ask_id, how, only_from=("yes", "waiting", "restored")
-        ):
-            return
         row = self.store.ask_row(ask_id)
-        self._go(self.mark(row))
+        there = row["state"] in ("yes", "no") and text != FELL
         if items := json.loads(row["request"]):  # all items on a card have the same link
             if how == "doubt" and text == FELL:
                 text += "\n" + self._contents(row)
             said = SAID[how].format(about=f"request {ask_id} ({row['title']})", text=text)
-            await self.told(notice(items[0], said), there)
+            result = notice(items[0], said)
         else:  # a restored copy has no proof of which account was on the card
-            await self.told(SAID["restored"].format(about=f"request {ask_id}"), False)
-        self.store.let_go(ask_id)
+            result = SAID["restored"].format(about=f"request {ask_id}")
+            there = False
+        card, queued = self.store.finish(ask_id, how, "answer" if there else "event", result)
+        if card:
+            self._go(self.mark(card))
+        if queued:
+            await self.told(queued, there)
 
     def _go(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(work)

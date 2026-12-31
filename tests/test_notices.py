@@ -312,3 +312,78 @@ def test_only_a_known_link_can_regenerate_an_old_read_reminder(tmp_path: Path, p
     assert store.fact("news mail") == (None if previous == "other" else "42")
     _, after = news.unread(before, "today", news.WAIT)
     assert json.loads(after)["n"] == 2
+
+
+def test_the_result_is_in_the_queue_before_the_socket_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def life(desk: Desk) -> None:
+        link = connected(desk)
+        await write(desk, await sign_in(desk, monkeypatch, "first"))
+        await desk.quiet()
+        row = desk.store.ask_row(1)
+        assert desk.store.decide(1, row["mark"], row["card"], True, 86400)
+        requests = len(desk.world.got)
+
+        async def cut(*args: Any) -> None:
+            raise ConnectionError("service stopped")
+
+        with monkeypatch.context() as closing:
+            closing.setattr(desk.door, "told", cut)
+            with pytest.raises(ConnectionError):
+                await desk.door._do(1)
+        await desk.quiet()
+        await desk.door.recover()
+        await desk.door.recover()
+        assert len(desk.world.got) == requests + 1
+        result = desk.store.ask_row(1)
+        assert result["state"] == "done" and result["request"] == "[]" and result["text"] == ""
+        back = Store(tmp_path / "genius.db")
+        assert len(back.unheard()) == 1
+        notice = back.unheard()[0]
+        assert notice["origin"] == "answer" and "it is done" in notice["text"]
+        assert json.loads(notice["links"]) == {"link gmail": desk.keys.link("gmail")}
+        back.db.close()
+        await sign_in(desk, monkeypatch, "second")
+        assert not link.store.unheard()
+
+    at_the_desk(tmp_path, life)
+
+
+@pytest.mark.parametrize("outcome", ["no", "expired", "done"])
+def test_recovery_finishes_a_card_left_before_its_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    async def life(desk: Desk) -> None:
+        connected(desk)
+        await write(desk, await sign_in(desk, monkeypatch, "first"))
+        await desk.quiet()
+        assert desk.store.settle(1, outcome)
+        requests = len(desk.world.got)
+        for _ in range(2):
+            await desk.door.recover()
+        await desk.quiet()
+        assert len(desk.world.got) == requests
+        assert desk.store.ask_row(1)["state"] == outcome
+        assert desk.store.ask_row(1)["request"] == "[]"
+        assert len(desk.store.unheard()) == 1
+        assert "request 1" in desk.store.unheard()[0]["text"]
+
+    at_the_desk(tmp_path, life)
+
+
+def test_the_result_cannot_commit_without_its_notice(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db")
+    ask = store.ask("a change", "details", "before", [{"frozen": True}], "same")
+    assert store.finish(ask, "done", "answer", "impossible") == (None, None)
+    assert store.settle(ask, "yes")
+    store.db.execute("""CREATE TRIGGER no_room BEFORE INSERT ON inputs
+                        BEGIN SELECT RAISE(ABORT,'full'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="full"):
+        store.finish(ask, "done", "answer", "sent")
+    assert store.ask_row(ask)["state"] == "yes" and store.ask_row(ask)["text"] == "before"
+    store.db.execute("DROP TRIGGER no_room")
+    card, queued = store.finish(ask, "doubt", "event", "confirm first")
+    assert card and card["text"] == "before" and queued and queued["text"] == "confirm first"
+    assert store.finish(ask, "done", "answer", "replayed") == (None, None)
+    assert store.ask_row(ask)["text"] == "" and len(store.unheard()) == 1

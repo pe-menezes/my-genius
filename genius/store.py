@@ -127,7 +127,9 @@ class Store:
     def cut(self) -> list[sqlite3.Row]:
         """A yes without a result, a card never delivered, or one with no reliable outcome after restore."""
         half = """SELECT * FROM asks WHERE state='yes' OR (state='waiting' AND card IS NULL)
-                  OR (state='restored' AND settled IS NULL) ORDER BY id"""
+                  OR (state='restored' AND settled IS NULL)
+                  OR (state IN ('no','expired','done','failed','part','asked','doubt','unseen')
+                      AND request<>'[]') ORDER BY id"""
         return self.db.execute(half).fetchall()
 
     # Alarms. `say` sends the text as it is, `wake` hands it to the assistant. One that ended leaves nothing,
@@ -196,21 +198,43 @@ class Store:
     ) -> sqlite3.Row | None:
         """Nothing back when it had already come: the chat hands a message over again after a fall. What is in
         `facts` is kept with it, or neither of them is: where a look stopped goes with what it found."""
-        made = "INSERT OR IGNORE INTO inputs(at,origin,text,came,links) VALUES(?,?,?,?,?) RETURNING *"
-        links = None
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            if isinstance(text, Notice):
-                if not self._current(text.links):
-                    return None
-                links, text = json.dumps(text.links), text.text
-            row: sqlite3.Row | None = self.db.execute(
-                made, (time.time(), origin, text, came, links)
-            ).fetchone()
+            row = self._enqueue(origin, text, came)
             if row:
                 self.keep(facts or {})
-        if row and links:
+        if row and row["links"]:
             self.share_notices()
+        return row
+
+    def finish(
+        self, ask_id: int, state: str, origin: str, result: str | Notice
+    ) -> tuple[sqlite3.Row | None, sqlite3.Row | None]:
+        """The result, disposal of the frozen request and notification survive a crash together."""
+        end = """UPDATE asks SET state=:state, settled=coalesce(settled,:now) WHERE id=:id AND (
+                 (state='waiting' AND :state='unseen') OR
+                 (state='yes' AND :state IN ('done','failed','doubt','part','asked')) OR
+                 (state=:state AND (request<>'[]' OR (state='restored' AND settled IS NULL))))
+                 RETURNING *"""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            card = self.db.execute(end, {"state": state, "now": time.time(), "id": ask_id}).fetchone()
+            if card is None:
+                return None, None
+            self.let_go(ask_id)
+            row = self._enqueue(origin, result)
+        if row and row["links"]:
+            self.share_notices()
+        return card, row
+
+    def _enqueue(self, origin: str, text: str | Notice, came: str | None = None) -> sqlite3.Row | None:
+        links = None
+        if isinstance(text, Notice):
+            if not self._current(text.links):
+                return None
+            links, text = json.dumps(text.links), text.text
+        made = "INSERT OR IGNORE INTO inputs(at,origin,text,came,links) VALUES(?,?,?,?,?) RETURNING *"
+        row: sqlite3.Row | None = self.db.execute(made, (time.time(), origin, text, came, links)).fetchone()
         return row
 
     def unheard(self) -> list[sqlite3.Row]:

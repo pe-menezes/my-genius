@@ -6,6 +6,7 @@ import re
 import ssl
 import tempfile
 import tomllib
+from base64 import b64encode
 from collections.abc import Awaitable, Callable
 from html import unescape
 from pathlib import Path
@@ -139,21 +140,34 @@ def test_a_key_works_only_on_its_own_site(tmp_path: Path) -> None:
     assert "REAL" not in keys.put("github", ("github.com",), "ghp_REALREALREAL")
 
 
-def test_a_fake_key_in_the_conversation_does_not_shut_the_model_out(tmp_path: Path) -> None:
-    """It reads the answer of a site, or a file of its own, and a fake key is there. From then on it goes
-    along in every request to the model. It opens nothing, and it is only a word of what was said."""
+def test_a_fake_key_in_the_conversation_neither_shuts_the_model_out_nor_gets_to_it(tmp_path: Path) -> None:
+    """It reads the answer of a site, or a file of its own, and a fake key is there. From then on it is in the
+    conversation, that goes whole in every request to the model."""
     keys = Keys(tmp_path / "keys.json")
+    part = b64encode(json.dumps({"email": "bia@example.com"}).encode()).decode().rstrip("=")
     model = keys.put("model", ("api.anthropic.com",), "sk-ant-oat01-REALREAL")
     fakes = [model, keys.put("mail", (".mail.test",), "REALMAIL")]
     fakes += [keys.put("site shop.test www.shop.test/ sid", ("www.shop.test",), "REALCOOKIE")]
-    fakes += [keys.put("site shop.test password", ("www.shop.test",), "REALPASSWORD")]
-    said = json.dumps({"messages": [{"role": "user", "content": " and ".join(fakes)}]}).encode()
-    head = f"POST /v1/messages HTTP/1.1\r\nAuthorization: Bearer {model}".encode()
-    sent, body, used = keys.swap("api.anthropic.com", head, said)
-    assert sent.endswith(b"Bearer sk-ant-oat01-REALREAL") and used == ["model"]
-    assert body == said and b"REAL" not in body
+    fakes += [keys.put("site shop.test token", ("www.shop.test",), f"eyJhbGciOiJI.{part}.{'s' * 43}")]
+    assert part in fakes[3]  # whose account it is can be read in it
+    typed = keys.put("site shop.test password", ("www.shop.test",), "Um2tres")  # it writes this one itself
+    line = f"POST /v1/messages HTTP/1.1\r\nAuthorization: Bearer {model}".encode()
+
+    def sent(*said: str) -> str:
+        body = json.dumps({"messages": [{"role": "user", "content": one} for one in said]}).encode()
+        head, body, used = keys.swap("api.anthropic.com", line, body)
+        assert head.endswith(b"Bearer sk-ant-oat01-REALREAL") and used == ["model"]
+        return " | ".join(message["content"] for message in json.loads(body)["messages"])
+
+    page = f"the page says R$ 39.90, {' and '.join(fakes)}, type {typed}"
+    first, next_one = sent(page), sent(page, "e agora?")
+    assert "R$ 39.90" in first and f"type {typed}" in first and first.count("(a key of shop.test") == 2
+    assert not any(one in next_one for one in (*fakes, part, "REAL"))
+    assert next_one == f"{first} | e agora?"  # what was sent before is the same, and the model remembers it
+    head, _, used = keys.swap("www.shop.test", f"GET / HTTP/1.1\r\nCookie: sid={fakes[2]}".encode(), b"")
+    assert head.endswith(b"sid=REALCOOKIE") and used == ["site shop.test"]
     with pytest.raises(Leak):
-        keys.swap("evil.test", b"POST / HTTP/1.1", said)
+        keys.swap("evil.test", b"POST / HTTP/1.1", page.encode())
 
 
 def test_a_key_inside_basic_auth(tmp_path: Path) -> None:

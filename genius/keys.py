@@ -123,13 +123,11 @@ class Keys:
         self.put(key.name, key.hosts, got["access_token"], renew, time.time() + got.get("expires_in", 3600))
 
     def swap(self, host: str, head: bytes, body: bytes) -> tuple[bytes, bytes, list[str]]:
-        """Put the real keys in a request to their own site. Anywhere else, the request stops. What goes to
-        the model is everything that was said, and a fake key in there is only a word: it stays as it is."""
+        """Put the real keys in a request to their own site. Anywhere else, the request stops."""
         used: list[str] = []
-        model = self.named("model")
-        if model and on(host, model.hosts):
+        if (model := self.named("model")) and on(host, model.hosts):
             swapped = head.replace(model.fake.encode(), model.real.encode())
-            return swapped, body, ["model"] if swapped != head else []
+            return swapped, self.unsaid(body), ["model"] if swapped != head else []
         for key in self.all:
             fake, real = key.fake.encode(), key.real.encode()
 
@@ -151,6 +149,16 @@ class Keys:
             head, body = swapped, sent
             used.append(" ".join(key.name.split(" ")[:2]))
         return head, body, list(dict.fromkeys(used))
+
+    def unsaid(self, body: bytes) -> bytes:
+        """What goes to the model is everything that it said and read, and a fake key may be in the middle. It
+        opens nothing, but one may tell whose account it is, and the model has no use for it. The word in its
+        place is always the same. A password stays: it is the model that types it."""
+        for key in self.all:
+            if not key.name.endswith(" password"):
+                place = key.name.split(" ")[1] if key.name.startswith("site ") else key.name
+                body = body.replace(key.fake.encode(), f"(a key of {place}, kept out of here)".encode())
+        return body
 
     def hide(self, data: bytes) -> bytes:
         """If a site sends a real key back, the computer sees the fake one."""

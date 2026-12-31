@@ -396,11 +396,23 @@ class Agent:
         self.sending = asyncio.Lock()
         self.ready = asyncio.Event()
         self.marks: dict[str, dict[str, Any]] = {}  # handed over, and not taken in yet
-        self.taken: list[int] = []  # taken in, and with no answer yet
+        self.taken = self._waiting()  # taken in, and with no answer yet
         self.known: set[str] = set()
         self.busy = False  # what the service last heard
         self.outs, self.wrote, self.noticed = 0, 0.0, 0.0  # the model is out: tries, their words, our word
         self.again: asyncio.Task[None] | None = None
+
+    def _waiting(self) -> list[int]:
+        try:
+            found: list[int] = json.loads((STATE / "taken").read_text())
+        except (OSError, ValueError):
+            return []
+        return found
+
+    def _takes(self, inputs: list[int]) -> None:
+        """What still has no answer. It is in a file, so that it counts as answered also after a restart."""
+        self.taken = inputs
+        (STATE / "taken").write_text(json.dumps(inputs))
 
     async def send(self, message: dict[str, Any]) -> None:
         """Nothing said is lost because the line was down: it waits here and goes when the line is back."""
@@ -458,6 +470,7 @@ class Agent:
             await self.harness.close()
             return
         self.speech.forget()  # nothing is cut in the middle: that turn was over
+        self._takes([])
         if why == "forgot":  # what the clock said may be about that
             await self.told_what_rang()
         seed = ASKED if why == "asked" else BEFORE.format(last=self.talks.last())
@@ -502,7 +515,7 @@ class Agent:
                     if message:
                         self.speech.took(message["origin"])
                         self.next = self.next or ("night" if message["night"] else "")
-                        self.taken.append(message["id"])
+                        self._takes([*self.taken, message["id"]])
                         await self.send(message)
                 elif kind in ("text", "tool"):
                     self.is_back()
@@ -521,7 +534,8 @@ class Agent:
                     turn = {"origin": "person" if asked else "event", "waited": self.waited}
                     done = {"cost": event["cost"], "answered": self.taken if event["well"] else []}
                     await self.send({"type": "turn"} | turn | done)
-                    self.waited, self.taken = None, []
+                    self.waited = None
+                    self._takes([])
                 await self.show()
                 quiet = kind == "stale" or (kind == "idle" and not self.speech.jobs)
                 if quiet and self.next and self.stale < 3:
@@ -614,6 +628,8 @@ class Agent:
             elif message["type"] in ("fresh", "reopen"):
                 why = "asked" if message["type"] == "fresh" else "reopen"
                 self.next = why if self.next in ("", "reopen") else self.next
+                if self.again:  # the model is out, and that turn has no end to wait for
+                    self.turning = False
                 if not self.turning and not self.renewing:
                     self.is_back()
                     await self.begin_again()

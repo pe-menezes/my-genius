@@ -476,6 +476,47 @@ def test_a_new_conversation_when_they_ask(short: Path, monkeypatch: pytest.Monke
     desk.run(life)
 
 
+def test_a_new_conversation_does_not_wait_for_a_model_that_is_out(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(computer, "PAUSE", 60.0)
+    desk = Desk(short, monkeypatch)
+
+    async def life() -> None:
+        await desk.link.tell("answer", "no account")
+        await desk.until(WORDS["account"])
+        await asyncio.sleep(0.2)
+        await desk.link.fresh()  # it may be this conversation that the model does not take
+        await desk.link.tell("person", "oi", "1")
+        assert "in a new one" in await desk.until(": oi")
+
+    desk.run(life)
+
+
+def test_what_was_waiting_when_it_went_off_is_answered_after(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(computer, "PAUSE", 60.0)
+    desk = Desk(short, monkeypatch)
+
+    def state() -> int:
+        return int(desk.store.db.execute("SELECT taken FROM inputs WHERE id=1").fetchone()[0])
+
+    async def before() -> None:
+        await desk.link.tell("answer", "no account")
+        await desk.until(WORDS["account"])
+        await asyncio.sleep(0.2)
+        assert state() == 1
+
+    async def after() -> None:
+        await desk.until("heard: (Your computer went off")
+        await asyncio.sleep(0.2)
+        assert state() == 2
+
+    desk.run(before)
+    desk.run(after)
+
+
 def test_what_the_clock_told_them_goes_with_the_next_thing_they_say(
     short: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

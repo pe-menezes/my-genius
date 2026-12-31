@@ -34,6 +34,7 @@ from genius.rules import (
     Connector,
     Outcome,
     Read,
+    ReadError,
     Rules,
     Verdict,
     addresses,
@@ -374,7 +375,7 @@ class Door:
             raise OSError(f"it answered {answer.status}")
         if tool or not mcp:
             if answer.means.how != "done":
-                raise OSError(answer.means.text[:300])
+                raise ReadError(answer.status, answer.means.text[:300])
             return value(body.encode(), answer.data)
         return read_only(body.encode(), answer.data)
 

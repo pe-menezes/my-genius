@@ -442,3 +442,85 @@ def test_an_account_that_does_not_answer_is_said_once(tmp_path: Path) -> None:
         assert json.loads(home.store.fact("news gmail") or "0") == 0
 
     at_home(tmp_path, life)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        KeyError("historyId"),
+        OSError("404 unexpected proxy response"),
+        {"historyId": None},
+        {"historyId": "10"},
+    ],
+)
+def test_a_bad_page_cannot_discard_the_last_history_point(tmp_path: Path, bad: Any) -> None:
+    async def life(home: Home) -> None:
+        home.store.keep({"news gmail": "100", "looked gmail": "10000"})
+
+        def reader(connector: Any) -> Any:
+            async def read(where: str, args: Any) -> Any:
+                if "profile" in where:
+                    return {"historyId": "900"}
+                if isinstance(bad, Exception):
+                    raise bad
+                return bad
+
+            return read
+
+        home.door.ask = reader
+        lines = await looked(home, "gmail")
+        assert home.store.fact("news gmail") == "100" and home.store.fact("looked gmail") == "10000"
+        assert len(lines) == 1 and "does not answer" in lines[0]
+        assert await looked(home, "gmail") == []
+
+    at_home(tmp_path, life)
+
+
+def test_a_slow_account_does_not_delay_the_next_checks_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(news, "EVERY", 0.01)
+    monkeypatch.setattr(news, "SOON", 0.01)
+    store = Store(tmp_path / "db")
+    started, ready = asyncio.Event(), asyncio.Event()
+    checks = []
+
+    async def slow(*_: Any) -> Any:
+        started.set()
+        await asyncio.Future[None]()
+
+    async def fast(read: Any, mark: str, words: Any) -> Any:
+        await started.wait()
+        checks.append(mark)
+        if mark == "1":
+            ready.set()
+        return [], str(len(checks))
+
+    accounts = [
+        SimpleNamespace(name=name, title=name, words={}, program=(), code=SimpleNamespace(news=fn))
+        for name, fn in [("slow", slow), ("fast", fast)]
+    ]
+    door = SimpleNamespace(
+        store=store,
+        rules=SimpleNamespace(connectors=accounts),
+        keys=SimpleNamespace(named=bool),
+        ask=lambda c: None,
+        zone=lambda: "UTC",
+    )
+    programs = SimpleNamespace(data=tmp_path, copy=lambda c: tmp_path)
+
+    async def wake(*_: Any) -> None:
+        raise AssertionError()
+
+    async def life() -> None:
+        task = asyncio.create_task(news.run(door, programs, wake))
+        try:
+            await asyncio.wait_for(ready.wait(), 1)
+            assert checks[:2] == ["", "1"]
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        assert not [other for other in asyncio.all_tasks() if other is not asyncio.current_task()]
+
+    asyncio.run(life())

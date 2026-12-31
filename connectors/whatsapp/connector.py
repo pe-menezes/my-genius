@@ -8,7 +8,7 @@ import json
 import shutil
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from tempfile import mkdtemp
 from time import time
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS chats(
   id TEXT PRIMARY KEY, name TEXT, kind TEXT, last TEXT, muted INTEGER, archived INTEGER);
 CREATE TABLE IF NOT EXISTS messages(
   n INTEGER PRIMARY KEY, chat TEXT, chat_name TEXT, at TEXT, me INTEGER, who TEXT, text TEXT, media TEXT,
-  file TEXT, id TEXT, answers TEXT);
+  file TEXT, id TEXT, answers TEXT, ts INTEGER);
 CREATE INDEX IF NOT EXISTS by_chat ON messages(chat, at);
 CREATE INDEX IF NOT EXISTS by_time ON messages(at);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
@@ -74,7 +74,7 @@ def linked(home: Path) -> bool:
     until they take it off on the phone. The program itself tells it in this way."""
     if not (home / "session.db").exists() or (home / "SESSION_REVOKED").exists():
         return False
-    with closing(sqlite3.connect(f"file:{home / 'session.db'}?mode=ro", uri=True, timeout=1)) as there:
+    with closing(sqlite3.connect(f"file:{home / 'session.db'}?mode=ro", uri=True, timeout=0)) as there:
         return there.execute("SELECT 1 FROM whatsmeow_device LIMIT 1").fetchone() is not None
 
 
@@ -115,11 +115,18 @@ def share(home: Path, copy: Path, zone: str) -> None:
     account = sqlite3.connect(f"file:{home / 'wacli.db'}?mode=ro", uri=True, timeout=5)
     with closing(account) as there, closing(sqlite3.connect(writing)) as here, here:
         here.executescript(SCHEMA)
+        here.execute("BEGIN IMMEDIATE")
+        if "ts" not in {column[1] for column in here.execute("PRAGMA table_info(messages)")}:
+            # Rebuild this derived copy once from the original timestamps. The old local hours
+            # cannot tell us in which zone (or on which side of a clock change) they were written.
+            here.execute("ALTER TABLE messages ADD COLUMN ts INTEGER")
+            here.execute("DELETE FROM messages")
+        here.execute("CREATE INDEX IF NOT EXISTS by_stamp ON messages(ts)")
         last, limit = here.execute("SELECT coalesce(max(n), 0) FROM messages").fetchone()[0], time() - FRESH
-        rows = there.execute(TAKE, (last, limit)).fetchall()
-        here.execute("DELETE FROM messages WHERE at > ?", (stamp(limit),))
-        put = "INSERT OR REPLACE INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?)"
-        here.executemany(put, [(*row[:3], stamp(row[3]), *row[4:]) for row in rows])
+        rows = there.execute(TAKE, (last, limit))
+        here.execute("DELETE FROM messages WHERE ts > ?", (limit,))
+        put = "INSERT OR REPLACE INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+        here.executemany(put, ((*row[:3], stamp(row[3]), *row[4:], row[3]) for row in rows))
         chats = [(*row[:3], stamp(row[3]), *row[4:]) for row in there.execute(CHATS)]
         here.executemany("INSERT OR REPLACE INTO chats VALUES(?,?,?,?,?,?)", chats)
     writing.chmod(0o644)
@@ -140,22 +147,32 @@ def came(base: Path, mark: str, now: datetime) -> tuple[list[str], str]:
     """When the account is linked, years of old messages come in for a while, with new numbers and their old
     hours. What is from before the link is news to nobody, whenever it gets here."""
 
-    def clock(ago: int) -> str:
-        return f"{now - timedelta(seconds=ago):%Y-%m-%d %H:%M:%S}"
-
     there = base.with_name("linked")
-    linked = there.read_text().strip() if there.exists() else clock(0)
-    seen, since = json.loads(mark) if mark else (0, linked)
-    if there.exists() and linked > since:  # it was linked again, and the numbers began again too
-        seen, since = 0, linked
+    stamp = there.read_text().strip() if there.exists() else ""
+    previous = json.loads(mark) if mark else {}
+    if isinstance(previous, list):  # the old moving time cutoff is not a safe lower bound
+        seen, cutoff = previous
+        previous = {"n": 0 if stamp > cutoff else seen}
+    if previous.get("linked", stamp) != stamp:
+        previous = {}
+    linked = datetime.fromisoformat(stamp) if stamp else now
+    if linked.tzinfo is None:
+        linked = linked.replace(tzinfo=now.tzinfo)  # legacy pairing without a UTC offset
+    start = previous.get("start", linked.timestamp())
+    seen = previous.get("n", 0)
     with closing(sqlite3.connect(f"file:{base}?mode=ro", uri=True)) as here:
-        top = here.execute("SELECT coalesce(max(n), 0) FROM messages").fetchone()[0]
-        find = "SELECT min(at), max(at) FROM messages WHERE n > ? AND at > ?"
-        first, last = here.execute(find, (seen, since)).fetchone()
+        if "ts" not in {column[1] for column in here.execute("PRAGMA table_info(messages)")}:
+            return [], mark  # share has not upgraded the copy yet
+        # A newly arrived row can be hours older than the previous one. Only pairing sets a cutoff.
+        find = """SELECT max(n), min(ts) FILTER (WHERE ts > ?), max(ts) FILTER (WHERE ts > ?)
+                  FROM messages WHERE n > ?"""
+        top, first, last = here.execute(find, (start, start, seen)).fetchone()
+    current = now.timestamp()
+    position = {"n": top or seen, "linked": stamp, "start": start}
     if first is None:
-        return [], json.dumps([top, since])
-    if last > clock(PAUSE) and first > clock(LONG):
-        return [], json.dumps([seen, since])
-    late = datetime.fromisoformat(min(last, clock(0))) - timedelta(minutes=10)  # some come out of order
-    read = f"n {seen}" if seen else f"{since}, when it was linked"
-    return [read], json.dumps([top, max(since, f"{late:%Y-%m-%d %H:%M:%S}")])
+        return [], json.dumps(position)
+    waiting = min(first, previous.get("waiting", current))
+    if current - last < PAUSE and current - waiting < LONG:
+        return [], json.dumps(position | {"n": seen, "waiting": waiting})
+    read = f"n {seen}" if seen else f"{linked.isoformat()}, when it was linked"
+    return [read], json.dumps(position)

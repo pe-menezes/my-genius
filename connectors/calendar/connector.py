@@ -83,9 +83,9 @@ async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
         if one.get("status") != "cancelled"
     }
     since = (here - timedelta(hours=1)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if not mark:
+    last = json.loads(mark) if mark else {}
+    if not mark or {"ids", "from"} <= last.keys():  # replace the old format after a complete read
         return [], json.dumps({"since": since, "events": found})
-    last = json.loads(mark)
     before = last["events"]
     lines = [
         f"{'Changed' if one in before else 'New'}: {found[one][1]} [eventId {one}]"

@@ -6,11 +6,13 @@ e-mail from then on, with nobody looking. So a label never puts anything away, a
 
 from __future__ import annotations
 
+import json
 import unicodedata
 from email.utils import parseaddr
 from typing import Any
+from urllib.parse import quote
 
-from genius.rules import Finding, Read, fact
+from genius.rules import Finding, Read, ReadError, fact
 
 AWAY = {"TRASH", "SPAM"}
 MAY = {
@@ -62,28 +64,46 @@ async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
     """Only that something came to the inbox after the last look. To read it, and to know what matters, is for
     who is told. What only sells or tells of a network wakes nobody. The mark is a point in its history."""
 
-    async def begins() -> str:
-        return str((await read(f"{PLAIN}profile", {}))["historyId"])
+    def position(page: dict[str, Any]) -> str:
+        number = str(page["historyId"])
+        if not number.isascii() or not number.isdigit():
+            raise ValueError("invalid history position")
+        return number
 
-    if not mark.isdigit():  # the first look, or a mark of another time
-        return [words["looked"]] * bool(mark), await begins()
-    came, more = [], ""
+    async def begins() -> str:
+        return position(await read(f"{PLAIN}profile", {}))
+
+    if not mark:
+        return [], await begins()
+    if not mark.isascii() or not mark.isdigit():
+        # The previous format stored the message IDs and a time, not a history number.
+        if not {"ids", "from"} <= json.loads(mark).keys():
+            raise ValueError("unknown inbox position")
+        return [words["looked"]], await begins()
+    wakes, more = False, ""
+    pages: set[str] = set()
     while True:
         asked = f"{PLAIN}history?startHistoryId={mark}&historyTypes=messageAdded&labelId=INBOX{more}"
         try:
             page = await read(asked, {})
-        except OSError as error:
-            if not str(error).startswith("404"):
+        except ReadError as error:
+            if error.status != 404:
                 raise
             return [words["looked"]], await begins()  # it is from too long ago for Gmail to tell
-        came += [
-            added["message"] for one in page.get("history", ()) for added in one.get("messagesAdded", ())
-        ]
-        if not page.get("nextPageToken"):
+        for entry in page.get("history", ()):
+            for added in entry.get("messagesAdded", ()):
+                if not QUIET & set(added["message"].get("labelIds", ())):
+                    wakes = True
+        if not (token := page.get("nextPageToken")):
             break
-        more = f"&pageToken={page['nextPageToken']}"
-    wakes = any(not QUIET & set(one.get("labelIds", ())) for one in came)
-    return [words["looked"]] * wakes, str(page["historyId"])
+        if token in pages:
+            raise ValueError("repeated history page")
+        pages.add(token)
+        more = f"&pageToken={quote(token, safe='')}"
+    latest = position(page)
+    if int(latest) < int(mark):
+        raise ValueError("history moved backwards")
+    return [words["looked"]] * wakes, latest
 
 
 def line(messages: list[dict[str, Any]], words: Words) -> str:

@@ -202,7 +202,7 @@ class Store:
             self.db.execute("BEGIN IMMEDIATE")
             row = self._enqueue(origin, text, came)
             if row:
-                self.keep(facts or {})
+                self._keep(facts or {})
         if row and row["links"]:
             self.share_notices()
         return row
@@ -344,6 +344,12 @@ class Store:
         # Keep the body-free receipt IDs. A disconnected computer can come back after log rotation.
 
     def keep(self, facts: dict[str, str]) -> None:
+        if facts:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                self._keep(facts)
+
+    def _keep(self, facts: dict[str, str]) -> None:
         for name, value in facts.items():
             self.fact(name, value)
 

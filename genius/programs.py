@@ -112,7 +112,7 @@ class Programs:
             if not self.linked(connector):
                 return
             now = datetime.now(ZoneInfo(self.zone()))  # what is from before this is not news
-            (self.copy(connector) / "linked").write_text(f"{now:%Y-%m-%d %H:%M:%S}\n")
+            (self.copy(connector) / "linked").write_text(now.isoformat(timespec="seconds") + "\n")
             joined()
             await run.wait()
         except TimeoutError:

@@ -623,3 +623,50 @@ def test_a_failed_first_copy_is_not_offered_to_readers(tmp_path: Path, account: 
     wrote(account, "ready")
     whatsapp.code.share(account, copy, "UTC")
     assert said(copy) == ["ready"]
+
+
+def test_new_rows_can_be_hours_late_and_cross_a_zone_change(linking: Linking) -> None:
+    here = Since(linking)
+    here.wrote("first", 7200)
+    here.clock = 7440
+    assert here.told(until=7500) == 1
+    here.wrote("delayed", 1800)
+    assert here.told(until=7530) == 1
+    here.wrote("before linking", -1)
+    assert here.told(until=7560) == 0
+    here.wrote("on a trip", 3600)
+    zone = ZoneInfo("Pacific/Honolulu")
+    here.code.share(here.home, here.copy, str(zone))
+    now = (here.begun + timedelta(seconds=7800)).astimezone(zone)
+    lines, mark = here.code.came(here.copy / "messages.db", here.mark, now)
+    assert len(lines) == 1
+    assert here.code.came(here.copy / "messages.db", mark, now)[0] == []
+
+
+def test_upgrading_an_old_copy_keeps_its_position_and_recovers_actual_times(
+    tmp_path: Path, account: Path
+) -> None:
+    wa = programs(tmp_path).connectors[0].code
+    base = tmp_path / "messages.db"
+    now = datetime.now(ZONE)
+    stamp = (now - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    (tmp_path / "linked").write_text(stamp)
+    wrote(account, "already read", ts=int(now.timestamp()) - 600)
+    with sqlite3.connect(base) as old:
+        old.executescript(wa.SCHEMA.replace(", ts INTEGER", ""))
+        old.execute("INSERT INTO messages(n,text,at) VALUES(1,'already read',?)", (stamp,))
+    mark = json.dumps([1, stamp])
+    assert wa.came(base, mark, now) == ([], mark)
+    wa.share(account, tmp_path, str(ZONE))
+    lines, mark = wa.came(base, mark, now)
+    assert not lines
+    wrote(account, "delayed", ts=int(now.timestamp()) - 5000)
+    wa.share(account, tmp_path, "Asia/Tokyo")
+    lines, mark = wa.came(base, mark, now.astimezone(ZoneInfo("Asia/Tokyo")))
+    assert lines == ["n 1"]
+    with sqlite3.connect(base) as check:
+        assert check.execute("SELECT ts FROM messages ORDER BY n").fetchall() == [
+            (int(now.timestamp()) - 600,),
+            (int(now.timestamp()) - 5000,),
+        ]
+        assert check.execute("SELECT count(*) FROM search WHERE search MATCH 'read'").fetchone() == (1,)

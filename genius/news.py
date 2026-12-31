@@ -6,18 +6,17 @@ a connector says what is news there (`news`), and keeps a mark of where it stopp
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
 import time
 from asyncio import sleep, timeout
 from collections.abc import Awaitable, Callable
-from itertools import count
 from pathlib import Path
 
 from genius.clock import told
 from genius.door import Door
-from genius.http import Refused
 from genius.programs import Programs
 from genius.rules import Connector
 from genius.store import Notice, Store
@@ -50,32 +49,40 @@ async def look(connector: Connector, door: Door, copy: str = "") -> tuple[list[s
     store, name, now = door.store, connector.name, time.time()
     link = store.fact(f"link {name}")
     seen = store.fact(f"looked {name}")
-    words = connector.words | {"here": door.zone(), "copy": copy}
-    words["looked"] = told(float(seen), door.zone()) if seen else ""
     try:
+        words = connector.words | {"here": door.zone(), "copy": copy}
+        words["looked"] = told(float(seen), door.zone()) if seen else "the last successful check"
         async with timeout(LIMIT):
             lines, mark = await connector.code.news(
                 door.ask(connector), store.fact(f"news {name}") or "", words
             )
+            if (
+                not isinstance(mark, str)
+                or not isinstance(lines, list)
+                or not all(isinstance(line, str) for line in lines)
+            ):
+                raise ValueError("invalid news response")
+        if link != store.fact(f"link {name}"):  # a look already on its way when they changed accounts
+            return [], {}
+        lines, facts = list(lines), {f"looked {name}": str(now), f"news {name}": mark, f"down {name}": "0"}
+        if getattr(connector.code, "READS", False):
+            lines, owed = unread(store.fact(f"owed {name}") or "{}", "".join(lines), now)
+            facts |= {f"owed {name}": owed} if lines else {}
+        elif lines and store.wrote(name, float(seen or 0)):
+            lines.append(YOURS)
+        return lines, facts
     except Exception as error:
         if link != store.fact(f"link {name}"):
             return [], {}
         LOG.warning("%s: %s", name, type(error).__name__)
-        if isinstance(error, OSError | sqlite3.Error):  # where it stopped stays, and it looks again
-            if now - float(store.fact(f"down {name}") or 0) <= AGAIN:
-                return [], {}
-            facts = {f"down {name}": str(now), f"why {name}": str(error)[:200]}
-            return [DOWN.format(name=name, why=error)], facts
-        return [], {} if isinstance(error, Refused) else {f"news {name}": ""}  # it may be the mark
-    if link != store.fact(f"link {name}"):  # a look already on its way when they changed accounts
-        return [], {}
-    lines, facts = list(lines), {f"looked {name}": str(now), f"news {name}": mark, f"down {name}": "0"}
-    if getattr(connector.code, "READS", False):
-        lines, owed = unread(store.fact(f"owed {name}") or "{}", "".join(lines), now)
-        facts |= {f"owed {name}": owed} if lines else {}
-    elif lines and store.wrote(name, float(seen or 0)):
-        lines.append(YOURS)
-    return lines, facts
+        # A broken page, parser or network never proves that the old position has expired.
+        down = float(store.fact(f"down {name}") or 0)
+        if down and now - down <= AGAIN:
+            return [], {}
+        why = str(error)[:200] if isinstance(error, OSError | sqlite3.Error) else ""
+        why = why or type(error).__name__
+        facts = {f"down {name}": str(now), f"why {name}": why}
+        return [DOWN.format(name=name, why=why)], facts
 
 
 def unread(owed: str, since: str, now: float) -> tuple[list[str], str]:
@@ -114,21 +121,34 @@ def late(copied: Path, store: Store) -> str:
 
 
 async def run(door: Door, programs: Programs, wake: Callable[..., Awaitable[None]]) -> None:
-    for turn in count():
-        outside = turn % (EVERY // SOON) == 0
-        if outside and (old := late(programs.data / "copied", door.store)):
-            await wake(old)
-        for connector in door.rules.connectors:
-            if not (outside or connector.program):
-                continue
+    """Each account has its own clock. Never run two checks of the same account at once."""
+
+    async def watch(connector: Connector) -> None:
+        source = f"link {connector.name}"
+        while True:
             key = programs.linked(connector) if connector.program else door.keys.named(connector.name)
-            if not (hasattr(connector.code, "news") and key):
+            if not key:
+                await asyncio.sleep(SOON)
                 continue
-            source = f"link {connector.name}"
             link = door.store.fact(source)
             lines, facts = await look(connector, door, str(programs.copy(connector)))
             if lines:
                 await wake(Notice("\n".join([connector.title, *lines]), {source: link}), facts)
             else:
                 door.store.keep(facts)
-        await sleep(SOON)
+            await sleep(SOON if connector.program else EVERY)
+
+    async def backup() -> None:
+        while True:
+            if old := late(programs.data / "copied", door.store):
+                await wake(old)
+            await asyncio.sleep(EVERY)
+
+    tasks = [asyncio.create_task(watch(c)) for c in door.rules.connectors if hasattr(c.code, "news")]
+    tasks.append(asyncio.create_task(backup()))
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

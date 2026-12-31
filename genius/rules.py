@@ -33,6 +33,14 @@ LABEL = re.compile(r"\W*(\w+(?: \w+)*)\W*:")
 SPACES = re.compile(r"^ +| {2,}", re.M)
 
 
+class ReadError(OSError):
+    """A completed account read. A network error carries no such status."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class Finding(TypedDict, total=False):
     """What a connector can add to the service's decision."""
 

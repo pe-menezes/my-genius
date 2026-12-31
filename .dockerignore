@@ -1,0 +1,27 @@
+# Only the runtime sources and their installation metadata enter a build.
+**
+!pyproject.toml
+!uv.lock
+!genius/*.py
+!genius/words/*.toml
+!genius/hooks/pre-receive
+!genius/static/**
+!connectors/*/connector.py
+!connectors/*/connector.toml
+!connectors/*/SKILL.md
+!connectors/*/words/*.toml
+!computer/*.py
+!computer/*.sh
+!computer/HOUSE.md
+!computer/memory.json
+!computer/bin/*
+!window/window.py
+**/__pycache__
+**/.DS_Store
+**/*.env
+**/.env
+**/keys.json
+**/person.toml
+**/*.key
+**/*.pem
+**/*.db*

@@ -139,6 +139,23 @@ def test_a_key_works_only_on_its_own_site(tmp_path: Path) -> None:
     assert "REAL" not in keys.put("github", ("github.com",), "ghp_REALREALREAL")
 
 
+def test_a_fake_key_in_the_conversation_does_not_shut_the_model_out(tmp_path: Path) -> None:
+    """It reads the answer of a site, or a file of its own, and a fake key is there. From then on it goes
+    along in every request to the model. It opens nothing, and it is only a word of what was said."""
+    keys = Keys(tmp_path / "keys.json")
+    model = keys.put("model", ("api.anthropic.com",), "sk-ant-oat01-REALREAL")
+    fakes = [model, keys.put("mail", (".mail.test",), "REALMAIL")]
+    fakes += [keys.put("site shop.test www.shop.test/ sid", ("www.shop.test",), "REALCOOKIE")]
+    fakes += [keys.put("site shop.test password", ("www.shop.test",), "REALPASSWORD")]
+    said = json.dumps({"messages": [{"role": "user", "content": " and ".join(fakes)}]}).encode()
+    head = f"POST /v1/messages HTTP/1.1\r\nAuthorization: Bearer {model}".encode()
+    sent, body, used = keys.swap("api.anthropic.com", head, said)
+    assert sent.endswith(b"Bearer sk-ant-oat01-REALREAL") and used == ["model"]
+    assert body == said and b"REAL" not in body
+    with pytest.raises(Leak):
+        keys.swap("evil.test", b"POST / HTTP/1.1", said)
+
+
 def test_a_key_inside_basic_auth(tmp_path: Path) -> None:
     from base64 import b64decode, b64encode
 

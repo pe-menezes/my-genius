@@ -123,8 +123,13 @@ class Keys:
         self.put(key.name, key.hosts, got["access_token"], renew, time.time() + got.get("expires_in", 3600))
 
     def swap(self, host: str, head: bytes, body: bytes) -> tuple[bytes, bytes, list[str]]:
-        """Put the real keys in a request to their own site. Anywhere else, the request stops."""
+        """Put the real keys in a request to their own site. Anywhere else, the request stops. What goes to
+        the model is everything that was said, and a fake key in there is only a word: it stays as it is."""
         used: list[str] = []
+        model = self.named("model")
+        if model and on(host, model.hosts):
+            swapped = head.replace(model.fake.encode(), model.real.encode())
+            return swapped, body, ["model"] if swapped != head else []
         for key in self.all:
             fake, real = key.fake.encode(), key.real.encode()
 

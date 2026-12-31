@@ -12,6 +12,7 @@ import json
 import re
 import tomllib
 import unicodedata
+from base64 import b64decode
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from html import escape, unescape
@@ -201,9 +202,13 @@ def on(host: str, hosts: tuple[str, ...]) -> bool:
 
 def plain(value: Any) -> str:
     if isinstance(value, list):
-        return ", ".join(plain(item) for item in value)
+        return ", ".join(plain(item) for item in value) if value else "[]"
     if isinstance(value, dict) and isinstance(value.get("content"), str) and value.get("filename"):
-        return f"{value['filename']} ({max(1, len(value['content']) * 3 // 4096)} KB)"  # a file, in base64
+        encoded = value["content"]
+        data = b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+        other = {k: v for k, v in value.items() if k not in ("filename", "content")}
+        file = f"{value['filename']} ({len(data)} B, SHA-256 {hashlib.sha256(data).hexdigest()})"
+        return f"{file} {json.dumps(other, ensure_ascii=False)}" if other else file
     if isinstance(value, dict) and isinstance(value.get("email"), str):  # somebody
         name, rest = value.get("displayName"), {k: v for k, v in value.items() if k not in PERSON}
         who = f"{name} <{value['email']}>" if name else value["email"]
@@ -213,27 +218,35 @@ def plain(value: Any) -> str:
 
 def fact(label: str, value: Any) -> str:
     """One thing the person reads on a card. A line of the value never looks like another fact."""
-    return f"{label}: " * bool(label) + "\n> ".join(plain(value).splitlines())
+    text = plain(value).replace("\r\n", "\n").replace("\r", "\n")
+    return f"{label}: " * bool(label) + text.replace("\n", "\n> ")
 
 
 def readable(
     arguments: dict[str, Any], labels: dict[str, str], seen: dict[str, str] | None = None
 ) -> tuple[str, str]:
     """The very arguments that will go out, in the words of the connector: the facts, and the text apart.
-    Nothing is summed up, so nothing hides. A label that ends in a dot tells it all, and an empty one
-    makes the value part of the text. What the code of the connector saw takes the place of an id."""
+    A label ending in a dot describes a true flag. An empty label makes the value part of the text.
+    An explicit empty value can clear a field, so it must also appear."""
     facts, text, seen = [], [], seen or {}
     known = [name for name in labels if name in arguments]
     for name in [*known, *(name for name in arguments if name not in labels)]:
         label, value = labels.get(name, name), arguments[name]
         if name in seen:
             facts += [seen[name]] if seen[name] else []
-        elif value is None or value in ("", [], {}) or (value is False and label[-1:] == "."):
-            continue
+        elif value is None or value in ("", [], {}):
+            facts.append(fact(label or name, json.dumps(value)))
         elif not label:
             text.append(plain(value))
+        elif label.endswith("."):
+            if value is True:
+                facts.append(label)
+            elif value is False:
+                facts.append(fact(name, value))
+            else:
+                facts.append(f"{label} {fact('', value)}")
         else:
-            facts.append(label if label[-1] == "." else fact(label, value))
+            facts.append(fact(label, value))
     return "\n".join(facts), "\n\n".join(text)
 
 
@@ -269,15 +282,16 @@ async def pages(read: Read, tool: str, given: dict[str, Any], name: str) -> list
         more = {"pageToken": page["nextPageToken"]}
 
 
+def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A name written twice could show us one thing and the account another."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a name twice")
+    return found
+
+
 def parsed(body: bytes) -> dict[str, Any] | None:
-    """One JSON object, or nothing. A name written twice could show us one thing and the account another."""
-
-    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        found = dict(pairs)
-        if len(found) != len(pairs):
-            raise ValueError("a name twice")
-        return found
-
+    """One JSON object, or nothing."""
     try:
         message = json.loads(body, object_pairs_hook=once)
     except ValueError, RecursionError:
@@ -338,10 +352,18 @@ class Rules:
                 return self._tool(connector, body, frozen) if body else Verdict("pass")
             rule = next((rule for rule in connector.http if rule.fits(method, path, body)), None)
             act = rule.act if rule else "pass" if method in LOOKS else connector.writes
-            where, title = f"{method} {host}{path.split('?')[0]}", (rule and rule.title) or connector.title
+            where, title = f"{method} {host}{path}", (rule and rule.title) or connector.title
             same = hashlib.sha256(where.encode() + b"\n" + body).hexdigest()
-            tool, given = f"{method} {path}", parsed(body) or {}
-            _, text = readable({"": given} if given else {}, {"": ""})
+            tool, given = f"{method} {path.split('?')[0]}", parsed(body) or {}
+            text = ""
+            if act == "ask" and body:
+                describe = getattr(connector.code, "describe", None)
+                try:
+                    text = describe(tool, body) if describe else body.decode()
+                except ValueError:
+                    return Verdict("deny", title, UNREADABLE.format(why="unreadable submission"))
+            if "?" in path:  # query data goes with the body, which is forgotten afterwards
+                text, where = "\n".join(filter(None, (where, text))), ""
             return Verdict(
                 act, title, where, text, body=body, same=same, connector=connector, tool=tool, given=given
             )
@@ -377,7 +399,10 @@ class Rules:
                 return replace(whole, act="deny", facts=connector.instead[blind])
         if name in connector.free or name in self.looks.get(connector.name, ()):
             return whole
-        facts, text = readable(given, connector.labels)
+        try:
+            facts, text = readable(given, connector.labels)
+        except ValueError:
+            return replace(whole, act="deny", facts=UNREADABLE.format(why="unreadable attachment"))
         same = json.dumps([connector.name, name, given], sort_keys=True).encode()
         act: Act = "deny" if name in connector.deny else "ask"
         return replace(whole, act=act, facts=facts, text=text, same=hashlib.sha256(same).hexdigest())
@@ -403,8 +428,8 @@ class Rules:
         facts, text = verdict.facts, verdict.text
         if verdict.call is not None:
             facts, text = readable(verdict.given, connector.labels, seen)
-        elif seen:  # the account says it better than the address and the numbers in it
-            facts, text = "\n".join(line for line in seen.values() if line), ""
+        elif seen:  # the description adds context without replacing the submission
+            facts = "\n".join(line for line in (*seen.values(), facts) if line)
         same = verdict.same or hashlib.sha256(verdict.body).hexdigest()
         title = str(found.get("title") or verdict.title)
         also, warn, names = (str(found.get(name, "")) for name in ("also", "warn", "names"))

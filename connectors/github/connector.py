@@ -19,6 +19,31 @@ WHICH = (
 )
 
 
+def describe(tool: str, body: bytes) -> str:
+    """For a push, show every ref and both object IDs from the command packets before the binary pack."""
+    if not tool.endswith("/git-receive-pack"):
+        return body.decode()
+    lines, pos = list[str](), 0
+    while body[pos : pos + 4] != b"0000":
+        size = int(body[pos : pos + 4], 16)
+        if size <= 4 or pos + size > len(body):
+            raise ValueError("incomplete push")
+        packet = body[pos + 4 : pos + size]
+        command, _, capabilities = packet.partition(b"\0")
+        if b"push-options" in capabilities or (lines and capabilities):
+            raise ValueError("unsupported push options")
+        old, new, ref = command.decode().rstrip("\n").split(" ")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", old) or not re.fullmatch(r"[0-9a-f]+", new):
+            raise ValueError("unreadable commit")
+        if len(new) != len(old) or not ref.startswith("refs/") or not ref.isprintable():
+            raise ValueError("unreadable ref")
+        lines.append(f"{ref}: {old} → {new}")
+        pos += size
+    if not lines:
+        raise ValueError("no changes in push")
+    return "\n".join(lines)
+
+
 async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dict[str, Any] | None:
     method, _, path = tool.partition(" ")
     if path.endswith("/graphql"):

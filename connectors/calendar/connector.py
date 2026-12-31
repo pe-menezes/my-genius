@@ -50,9 +50,8 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
         return {"act": "pass", "warn": f"At that time there is already: {clash}." if clash else ""}
     show = {}
     if event:
-        show["eventId"] = fact(
-            words["now"] if tool == "update_event" else words["event"], told(event, here, words)
-        )
+        label = words["now"] if tool == "update_event" else words["event"]
+        show["eventId"] = fact(label, f"{told(event, here, words)} [{given['eventId']}]")
     if given.get("startTime"):
         end = given.get("endTime") or given["startTime"]
         text = period(given["startTime"], end, bool(given.get("allDay")), words)
@@ -64,7 +63,8 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
         show["responseStatus"] = fact(words["answer"], words.get(answer, answer))
     if calendar != "primary":
         names = {one["id"]: one.get("summary", "") for one in mine["all"]}
-        show["calendarId"] = fact(words["calendar"], names.get(calendar) or calendar)
+        title = names.get(calendar)
+        show["calendarId"] = fact(words["calendar"], f"{title} [{calendar}]" if title else calendar)
     if level := given.get("notificationLevel"):
         show["notificationLevel"] = words["silent" if level == "NONE" else "told"]
     return {"show": show, "also": fact(words["clash"], clash) if clash else ""}

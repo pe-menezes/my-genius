@@ -43,33 +43,35 @@ def test_what_was_pressed_is_read_on_the_page_that_the_site_gave() -> None:
     pages = [("/pedidos", ORDERS)]
 
     def done(path: str, body: str) -> forms.Pressed:
-        return forms.pressed(pages, path, "/pedidos", forms.carried("urlencoded", body.encode()))
+        form = forms.carried("application/x-www-form-urlencoded", body.encode())
+        return forms.pressed(pages, path, "/pedidos", form.fields)
 
     out = done("/pedidos", "__STATE=abcdef&__TARGET=row2%24out")
     assert out.names == ("Cancelar pedido",) and out.where == "A-1077 · Luminária"
-    assert out.known == {("__STATE", "abcdef"), ("__TARGET", "row2$out"), ("__TARGET", "")}
     assert done("/pedidos", "__STATE=abcdef&__TARGET=row1%24note").names == ("Baixar nota",)
     assert done("/pagar", "how=card").names == ("Pagar com cartão",)
     assert done("/nada", "x=1").names == () and done("/nada", "x=1").title == "Meus pedidos"
 
 
 @pytest.mark.parametrize(
-    ("kind", "body", "pairs"),
+    ("kind", "body", "shown"),
     [
-        ("application/x-www-form-urlencoded", b"a=1&b=dois+tr%C3%AAs", [("a", "1"), ("b", "dois três")]),
-        ("application/json", b'{"a": {"b": [1, 2]}, "c": [{"d": true}]}', [("a.b", "1, 2"), ("c.d", "true")]),
+        ("application/x-www-form-urlencoded", b"a=1&b=dois+tr%C3%AAs", "a: 1\nb: dois três"),
+        ("application/x-www-form-urlencoded", b"a=1&a=&b=2", 'a: 1\na: ""\nb: 2'),
+        ("application/x-www-form-urlencoded", b"a=1%0Ab%3A+2", 'a: "1\\nb: 2"'),
+        ("application/json", b'{"a.b":[1],"a":{"b":"1"}}', '{"a.b":[1],"a":{"b":"1"}}'),
         (
-            "multipart/form-data; boundary=x",
-            b'--x\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--x\r\nContent-Disposition: '
-            b'form-data; name="f"; filename="x.pdf"\r\n\r\n%PDF\r\n--x--\r\n',
-            [("a", "1"), ("f", "(a file)")],
+            "multipart/form-data; boundary=X",
+            b'--X\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--X\r\nContent-Disposition: '
+            b'form-data; name="b"\r\n\r\nother\r\n--X--\r\n',
+            "a: 1\nb: other",
         ),
-        ("text/plain", b"ping", [("", "ping")]),
-        ("", b"", []),
+        ("text/plain", b"ping", "ping"),
+        ("", b"", ""),
     ],
 )
-def test_what_a_request_carries(kind: str, body: bytes, pairs: list[tuple[str, str]]) -> None:
-    assert forms.carried(kind, body) == pairs
+def test_what_a_request_carries(kind: str, body: bytes, shown: str) -> None:
+    assert forms.carried(kind, body).text == shown
 
 
 # What opens them
@@ -78,7 +80,10 @@ def test_what_a_request_carries(kind: str, body: bytes, pairs: list[tuple[str, s
     [
         ("application/x-www-form-urlencoded", "u=bia&p={}&go=1"),
         ("application/json", '{{"u":"bia","p":"{}"}}'),
-        ("multipart/form-data; boundary=x", '--x\r\nX: name="p"\r\n\r\n{}\r\n--x--'),
+        (
+            "multipart/form-data; boundary=x",
+            '--x\r\nContent-Disposition: form-data; name="p"\r\n\r\n{}\r\n--x--',
+        ),
     ],
 )
 def test_a_password_is_a_fake_one_until_the_door(kind: str, written: str, tmp_path: Path) -> None:
@@ -90,7 +95,7 @@ def test_a_password_is_a_fake_one_until_the_door(kind: str, written: str, tmp_pa
     head = f"POST / HTTP/1.1\r\nContent-Type: {kind}\r\n\r\n".encode()
     _, out, used = keys.swap(SHOP, head, body)
     assert used == ["site loja.com.br"]
-    assert dict(forms.carried(kind, out))["p"] == real
+    assert dict(forms.carried(kind, out).fields)["p"] == real
     with pytest.raises(Leak):
         keys.swap("evil.test", head, body)
     assert keys.hide(real.encode()) == real.encode()  # as short as it may be, it is in anything
@@ -186,11 +191,11 @@ def page(body: str, *more: str, status: str = "200 X") -> bytes:
     return "\r\n".join(lines).encode() + b"\r\n\r\n" + body.encode()
 
 
-def at_the_shop(tmp_path: Path, life: Any) -> None:
+def at_the_shop(tmp_path: Path, life: Any, *, timeout: int = 20) -> None:
     async def run() -> None:
         shop = Shop(tmp_path)
         await shop.open()
-        await asyncio.wait_for(life(shop), 20)
+        await asyncio.wait_for(life(shop), timeout)
 
     asyncio.run(run())
 
@@ -222,9 +227,9 @@ def test_looking_is_free_and_what_acts_waits_with_the_words_of_the_page(tmp_path
         assert "Held" in await shop.go("POST", "/pedidos", "__STATE=abcdef&__TARGET=row2%24out&why=barato")
         await shop.quiet()
         card = shop.chat.cards()[0]["text"]
-        for told in ("loja.com.br: Cancelar pedido", "A-1077 · Luminária", "why: barato"):
+        for told in ("Botão: Cancelar pedido", "A-1077 · Luminária", "why: barato"):
             assert told in card
-        assert "__STATE" not in card and "row2" not in card and len(shop.world.got) == 3
+        assert "__STATE: abcdef" in card and "__TARGET: row2$out" in card and len(shop.world.got) == 3
         shop.world.answers = [page("", "Location: /pedidos?ok=1", status="302 X")]
         await shop.tap("yes")
         assert b"SID=real-session-1" in shop.world.got[3] and shop.chat.ends() == ["doubt"]
@@ -299,5 +304,195 @@ def test_paying_is_theirs_and_with_nobody_to_look_nothing_goes(tmp_path: Path) -
         shop.reviewer.says = "yes, whatever"
         assert "Whoever checks" in await shop.go("POST", "/pagar", "how=pix")
         assert shop.world.got == [] and not shop.chat.cards()
+
+    at_the_shop(tmp_path, life)
+
+
+def test_equal_length_forms_with_the_difference_at_the_end_are_shown_whole(tmp_path: Path) -> None:
+    async def life(shop: Shop) -> None:
+        await shop.reviewer.open()
+        shop.reviewer.says = "ask"
+        beginning = "A confirmação vale para o encontro e os convidados. " * 4
+        long_name = "destino_" + "z" * 79
+        for day in ("terça", "sexta"):
+            body = f"{long_name}={quote_plus(beginning + day)}&total=123"
+            assert "Held" in await shop.go("POST", "/pedidos?modo=enviar", body)
+            await shop.quiet()
+            card, seen = shop.chat.cards()[-1]["text"], shop.reviewer.asked[-1]
+            for detail in (long_name, beginning + day, "total: 123", "POST", "modo=enviar"):
+                assert detail in card and detail in seen
+            assert "real-session" not in card + seen
+        await shop.tap("yes", card=1)
+        (sent,) = shop.world.got
+        assert b"sexta" in sent and sent.endswith(body.encode())
+
+    at_the_shop(tmp_path, life)
+
+
+def test_a_pass_is_never_reused_for_different_data(tmp_path: Path) -> None:
+    async def life(shop: Shop) -> None:
+        await shop.reviewer.open()
+        shop.world.answers = [page("ok")]
+        assert "ok" in await shop.go("POST", "/pedidos", "code=1234")
+        shop.reviewer.says = "ask"
+        assert "Held" in await shop.go("POST", "/pedidos", "code=9876")
+        await shop.quiet()
+        assert len(shop.reviewer.asked) == 2 and len(shop.world.got) == 1
+        assert "9876" in shop.chat.cards()[0]["text"]
+
+    at_the_shop(tmp_path, life)
+
+
+def test_a_form_can_fill_more_than_one_message_but_cannot_drop_a_field(tmp_path: Path) -> None:
+    async def life(shop: Shop) -> None:
+        await shop.reviewer.open()
+        shop.reviewer.says = "ask"
+        detail = ("Dia de entrega · " * 320) + "no fim"
+        assert "Held" in await shop.go("POST", "/pedidos", f"details={quote_plus(detail)}&refund=125")
+        await shop.quiet()
+        *parts, card = shop.chat.messages()
+        assert parts and all("reply_markup" not in part for part in parts) and "reply_markup" in card
+        assert "no fim" in parts[-1]["text"] and "refund: 125" in parts[-1]["text"]
+        assert detail in shop.reviewer.asked[0]
+        assert not shop.world.got
+
+    at_the_shop(tmp_path, life)
+
+
+@pytest.mark.parametrize(
+    ("kind", "body"),
+    [
+        ("application/x-www-form-urlencoded", b"message=" + b"a" * 40000),
+        ("application/x-www-form-urlencoded", b"broken=%FF"),
+        ("application/json", b'{"broken":'),
+        ("application/octet-stream", b"\0\xfe\xff"),
+        (
+            "multipart/form-data; boundary=a",
+            b'--a\r\nContent-Disposition: form-data; name="f"; filename="terms"\r\n\r\nfile\r\n--a--\r\n',
+        ),
+    ],
+)
+def test_what_cannot_be_shown_is_left_to_the_person(tmp_path: Path, kind: str, body: bytes) -> None:
+    async def life(shop: Shop) -> None:
+        await shop.reviewer.open()  # even a pass must not release this
+        head = f"Cookie: SID={shop.sid}\r\nContent-Type: {kind}"
+        back = await shop.send(SHOP, "POST", "/orders", head, body)
+        assert b"browser_to_them" in back
+        assert not shop.world.got and not shop.chat.cards() and not shop.reviewer.asked
+
+    at_the_shop(tmp_path, life)
+
+
+def test_signing_in_again_retires_the_old_site_card(tmp_path: Path) -> None:
+    async def life(shop: Shop) -> None:
+        await shop.reviewer.open()
+        shop.reviewer.says = "ask"
+        assert "Held" in await shop.go("POST", "/pedidos", "id=100")
+        await shop.quiet()
+        state = {"cookies": [cookie("SID", "real-session-2", httpOnly=True)], "origins": []}
+        shop.sites.meet("loja.com.br", state)
+        await shop.tap("yes")
+        assert not shop.world.got and not shop.store.waiting()
+        shop.sid = shop.keys.all[-1].fake
+        assert "Held" in await shop.go("POST", "/pedidos", "id=100")
+        await shop.quiet()
+        await shop.tap("yes")
+        assert len(shop.world.got) == 1 and b"SID=real-session-2" in shop.world.got[0]
+
+    at_the_shop(tmp_path, life)
+
+
+@pytest.mark.parametrize("update", ["real-session-2", "; Max-Age=0", "closed; Max-Age=0"])
+def test_a_changed_session_cannot_take_over_a_pending_form(tmp_path: Path, update: str) -> None:
+    async def life(shop: Shop) -> None:
+        await shop.reviewer.open()
+        shop.reviewer.says = "ask"
+        assert "Held" in await shop.go("POST", "/pedidos", "id=100")
+        await shop.quiet()
+        new = f"Set-Cookie: SID={update}; Path=/; Domain=.loja.com.br; HttpOnly"
+        shop.world.answers = [page(ORDERS, new)]
+        await shop.go("GET", "/pedidos")
+        await shop.tap("yes")
+        assert not shop.store.waiting() and len(shop.world.got) == 1
+        assert shop.sites.pages["loja.com.br"][0][1] == ORDERS
+        if "Max-Age" in update:
+            assert not shop.keys.named("site loja.com.br .loja.com.br/ SID")
+
+    at_the_shop(tmp_path, life)
+
+
+def test_signing_in_keeps_the_password_out_of_the_review_and_the_chat(tmp_path: Path) -> None:
+    async def life(shop: Shop) -> None:
+        await shop.reviewer.open()
+        real = "our-long-p@ssword"
+        shop.sites.login("loja.com.br", "somebody", real)
+        fake = shop.keys.all[-1].fake
+        body = f"user=somebody&password={quote_plus(fake)}"
+        shop.world.answers = [page("ok")]
+        assert "ok" in await shop.go("POST", "/login", body)
+        assert quote_plus(real).encode() in shop.world.got[0]
+        (about,) = shop.reviewer.asked
+        assert real not in about and fake not in about and "password" in about
+        shop.reviewer.says = "ask"
+        assert "browser_to_them" in await shop.go("POST", "/change", body)
+        await shop.quiet()
+        assert len(shop.world.got) == 1 and not shop.chat.cards()
+
+    at_the_shop(tmp_path, life)
+
+
+@pytest.mark.parametrize(
+    ("path", "kind", "body"),
+    [
+        ("/update", "text/plain", b"hello\0invisible"),
+        ("/update", "text/plain; charset=iso-8859-1", "não".encode()),
+        ("/update", "application/json", b'{"x": {"total":1, "total": 200}}'),
+        ("/update", "application/json", b'{"x": {"accessToken":"private"}}'),
+        ("/update?access_token=private", "text/plain", b"hello"),
+        ("/update", "application/x-www-form-urlencoded", b"password=private"),
+        ("/update", "application/x-www-form-urlencoded", b"csrf_token=private&order=12"),
+        ("/update", "application/x-www-form-urlencoded", b"where=real-session-1"),
+    ],
+)
+def test_ambiguous_or_private_data_goes_directly_to_the_person(
+    tmp_path: Path, path: str, kind: str, body: bytes
+) -> None:
+    async def life(shop: Shop) -> None:
+        await shop.reviewer.open()
+        head = f"Cookie: SID={shop.sid}\r\nContent-Type: {kind}"
+        back = await shop.send(SHOP, "POST", path, head, body)
+        assert b"browser_to_them" in back
+        assert not shop.world.got and not shop.chat.cards() and not shop.reviewer.asked
+
+    at_the_shop(tmp_path, life)
+
+
+def test_a_new_cookie_of_an_unusual_shape_cannot_leave_the_old_one_active(tmp_path: Path) -> None:
+    async def life(shop: Shop) -> None:
+        shop.world.answers = [
+            page("2 orders", "Set-Cookie: SID=2; Domain=.loja.com.br; HttpOnly"),
+            page("ok"),
+        ]
+        response = await shop.go("GET", "/")
+        assert shop.sid in response and "SID=2" not in response
+        assert response.startswith("HTTP/1.1 200") and response.endswith("2 orders")
+        await shop.go("GET", "/")
+        assert b"SID=2" in shop.world.got[-1]
+
+    at_the_shop(tmp_path, life)
+
+
+def test_headers_affect_reuse_but_stay_out_of_the_review(tmp_path: Path) -> None:
+    async def life(shop: Shop) -> None:
+        await shop.reviewer.open()
+        shop.world.answers = [page("ok")]
+        for token in ("first", "second"):
+            head = f"Authorization: Bearer {token}\r\nCookie: SID={shop.sid}"
+            await shop.send(SHOP, "POST", "/task", head, b"read")
+            shop.reviewer.says = "ask"
+        await shop.quiet()
+        assert len(shop.reviewer.asked) == 2 and len(shop.world.got) == 1
+        shown = "".join(shop.reviewer.asked) + shop.chat.cards()[0]["text"]
+        assert "Bearer" not in shown and shop.sid not in shown
 
     at_the_shop(tmp_path, life)

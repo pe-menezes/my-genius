@@ -6,15 +6,16 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from email import policy
+from email.parser import BytesParser
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
-from genius.rules import plain
+from genius.rules import once
 
 PRESSED, ROWS, SILENT = ("a", "button", "summary", "option"), ("tr", "li", "article"), ("script", "style")
-LONG = 160  # letters of one value
 Pairs = list[tuple[str, str]]
 
 
@@ -23,7 +24,6 @@ class Pressed:
     title: str = ""  # of the page
     names: tuple[str, ...] = ()  # of what may have been pressed. Most of the time it is one
     where: str = ""  # the line of the page where that is
-    known: frozenset[tuple[str, str]] = field(default_factory=frozenset)  # what the page sends by itself
 
 
 class Page(HTMLParser):
@@ -32,7 +32,6 @@ class Page(HTMLParser):
     def __init__(self, html: str) -> None:
         super().__init__()
         self.title, self.words, self.found = "", list[str](), list[dict[str, Any]]()
-        self.kept = set[tuple[str, str]]()  # the fields that nobody sees
         self._open: list[tuple[str, dict[str, Any]]] = []
         self._rows: list[tuple[str, list[str]]] = []
         self._form, self._silent = "", 0
@@ -52,8 +51,6 @@ class Page(HTMLParser):
         elif tag == "img" and self._open and given.get("alt"):
             self._open[-1][1]["text"] += f" {given['alt']}"
         kind = given.get("type", "") if tag == "input" else ""
-        if kind == "hidden":
-            self.kept.add((given.get("name", ""), given.get("value", "")))
         press = kind in ("submit", "button", "image")
         if press or tag in PRESSED or "onclick" in given or given.get("role") == "button":
             said = next((given[n] for n in ("aria-label", "title", "alt") if given.get(n)), "")
@@ -90,11 +87,11 @@ class Page(HTMLParser):
 def pressed(pages: Iterable[tuple[str, str]], path: str, came: str, pairs: Pairs) -> Pressed:
     """What the person would have pressed for this request, on one of the last pages that they were given."""
     names, values = dict(pairs), {value for _, value in pairs if 3 < len(value) < 300}
-    title, known = "", frozenset[tuple[str, str]]()
+    title = ""
     for number, (at, html) in enumerate(sorted(pages, key=lambda page: page[0] != came)):
         page = Page(html)
         if number == 0:
-            title, known = page.title, frozenset(page.kept)
+            title = page.title
         sends = [thing for thing in page.found if thing["form"]]
         exact = [t for t in sends if names.get(t["given"].get("name", "")) == t["given"].get("value", "")]
         inside = [t for t in page.found if any(v in given for given in t["given"].values() for v in values)]
@@ -103,11 +100,9 @@ def pressed(pages: Iterable[tuple[str, str]], path: str, came: str, pairs: Pairs
         ]
         for found in (exact, inside, there):
             if said := list(dict.fromkeys(filter(None, map(named, found)))):
-                all_given = [given for thing in found for given in thing["given"].values()]
-                by = {(n, v) for n, v in pairs if len(v) > 3 and any(v in given for given in all_given)}
-                where = " · ".join(found[0]["row"])[:200] if len(said) == 1 else ""
-                return Pressed(page.title, tuple(said[:3]), where, frozenset(page.kept | by))
-    return Pressed(title, known=known)
+                where = " · ".join(found[0]["row"]) if len(said) == 1 else ""
+                return Pressed(page.title, tuple(said), where)
+    return Pressed(title)
 
 
 def leads(action: str, path: str) -> bool:
@@ -115,47 +110,87 @@ def leads(action: str, path: str) -> bool:
 
 
 def named(thing: dict[str, Any]) -> str:
-    return " ".join((thing["text"].strip() or thing["said"]).split())[:80]
+    return " ".join((thing["text"].strip() or thing["said"]).split())
 
 
-def carried(kind: str, body: bytes) -> Pairs:
-    """What a request carries, name by name."""
-    text = body.decode("utf-8", "replace")
-    if "multipart" in kind:
-        parts = re.split(r"(?:^|\r?\n)--[^\r\n]+(?:\r?\n|$)", text)
-        read = [re.match(r'(?is).*?\bname="([^"]*)"(.*?)\r?\n\r?\n(.*)', part) for part in parts]
-        return [(part[1], "(a file)" if "filename=" in part[2] else part[3]) for part in read if part]
-    try:
-        found = json.loads(text)
-    except ValueError:
-        pairs = parse_qsl(text, keep_blank_values=True) if "=" in text[:4000] else []
-        return pairs if len(pairs) > 1 or "urlencoded" in kind else [("", text)] if text else []
-    out: Pairs = []
-
-    def walk(name: str, value: Any) -> None:
-        if isinstance(value, dict):
-            for key, inner in value.items():
-                walk(f"{name}.{key}".strip("."), inner)
-        elif isinstance(value, list) and any(isinstance(inner, dict | list) for inner in value):
-            for inner in value:
-                walk(name, inner)
-        else:
-            out.append((name, plain(value)))
-
-    walk("", found)
-    return out
+@dataclass(frozen=True)
+class Form:
+    fields: Pairs  # for finding a button and recognizing a name on a public form
+    text: str  # the full submission shown to both readers
 
 
-def listed(pairs: Pairs, room: int) -> list[str]:
-    lines = list[str]()
-    for name, value in pairs:
-        value = value if len(value) <= LONG else f"{value[:40]}… ({len(value)})"
-        name = name if len(name) <= 60 else f"…{name[-59:]}"  # the end is what tells one from the other
-        line = f"{name}: {value}" if name else value
-        if (room := room - len(line)) < 0:
-            return [*lines, f"… ({len(pairs) - len(lines)})"]
-        lines.append(line)
-    return lines
+def _multipart(kind: str, body: bytes) -> Pairs:
+    """Only ordinary form fields. The name of a file cannot stand in for its contents."""
+    message = BytesParser(policy=policy.default).parsebytes(f"Content-Type: {kind}\r\n\r\n".encode() + body)
+    if not message.is_multipart() or message.defects or message.preamble or message.epilogue:
+        raise ValueError("incomplete multipart form")
+    pairs = []
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if (
+            not isinstance(name, str)
+            or part.get_content_disposition() != "form-data"
+            or part.get_filename() is not None
+            or part.get_content_type() != "text/plain"
+            or part.get_content_charset("utf-8") != "utf-8"
+            or "Content-Transfer-Encoding" in part
+            or part.defects
+        ):
+            raise ValueError("not a text field")
+        data = part.get_payload(decode=True)
+        if not isinstance(data, bytes):
+            raise ValueError("unreadable field")
+        pairs.append((name, data.decode()))
+    return pairs
+
+
+def literal(value: str, *, name: bool = False) -> str:
+    """Keep a newline or a colon in a field from becoming a second field."""
+    if (
+        not value
+        or value != value.strip()
+        or not value.isprintable()
+        or value[0] == '"'
+        or (name and ":" in value)
+    ):
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def carried(kind: str, body: bytes) -> Form:
+    """Keep the order, repeated names, hidden fields and empty values. Never present a partial form."""
+    if not body:
+        return Form([], "")
+    charset = re.search(r'(?i);\s*charset\s*=\s*"?([^";\s]+)', kind)
+    if charset and charset[1].lower() not in ("utf-8", "utf8"):
+        raise ValueError("unsupported character set")
+    media = kind.partition(";")[0].strip().lower()
+    if media == "multipart/form-data":
+        pairs = _multipart(kind, body)
+    else:
+        text = body.decode()
+        if (
+            media == "application/json"
+            or media.endswith("+json")
+            or (not media and text.startswith(("{", "[")))
+        ):
+            # Look up names even in nested objects. Only the original text preserves types and grouping.
+            fields: Pairs = []
+
+            def collect(items: list[tuple[str, Any]]) -> dict[str, Any]:
+                fields.extend((k, str(v)) for k, v in items if not isinstance(v, dict))
+                return once(items)
+
+            value = json.loads(text, object_pairs_hook=collect)
+            if not isinstance(value, dict):
+                fields.append(("", str(value)))
+            return Form(fields, text)
+        if media in ("text/plain", ""):
+            return Form([("", text)], text)
+        if media != "application/x-www-form-urlencoded" or re.search(r"%(?![a-fA-F0-9]{2})", text):
+            raise ValueError("unreadable form")
+        pairs = parse_qsl(text, keep_blank_values=True, strict_parsing=True, errors="strict")
+    return Form(pairs, "\n".join(f"{literal(key, name=True)}: {literal(value)}" for key, value in pairs))
 
 
 def words_of(html: str) -> str:

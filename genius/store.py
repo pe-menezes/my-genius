@@ -34,14 +34,26 @@ class Store:
         )
         return int(self.db.execute(made, given).lastrowid or 0)
 
-    def widen(self, ask_id: int, title: str, facts: str, request: list[dict[str, Any]], same: str) -> None:
+    def widen(
+        self,
+        ask_id: int,
+        title: str,
+        facts: str,
+        text: str,
+        request: list[dict[str, Any]],
+        same: str,
+        whom: str,
+    ) -> bool:
         """One more on a card that nobody saw yet."""
-        given = (title, facts, json.dumps(request), same, ask_id)
-        self.db.execute("UPDATE asks SET title=?, facts=?, text='', request=?, same=? WHERE id=?", given)
+        given = (title, facts, text, json.dumps(request), same, whom, ask_id)
+        add = """UPDATE asks SET title=?, facts=?, text=?, request=?, same=?, whom=?
+                 WHERE id=? AND state='waiting' AND card IS NULL"""
+        return self.db.execute(add, given).rowcount == 1
 
     def followed(self, ask_id: int, before: int, again: bool) -> None:
-        """What had gone out before this one: the very same thing, or something else to the same people."""
-        self.db.execute("UPDATE asks SET before=?, again=? WHERE id=?", (before, again, ask_id))
+        """Keep the most recent match. An exact repeat in a group beats a shared recipient."""
+        update = "UPDATE asks SET before=?, again=? WHERE id=? AND (before IS NULL OR (? AND NOT again))"
+        self.db.execute(update, (before, again, ask_id, again))
 
     def gone(self) -> list[sqlite3.Row]:
         """What was or may have been done, the latest first."""

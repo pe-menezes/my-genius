@@ -108,6 +108,14 @@ something done.
 - **What they see is what goes.** A long text comes in parts, in order, and the buttons only after the last
   one got there. If a part does not arrive, there are no buttons and nothing goes. What goes out is always
   inside a quote, so a text that imitates a card stays a text. A field nobody named shows up with its own name.
+  An explicit empty field may clear a value. Files supplied in base64 show their name, exact byte count and
+  SHA-256 for comparison with the original. The chat receives no copy of the attachment. For a Git push the
+  card lists each ref with its old and new object IDs. A pull request description accompanies the submitted
+  merge options.
+- **One answer can cover several items.** A connector can group the same tool on the same sign-in. The
+  database holds the numbered items. The timer only decides when to show them. The group closes before
+  the first part is sent. Each item is checked again and answers the account's questions using its own
+  details. A new question outside those details needs its own yes.
 - **What the account answers is what is told**, on the card and to the assistant: done, not done, or not known,
   in which case it has to look before trying again. That it answered well is not enough. A merge is done when
   GitHub says that it joined, and an answer that is empty, or about another call, says nothing. A site speaks to
@@ -308,8 +316,19 @@ Looking is free there. What is not a look goes to the **reviewer** (`computer/re
 sees this one request and says whether it only looks, whether it acts for the person, or whether it pays. A
 rule by words would not do. On a real site, to download a bill and to pay it by card are the same request to the
 same address, and only a code inside tells them apart. So the door reads, in the page that the site itself gave,
-the name of the button that has that code (`genius/forms.py`), and what is written beside it. That goes to the
-reviewer, and to the card. What it let go is not asked about again. With nobody to look, nothing goes.
+the name of the button that has that code (`genius/forms.py`), and what is written beside it. Both readers
+see this context, the method, destination including the query, and the submitted data. The door keeps the
+order of repeated and empty fields, including hidden ones. JSON keeps its structure. A long form can use
+up to ten messages before the buttons. An unreadable form, a file upload or a submission too large to
+present goes back to the person in their browser before the reviewer is asked.
+
+Cookies and authorization headers stay out of the review. A stored password has a placeholder for sign-in.
+If that submission needs approval, or the form contains a recognized private field, the person takes the
+browser. These checks cannot identify every secret a site might put inside free text.
+
+Only the last pass for a site can be reused. The session, page context, method, URL, headers and body must
+match. A new sign-in, signing out or changing a stored session cookie also retires outstanding cards for that
+site. An unanswered review sends nothing.
 
 On a site where they are not signed in, most of what a page sends is the page working by itself, and to look at
 all of it would make every search slow. What gives a form away is that it says who the person is. So what has an
@@ -409,6 +428,9 @@ when it was half of a sentence, and the rest stayed on both sides.
 real key only on its own site, a yes sent once by the door and answered again when the account asks, a card
 taken back, a fall between the card and the yes, the model out and the limit of a plan, a stolen key stopped,
 silence on events, and the same conversation after a restart.
+
+**By `tests/rig/review.py`**, on demand with the real reviewer and a simulated shop. It checks a sign-in, a
+download, a cancellation, a payment and a reservation with its deciding detail at the end of a long field.
 
 ## What is not
 

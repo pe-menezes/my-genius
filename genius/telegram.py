@@ -66,7 +66,7 @@ def length(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
-def pieces(text: str, size: int = 4000) -> list[str]:
+def pieces(text: str, size: int = 4000, *, keep: bool = False) -> list[str]:
     """Cut a long answer at the end of a paragraph, of a line or of a word, in that order."""
     out = []
     while length(text) > size:
@@ -75,8 +75,21 @@ def pieces(text: str, size: int = 4000) -> list[str]:
             end -= (over + 1) // 2
         cut = next((c for mark in ("\n\n", "\n", " ") if (c := text.rfind(mark, end // 2, end)) > 0), end)
         out.append(text[:cut])
-        text = text[cut:].lstrip()
-    return [*out, text] if text.strip() else out
+        text = text[cut:] if keep else text[cut:].lstrip()
+    return [*out, text] if keep or text.strip() else out
+
+
+def card_parts(title: str, facts: str, text: str) -> list[str]:
+    """The whole card fits beside its buttons, or it must reach the person in full before the buttons."""
+    whole = "\n\n".join(part for part in (facts, text) if part)
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]", title + whole):
+        raise ValueError("unreadable characters on the card")
+    if length(title) > 400 or length(whole) > PARTS * ROOM:
+        raise ValueError("the request does not fit on a card")
+    above = pieces(whole, ROOM, keep=True) if length(title + whole) > ROOM else []
+    if len(above) > PARTS:
+        raise ValueError(f"it takes {len(above)} messages, and nobody reads that: put it in a file")
+    return above
 
 
 def dressed(text: str) -> str:
@@ -168,8 +181,6 @@ class Telegram:
     async def show(self, ask: sqlite3.Row) -> int:
         """The whole request, as it will go out, and the buttons only after the last of it has got there."""
         above = self._above(ask)
-        if len(above) > PARTS:
-            raise ValueError(f"it takes {len(above)} messages, and nobody reads that: put it in a file")
         async with self._turn:
             for number, part in enumerate(above, 1):
                 title = self.words["part"].format(title=ask["title"], number=number, parts=len(above))
@@ -190,8 +201,7 @@ class Telegram:
     @staticmethod
     def _above(ask: sqlite3.Row) -> list[str]:
         """What does not fit beside the buttons, and so goes before them."""
-        whole = f"{ask['facts']}\n\n{ask['text']}".strip()
-        return pieces(whole, ROOM) if length(ask["title"] + whole) > ROOM else []
+        return card_parts(ask["title"], ask["facts"], ask["text"])
 
     def _face(self, ask: sqlite3.Row) -> str:
         above, facts, text = self._above(ask), ask["facts"], ask["text"]
@@ -201,7 +211,7 @@ class Telegram:
         if above and length(facts) > HEAD:
             facts = f"{pieces(facts, HEAD)[0]}…"
         if facts:
-            lines += ["", escape(facts)]
+            lines += ["", f"<blockquote>{escape(facts)}</blockquote>"]
         if text and not above:
             lines += [f"<blockquote>{escape(text)}</blockquote>"]
         if above:

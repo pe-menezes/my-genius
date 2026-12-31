@@ -41,6 +41,13 @@ class Key:
     renew: dict[str, Any] = field(default_factory=dict)  # an account that signs in: {url, form}
     until: float = 0
 
+    @property
+    def distinctive(self) -> bool:
+        """Short cookies and passwords can also be everyday text, even a digit in an HTTP status."""
+        return not self.name.startswith("site ") or (
+            len(self.real) > 9 and not self.name.endswith(" password")
+        )
+
 
 async def exchange(url: str, form: dict[str, str]) -> tuple[str, str, float]:
     """Only the HTTP request runs in a thread. It cannot put back an account that has left."""
@@ -198,7 +205,7 @@ class Keys:
     def hide(self, data: bytes) -> bytes:
         """If a site sends a real key back, the computer sees the fake one."""
         for key in self.all:
-            if not key.name.endswith(" password"):  # as short as it may be, it is in anything
+            if key.distinctive:
                 data = data.replace(key.real.encode(), key.fake.encode())
         return data
 

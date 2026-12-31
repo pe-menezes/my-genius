@@ -34,7 +34,8 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
         return None
     if "threadId" in given:
         thread = await read("get_thread", {"threadId": given["threadId"], "messageFormat": "MINIMAL"})
-        return {"show": {"threadId": line(thread["messages"], words)}, "names": names(thread["messages"])}
+        subject = f"{line(thread['messages'], words)} [{given['threadId']}]"
+        return {"show": {"threadId": fact("", subject)}, "names": names(thread["messages"])}
     if tool in ("reply", "forward") and not (given.get("to") or given.get("cc") or given.get("bcc")):
         return {"act": "deny", "why": "Fill to: they have to see who gets it."}
     if "messageId" in given:
@@ -44,7 +45,10 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
         if files:
             text += ", " + words["files"].format(names=", ".join(str(file.get("filename")) for file in files))
         label = {"reply": words["answers"], "forward": words["sends"]}.get(tool, "")
-        return {"show": {"messageId": fact(label, text)}, "names": names([message])}
+        return {
+            "show": {"messageId": fact(label, f"{text} [{given['messageId']}]")},
+            "names": names([message]),
+        }
     return None
 
 

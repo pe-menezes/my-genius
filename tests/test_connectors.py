@@ -508,7 +508,8 @@ def test_what_cannot_be_read_is_not_asked(tmp_path: Path) -> None:
 # GitHub
 def test_code_goes_to_a_branch_and_the_main_one_waits(tmp_path: Path) -> None:
     def pushed(branch: str) -> bytes:
-        return f"00a5{'0' * 40} {'1' * 40} refs/heads/{branch}\0 report-status".encode() + b"0000PACK"
+        edit = f"{'0' * 40} {'1' * 40} refs/heads/{branch}\0 report-status\n".encode()
+        return f"{len(edit) + 4:04x}".encode() + edit + b"0000PACK\xff"
 
     async def life(home: Home) -> None:
         push = "/caio/site.git/git-receive-pack"
@@ -517,6 +518,7 @@ def test_code_goes_to_a_branch_and_the_main_one_waits(tmp_path: Path) -> None:
         assert b"Held as request 1" in await home.post("github.com", pushed("main"), push)
         await home.quiet()
         assert "Subir no ramo principal?" in home.facts() and "caio/site.git" in home.facts()
+        assert "refs/heads/main" in home.facts() and "1" * 40 in home.facts()
         for said, end in (  # it always answers well, and what it says is what counts
             (b"000eunpack ok\n0020ng refs/heads/main fetch first\n0000", "failed"),
             (b"000eunpack ok\n0000", "doubt"),
@@ -560,6 +562,21 @@ async def api(home: Home, path: str, given: dict[str, Any], method: str = "POST"
 def joined(sha: str | None = "abc1234f") -> dict[str, Any]:
     more = {"expectedHeadOid": sha} if sha else {}
     return {"query": JOIN, "variables": {"input": {"pullRequestId": "P"} | more}}
+
+
+def test_the_account_description_keeps_the_method_query_and_body(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        home.world.has = code({"merged": True})
+        for chosen in ("rebase", "squash"):
+            data = {"sha": "abc1234f", "merge_method": chosen}
+            assert "Held" in await api(home, MERGE, data, "PUT")
+            assert "#12 Botão verde" in home.facts() and chosen in home.facts()
+        for target in ("one", "two"):
+            assert "Held" in await api(home, f"/items?target={target}", {})
+            assert f"POST api.github.com/items?target={target}" in home.facts()
+        assert len(home.chat.cards()) == 4
+
+    at_home(tmp_path, life)
 
 
 def test_a_pull_request_is_free_at_home_and_its_merge_is_shown(tmp_path: Path) -> None:
@@ -609,3 +626,47 @@ def test_a_merge_is_done_when_it_says_so_and_only_where_they_saw(
         assert home.chat.ends() == [end, "failed"] and "do ramo botao para o release" in home.told[-1]
 
     at_home(tmp_path, life)
+
+
+def test_identical_subjects_and_dates_still_name_the_right_item_in_a_group(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        items = {key: mail(key) for key in ("abc123", "xyz987")}
+        home.world.has = {"get_thread": lambda given: {"messages": [items[given["threadId"]]]}}
+        for key in items:
+            await home.use("trash_thread", threadId=key)
+        await home.quiet()
+        assert len(home.chat.cards()) == 1
+        assert all(key in home.facts() for key in items)
+        items["xyz987"]["toRecipients"] = ["other@example.test"]
+        await home.tap("yes")
+        assert home.world.did == [("trash_thread", {"threadId": "abc123"})]
+
+    at_home(tmp_path, life)
+
+
+def test_a_calendar_card_distinguishes_events_with_identical_titles_and_times(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        home.host = CALENDAR
+        home.world.has = agenda(event())
+        for key in ("first", "second"):
+            await home.use("delete_event", eventId=key)
+            await home.quiet()
+            assert key in home.facts()
+
+    at_home(tmp_path, life)
+
+
+def test_a_push_names_every_change_before_the_pack_or_stops() -> None:
+    def packet(start: str, end: str, ref: str) -> bytes:
+        edit = f"{start * 40} {end * 40} refs/{ref}\n".encode()
+        return f"{len(edit) + 4:04x}".encode() + edit
+
+    def push(body: bytes):
+        rules = Rules.load(ROOT / "connectors")
+        return rules.judge("github.com", "POST", "/one/two.git/git-receive-pack", body)
+
+    first, second = packet("1", "2", "heads/main"), packet("a", "b", "tags/release")
+    card = push(first + second + b"0000PACK\xff")
+    assert card.act == "ask" and "refs/heads/main" in card.text and "refs/tags/release" in card.text
+    for bad in (first, first + second[:-1], first + b"1000binary0000"):
+        assert push(bad).act == "deny"

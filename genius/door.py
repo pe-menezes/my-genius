@@ -37,13 +37,14 @@ from genius.rules import (
     Rules,
     Verdict,
     addresses,
+    fact,
     on,
     parsed,
     plain,
     read_only,
     value,
 )
-from genius.sites import Sites
+from genius.sites import Sites, site_of
 from genius.store import Store
 from genius.wall import copy, opening
 
@@ -92,6 +93,7 @@ SAID = {  # how a request ended, for the assistant
 }
 
 Asked = dict[str, Any]  # one request, frozen: scheme, host, port, head, body, and what they saw of it
+Group = tuple[str, ...]  # account, sign-in, tool, title
 Show = Callable[[sqlite3.Row], Awaitable[int]]
 Mark = Callable[[sqlite3.Row], Coroutine[Any, Any, None]]
 Told = Callable[[str, bool], Awaitable[None]]  # and whether the person is there, with the finger on the card
@@ -151,9 +153,14 @@ class Door:
         }
         self.own: Callable[[dict[str, Any]], Awaitable[str]] | None = None  # to change something of ours
         self._going: set[asyncio.Task[None]] = set()
-        self._filling: dict[str, tuple[int, str, list[Asked], list[str]]] = {}  # the cards still being filled
+        self._filling: dict[Group, tuple[int, asyncio.Task[None]]] = {}  # card number and timer only
         self._warned: set[str] = set()
         self._renewing = asyncio.Lock()
+        self.sites.changed = self._site_changed
+
+    def _site_changed(self, site: str) -> None:
+        self.store.fact(f"session {site}", secrets.token_hex(16))
+        self._retire()
 
     def changed(self, name: str, looks: set[str]) -> None:
         """A sign-in or a removal, never a routine refresh."""
@@ -165,6 +172,8 @@ class Door:
     def _current(self, asked: Asked) -> bool:
         if "account" in asked:
             return self.keys.link(asked["account"]) == asked.get("link")
+        if "session" in asked:
+            return self.store.fact(f"session {site_of(asked['host'])}") == asked.get("session")
         return True
 
     def _retire(self) -> None:
@@ -235,10 +244,20 @@ class Door:
         site = "" if verdict.connector else self.sites.knows(host)
         if site:
             asked["site"] = site
-        if verdict.connector or method in LOOKS:
+        review = (
+            verdict.act == "pass"
+            and not verdict.connector
+            and method not in LOOKS
+            and (bool(site) or self.sites.about_them(host, path, given, body))
+        )
+        if site or review:
+            asked["session"] = self.store.fact(f"session {site_of(host)}")
+        if verdict.connector:
             verdict = await self._look(verdict)
-        elif site or self.sites.about_them(host, given, body):
-            verdict = await self.sites.look(verdict, host, method, path, given)
+        elif review:
+            suffix = "" if (scheme, port) in (("https", 443), ("http", 80)) else f":{port}"
+            url = f"{scheme}://{host}{suffix}{path}"
+            verdict = await self.sites.look(verdict, method, url, head, asked["session"])
         if not self._current(asked):
             raise Refused(409, RELINKED)
         if verdict.act == "deny":
@@ -370,23 +389,39 @@ class Door:
         return self.store.twin(verdict.same) or self._hold(verdict, asked)
 
     def _hold(self, verdict: Verdict, asked: Asked, together: bool = False) -> int:
-        item = asked | {"facts": verdict.facts, "seen": verdict.seen, "names": verdict.names}
-        group = f"{asked['account']} {asked['link']} {verdict.tool}" if together else ""
-        if group in self._filling:
-            ask_id, title, items, sames = self._filling[group]
-            items.append(item)
-            sames.append(verdict.same)
-            facts = "\n".join(f"{number}. {one['facts']}" for number, one in enumerate(items, 1))
-            self.store.widen(ask_id, f"{title} ({len(items)})", facts, items, " ".join(sames))
-        else:
-            whom = self._whom(verdict)
+        item = asked | {
+            "facts": verdict.facts,
+            "seen": verdict.seen,
+            "names": verdict.names,
+            "also": verdict.also,
+        }
+        group = (asked["account"], asked["link"], verdict.tool, verdict.title) if together else ()
+        whom, ask_id = self._whom(verdict), None
+        if group:
+            item |= {"title": verdict.title, "text": verdict.text}
+            if pending := self._filling.pop(group, None):
+                before, timer = pending
+                timer.cancel()
+                if self._append(before, verdict, item, whom):
+                    ask_id = before
+        if ask_id is None:
             ask_id = self.store.ask(verdict.title, verdict.facts, verdict.text, [item], verdict.same, whom)
-            if group:
-                self._filling[group] = (ask_id, verdict.title, [item], [verdict.same])
-            self._follow(ask_id, verdict)
-            self._go(self._show(ask_id, group))
+        self._follow(ask_id, verdict)
+        showing = self._go(self._show(ask_id, group))
+        if group:
+            self._filling[group] = (ask_id, showing)
         self.store.log(asked["host"], *self._named(asked), f"waiting for the ok {ask_id}", None, [])
         return ask_id
+
+    def _append(self, ask_id: int, verdict: Verdict, item: Asked, whom: str) -> bool:
+        row = self.store.ask_row(ask_id)
+        items = [*json.loads(row["request"]), item]
+        title = f"{verdict.title} ({len(items)})"
+        facts = "\n".join(f"{n}. {fact('', one['facts'])}" for n, one in enumerate(items, 1))
+        texts = [f"{n}. {fact('', one['text'])}" for n, one in enumerate(items, 1) if one["text"]]
+        same = f"{row['same']} {verdict.same}"
+        people = " ".join(sorted(set(row["whom"].split() + whom.split())))
+        return self.store.widen(ask_id, title, facts, "\n\n".join(texts), items, same, people)
 
     @staticmethod
     def _whom(verdict: Verdict) -> str:
@@ -404,12 +439,10 @@ class Door:
                 self.store.followed(ask_id, row["id"], False)
         return None
 
-    async def _show(self, ask_id: int, group: str = "") -> None:
-        many = 0
-        while group and many < len(self._filling[group][2]):  # one more may be on its way
-            many = len(self._filling[group][2])
+    async def _show(self, ask_id: int, group: Group) -> None:
+        if group:
             await asyncio.sleep(GATHER)
-        self._filling.pop(group, None)
+            del self._filling[group]  # frozen before the first part goes out
         if self.store.ask_row(ask_id)["state"] != "waiting":
             return
         try:
@@ -497,13 +530,23 @@ class Door:
                 now = await self._look(now)
                 if now.act == "deny":
                     return "failed", now.facts
-                if now.seen != asked["seen"] or now.also not in asked["facts"]:
+                changed = now.seen != asked["seen"] or now.names != asked["names"]
+                if changed or (now.also and now.also != asked["also"]):
                     return "failed", CHANGED.format(facts=now.facts)
-            card = f"{row['facts']}\n{asked['names']}"
+            card = f"{asked['facts']}\n{asked['names']}"
             answer = (await self._carry(asked, "sent after the ok", card=card)).means
             if answer.how == "asked" and answer.question:  # and not about what was on the card
                 question = answer.question
-                more = Verdict("ask", question.title or row["title"], "", question.text)
+                parts = (asked.get("text", row["text"]), question.title, question.text)
+                more = Verdict(
+                    "ask",
+                    asked.get("title", row["title"]),
+                    asked["facts"],
+                    "\n\n".join(filter(None, parts)),
+                    seen=asked["seen"],
+                    names=asked["names"],
+                    also=asked["also"],
+                )
                 held = self._hold(more, asked | {"body": question.body.decode("latin1")})
                 return "asked", f"something for them. It waits as request {held}."
             return answer.how, answer.text[:4000]
@@ -527,10 +570,11 @@ class Door:
         await self.told(SAID[how].format(about=f"request {ask_id} ({row['title']})", text=text), there)
         self.store.let_go(ask_id)
 
-    def _go(self, work: Coroutine[Any, Any, None]) -> None:
+    def _go(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(work)
         self._going.add(task)
         task.add_done_callback(self._gone)
+        return task
 
     def _gone(self, task: asyncio.Task[None]) -> None:
         self._going.discard(task)
@@ -574,7 +618,8 @@ class Door:
             data, top = gzip.decompress(data), b"\r\n".join([*without(top, {b"content-encoding"}), b"", b""])
         if site:
             top, data = self.sites.hide(site, host, path, top, data)
-        data = self.keys.hide(data)
+        else:
+            data = self.keys.hide(data)
         lines = without(top, SIZED | {b"connection", b"alt-svc"})
         if data or not bare(method, status):
             lines.append(b"Content-Length: %d" % len(data))

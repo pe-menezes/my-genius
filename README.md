@@ -39,4 +39,8 @@ account and a Telegram. Each run has its own temporary containers, volumes and p
 To include the memory engine, point `GENIUS_MEMORY` for pytest or `ENGINE` for the rig at its source
 directory. Both use fresh notes. The model and the voice in the rig are scripted.
 
+To exercise the real site reviewer separately, run `uv run pytest -q tests/rig/review.py`. This uses the
+local Claude Code sign-in and five model calls. The shop, credentials and chat are fixtures. The regular
+suite does not call a model.
+
 No key, address or name of anyone belongs in this repository. They live in the volume of each person.

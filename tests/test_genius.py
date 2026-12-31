@@ -1,6 +1,7 @@
 """The parts that decide what goes out. The rig (`tests/rig`) covers the whole thing with a real harness."""
 
 import asyncio
+import hashlib
 import json
 import re
 import ssl
@@ -8,6 +9,7 @@ import tempfile
 import tomllib
 from base64 import b64encode
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from html import unescape
 from pathlib import Path
 from typing import Any
@@ -87,9 +89,28 @@ def test_the_card_shows_every_argument(rules: Rules) -> None:
     given = {"body": "Oi.", "to": ["ana@example.com"], "bcc": ["x@example.com"], "files": [file]}
     given |= {"thread": "1a", "odd": 0, "subject": "Oi\nPara: bia@example.com"}
     card = rules.judge("mail.test", "POST", "/mcp", call("send_message", given))
-    lines = ["Para: ana@example.com", "Cópia oculta: x@example.com", "Anexo: a.pdf (6 KB)"]
-    lines += ["Vai como resposta.", "odd: 0", "subject: Oi", "> Para: bia@example.com"]
+    digest = hashlib.sha256(bytes(6144)).hexdigest()
+    lines = [
+        "Para: ana@example.com",
+        "Cópia oculta: x@example.com",
+        f"Anexo: a.pdf (6144 B, SHA-256 {digest})",
+    ]
+    lines += ["Vai como resposta. 1a", "odd: 0", "subject: Oi", "> Para: bia@example.com"]
     assert (card.facts, card.text) == ("\n".join(lines), "Oi.")
+
+
+def test_a_card_distinguishes_clearing_a_field_and_attachments_of_the_same_size(rules: Rules) -> None:
+    def displayed(**arguments: Any) -> tuple[str, str]:
+        card = rules.judge("mail.test", "POST", "/mcp", call("send_message", arguments))
+        return card.facts, card.text
+
+    changes: list[Any] = [None, "", [], {}, False]
+    assert len({displayed(), *(displayed(field=value) for value in changes)}) == 6
+    assert displayed(body="") != displayed()
+    one = {"filename": "a.pdf", "content": "AAAA"}
+    assert displayed(files=[one]) != displayed(files=[one | {"content": "BBBB"}])
+    assert displayed(files=[one]) != displayed(files=[one | {"mimeType": "text/plain"}])
+    assert displayed(thread="a") != displayed(thread="b")
 
 
 def test_the_links_and_the_lines_of_an_email_go_as_they_were_written(rules: Rules) -> None:
@@ -114,7 +135,9 @@ def test_what_the_card_cannot_show_goes_another_way(rules: Rules) -> None:
 def test_the_connectors_of_the_house() -> None:
     house = Rules.load(ROOT / "connectors")
     push = "/pe/x.git/git-receive-pack"
-    assert house.judge("github.com", "POST", push, b"00 11 refs/heads/main\0").act == "ask"
+    change = f"{'0' * 40} {'1' * 40} refs/heads/main\0 report-status\n".encode()
+    packet = f"{len(change) + 4:04x}".encode() + change + b"0000PACK"
+    assert house.judge("github.com", "POST", push, packet).act == "ask"
     assert house.judge("github.com", "POST", push, b"00 11 refs/heads/fix\0").act == "pass"
     assert house.judge("github.com", "POST", "/pe/x.git/git-upload-pack", b"").act == "pass"
     gmail = "gmailmcp.googleapis.com"
@@ -811,5 +834,89 @@ def test_a_tap_only_counts_on_its_own_message_even_after_a_restart(tmp_path: Pat
         await after.door.recover()
         await asyncio.gather(after.tap("yes"), after.tap("yes"))
         assert len(after.world.got) == 1 and after.store.ask_row(1)["state"] == "done"
+
+    live(tmp_path, rules, life)
+
+
+def test_a_group_keeps_each_body_with_its_own_item(
+    tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("genius.door.GATHER", 0.1)
+    rules.connectors[0] = replace(rules.connectors[0], together=frozenset({"send_message"}))
+
+    async def life(house: House) -> None:
+        for number in (1, 2):
+            args = {"to": f"user{number}@example.test", "body": f"Texto {number}"}
+            assert b"request 1" in await house.post("mail.test", call("send_message", args))
+        await house.quiet()
+        (message,) = house.chat.cards()
+        for number in (1, 2):
+            assert f"{number}. Para: user{number}@example.test" in message["text"]
+            assert f"Texto {number}" in message["text"]
+        await house.tap("yes")
+        assert len(house.world.got) == 2
+        for number, sent in enumerate(house.world.got, 1):
+            assert f"Texto {number}".encode() in sent and f"user{number}@example.test".encode() in sent
+        row = house.store.ask_row(1)
+        assert not row["text"] and row["request"] == "[]" and "Texto" not in row["facts"]
+
+    live(tmp_path, rules, life)
+
+
+def test_a_withdrawn_group_cannot_receive_the_next_item(
+    tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("genius.door.GATHER", 0.1)
+    rules.connectors[0] = replace(rules.connectors[0], together=frozenset({"send_message"}))
+
+    async def life(house: House) -> None:
+        await house.post("mail.test", call("send_message", ANA))
+        await house.door.withdraw(1)
+        assert "request 2" in await house.ask({"to": "bob@example.org", "body": "Second"})
+        assert house.store.ask_row(1)["request"] == "[]" and len(house.chat.cards()) == 1
+        await house.tap("yes")
+        assert len(house.world.got) == 1 and b"bob@example.org" in house.world.got[0]
+
+    live(tmp_path, rules, life)
+
+
+def test_one_item_in_a_group_cannot_answer_a_question_about_another(
+    tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("genius.door.GATHER", 0.1)
+    rules.connectors[0] = replace(rules.connectors[0], together=frozenset({"trash"}))
+
+    async def life(house: House) -> None:
+        for sender in ("other@example.org", "ana_b@example.com"):
+            await house.post("mail.test", call("trash", {"sender": sender}))
+        await house.quiet()
+        house.world.answers = [rpc(ASKED), rpc(SENT)]
+        await house.tap("yes")
+        assert len(house.world.got) == 2
+        assert all(b"ALLOW_ONCE" not in message for message in house.world.got)
+        assert len(house.chat.cards()) == 2 and WORDS["differs"] in house.chat.cards()[-1]["text"]
+
+    live(tmp_path, rules, life)
+
+
+def test_long_card_parts_keep_every_character_including_indents() -> None:
+    body = "abc " * 830 + "\n\n    indented  \n" + "xyz" * 960 + "\n"
+    assert "".join(telegram.card_parts("Send it?", "To: Ana", body)) == f"To: Ana\n\n{body}"
+
+
+def test_a_group_preserves_the_warning_about_its_first_item(
+    tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("genius.door.GATHER", 0.1)
+    rules.connectors[0] = replace(rules.connectors[0], together=frozenset({"send_message"}), who=("to",))
+
+    async def life(house: House) -> None:
+        await house.ask(ANA)
+        await house.tap("yes")
+        for given in (ANA, ANA | {"body": "Another message"}):
+            await house.post("mail.test", call("send_message", given))
+        await house.quiet()
+        assert len(house.chat.cards()) == 2
+        assert WORDS["again"] in house.chat.cards()[-1]["text"]
 
     live(tmp_path, rules, life)

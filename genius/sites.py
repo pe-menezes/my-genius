@@ -17,21 +17,25 @@ import re
 import time
 from base64 import urlsafe_b64decode
 from collections import deque
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote_plus, urlsplit
 
-from genius.forms import carried, listed, pressed, words_of
+from genius.forms import carried, pressed, words_of
 from genius.http import fields
-from genius.keys import JWT, Keys
+from genius.keys import JWT, Keys, typed
 from genius.rules import ADDRESS, Outcome, Verdict, on
+from genius.telegram import card_parts
 
 LOG = logging.getLogger("sites")
 SECOND = {"com", "co", "org", "net", "gov", "edu", "ac", "gob", "jus", "leg", "mil", "blog", "tv"}
 SHAPE = {"name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite"}
 # What opens an account when only the page keeps it: by its name, by its shape, or inside something bigger.
 NAMED = re.compile(r"(?i)(sess|auth|token|jwt|bearer|sid$)")
+PRIVATE = re.compile(r"(?i)(password|passwd|token|csrf|xsrf|authorization|api[_-]?key|client[_-]?secret)$")
+PASSWORD = "[password kept by the service]"
 WHOLE = re.compile(r"[\w.+/=~|%:-]{16,}")
 INSIDE = re.compile(
     r'(?i)("(?:[\w-]*(?:access|refresh|id|auth|bearer|session)[_-]?token|jwt|session[_-]?id)"\s*:\s*")'
@@ -39,7 +43,10 @@ INSIDE = re.compile(
 )
 KEPT = 60  # tokens of one site, that changes them all the time
 WAIT = 60  # seconds for the reviewer
-MUCH = 3000  # letters of what a request carries
+HAND_OVER = (
+    "This submission cannot be shown in full. Nothing was sent. Leave it ready, save the browser state "
+    "and hand it to the person with `browser_to_them`."
+)
 PAY = (
     "Paying is theirs to do, and never yours. Leave it ready, save the state of your browser and hand it to "
     "them with `browser_to_them`"
@@ -64,7 +71,7 @@ def ends(token: str) -> float:
 
 
 def kind_of(head: dict[bytes, bytes]) -> str:
-    return head.get(b"content-type", b"").decode("latin1").lower()
+    return head.get(b"content-type", b"").decode("latin1")  # a multipart boundary is case-sensitive
 
 
 class Sites:
@@ -75,26 +82,38 @@ class Sites:
         names = "|".join(re.escape(one) for one in name.split() if len(one) > 2)
         self.name = re.compile(rf"(?i)\b(?:{names})\b") if names else None
         self.pages: dict[str, deque[tuple[str, str]]] = {}  # the last ones of each site: their path, and all
-        self.passed: set[str] = set()  # what the reviewer already let go, by its shape
+        self.passed: dict[str, str] = {}  # the last exact request allowed at each site
+        self.changed: Callable[[str], None] | None = None
         self.folder.mkdir(parents=True, exist_ok=True)
+
+    def _reset(self, site: str) -> None:
+        self.pages.pop(site, None)
+        self.passed.pop(site, None)
+        if self.changed:
+            self.changed(site)
 
     def knows(self, host: str) -> str:
         """The site where they are signed in that this address is of, or nothing."""
         ours = (key for key in self.keys.all if key.name.startswith("site ") and on(host, key.hosts))
         return next((key.name.split(" ")[1] for key in ours), "")
 
-    def about_them(self, host: str, given: dict[bytes, bytes], body: bytes) -> bool:
+    def about_them(self, host: str, path: str, given: dict[bytes, bytes], body: bytes) -> bool:
         """Whether what goes to a stranger says who they are: an address of somebody, or their name. It is how
         a form that anyone may fill in is told from what a page sends by itself all the time."""
         if any(on(host, key.hosts) for key in self.keys.all):  # like the model
             return False
-        said = " ".join(value for _, value in carried(kind_of(given), body))
+        try:
+            said = " ".join(value for _, value in carried(kind_of(given), body).fields)
+        except ValueError, RecursionError:
+            said = unquote_plus(body.decode("utf-8", "replace"))
+        said += " " + unquote_plus(path.partition("?")[2])
         return bool(ADDRESS.search(said) or (self.name and self.name.search(said)))
 
     # What a site gave
     def meet(self, site: str, state: dict[str, Any]) -> str:
         """They signed in, in a browser of their own. This is what the assistant's browser gets of it, in the
         shape that Playwright loads, and where it is for the assistant."""
+        self._reset(site)
         cookies = [cookie for cookie in state["cookies"] if site_of(cookie["domain"]) == site]
         kept = [
             {name: value for name, value in cookie.items() if name in SHAPE}
@@ -113,11 +132,13 @@ class Sites:
 
     def login(self, site: str, user: str, password: str) -> None:
         """A password that they gave, for the assistant to sign in by itself. It types a fake one."""
+        self._reset(site)
         fake = self.keys.put(f"site {site} password", (f".{site}",), password)
         about = f"user: {user}\npassword: {fake}\n"
         (self.folder / f"{site}.login").write_text(about, encoding="utf-8")
 
     def leave(self, site: str) -> None:
+        self._reset(site)
         self.keys.drop(f"site {site}")
         for kind in ("json", "login"):
             (self.folder / f"{site}.{kind}").unlink(missing_ok=True)
@@ -186,12 +207,14 @@ class Sites:
         """An answer of the site, for the assistant's computer. The page is kept for a while, to know later
         what was pressed on it."""
         kind, data = fields(top).get(b"content-type", b"").lower(), self.keys.hide(data)
+        top = self.jar(site, host, top)
+        data = self.keys.hide(data)
         if b"html" in kind or b"json" in kind:
             data = self._inside(site, data.decode("latin1")).encode("latin1")
         if b"html" in kind:
             pages = self.pages.setdefault(site, deque(maxlen=6))
             pages.appendleft((path.split("?")[0], data.decode("utf-8", "replace")))
-        return self.jar(site, host, top), data
+        return top, data
 
     def jar(self, site: str, host: str, top: bytes) -> bytes:
         """A site gives a new value to its cookies now and then. It stays here, and the fake is the same."""
@@ -203,48 +226,82 @@ class Sites:
             name, _, value = pair.strip().partition("=")
             more = {k.strip().lower(): v.strip() for k, _, v in (one.partition("=") for one in about)}
             domain = f".{more['domain'].lstrip('.')}" if more.get("domain") else host
-            if value and more.get("max-age") != "0" and site_of(domain) == site:
-                cookie = {"name": name, "value": value, "domain": domain, "path": more.get("path")}
+            if site_of(domain) != site:
+                continue
+            path = more.get("path") or "/"
+            old = self.keys.named(f"site {site} {domain}{path} {name}")
+            gone = not value or more.get("max-age") == "0"
+            if old and (gone or old.real != value):
+                # The browser can keep its fake, but a yes must not travel with it to a new session.
+                self._reset(site)
+            if gone:
+                if old:
+                    self.keys.drop(old.name)
+                value = ""
+            elif old:
+                value = old.fake if old.real == value else self.keys.put(old.name, old.hosts, value)
+            else:
+                cookie = {"name": name, "value": value, "domain": domain, "path": path}
                 value = self._cookie(site, cookie | {"httpOnly": "httponly" in more})
-                lines[at] = ("Set-Cookie: " + ";".join([f"{name}={value}", *about])).encode("latin1")
+            lines[at] = ("Set-Cookie: " + ";".join([f"{name}={value}", *about])).encode("latin1")
         return b"\r\n".join(lines)
 
     # What goes to it
     async def look(
-        self, verdict: Verdict, host: str, method: str, path: str, head: dict[bytes, bytes]
+        self, verdict: Verdict, method: str, url: str, head: bytes, session: str | None
     ) -> Verdict:
-        """Not a look, where they are signed in or with something of theirs in it."""
+        """The reviewer and the person see the same destination and the same complete submission."""
+        address, headers = urlsplit(url), fields(head)
+        host = address.hostname or ""
         site, inside = site_of(host), "signed in" if self.knows(host) else "not signed in"
-        pairs = carried(kind_of(head), verdict.body)
-        came = urlsplit(head.get(b"referer", b"").decode("latin1"))
-        done = pressed(self.pages.get(site, ()), urlsplit(path).path, came.path, pairs)
-        of = f"the page “{done.title}” {came.geturl()[:300]}" if came.path else "a program"
+        kind = kind_of(headers)
+        try:
+            if headers.get(b"content-encoding", b"identity").lower() != b"identity":
+                raise ValueError("encoded body")
+            password = self.keys.named(f"site {site} password")
+            body = typed(head, verdict.body, password.fake, PASSWORD) if password else verdict.body
+            form = carried(kind, body)
+            query = parse_qsl(address.query, keep_blank_values=True, errors="strict")
+            if any(PRIVATE.search(k) and v and v != PASSWORD for k, v in (*form.fields, *query)):
+                raise ValueError("private field")
+            came = urlsplit(headers.get(b"referer", b"").decode("latin1"))
+            done = pressed(self.pages.get(site, ()), address.path, came.path, form.fields)
+            title = self.words["form"].format(site=site)
+            context = {"pressed": ", ".join(done.names), "where": done.where, "page": done.title}
+            facts = "\n".join(f"{self.words[name]}: {value}" for name, value in context.items() if value)
+            request = [f"{method} {url}", kind.partition(";")[0]]
+            text = "\n".join(line for line in (*request, form.text) if line)
+            card_parts(title, facts, text)  # no review of a request the person could not see
+        except ValueError, RecursionError:
+            return replace(verdict, act="deny", title=site, facts=HAND_OVER)
+
+        where = f"the page “{done.title}” {came.path}" if came.path else "a program"
         what = ", ".join(f"“{name}”" for name in done.names) or "not known"
-        lines = [f"Site: {site}, where the person is {inside}"]
-        lines += [f"Request: {method} https://{host}{path[:600]}", f"It comes from {of}"]
+        lines = [f"Site: {site}, where the person is {inside}", f"It comes from {where}"]
         lines += [f"Pressed, as the site shows it: {what}", f"Beside it: {done.where}"]
-        about = "\n".join([*lines, "It carries:", *listed(pairs, MUCH)])
-        shape = hashlib.sha256(re.sub(r"\d{3,}", "#", about).encode()).hexdigest()
-        if shape in self.passed:
+        about = "\n".join([*lines, "Request:", text])
+        for key in self.keys.all:
+            if key.fake in about or (key.distinctive and key.real in about):
+                return replace(verdict, act="deny", title=site, facts=HAND_OVER)
+        # Include the exact wire data in the comparison. Cookies and headers stay out of the review.
+        same = hashlib.sha256(json.dumps([session, about]).encode() + head + verdict.body).hexdigest()
+        if self.passed.get(site) == same:
             return verdict
+        self.passed.pop(site, None)
         try:
             said = await self._ask(about)
         except (OSError, ValueError) as error:
             LOG.warning("the reviewer: %s", type(error).__name__)
             return replace(verdict, act="deny", title=site, facts=UNSEEN)
-        LOG.info("%s %s%s: %s", method, host, path.split("?")[0], said)
+        LOG.info("%s %s%s: %s", method, host, address.path, said)
         if said == "pass":
-            self.passed.add(shape)
+            self.passed[site] = same
             return verdict
         if said == "pay":
             return replace(verdict, act="deny", title=site, facts=PAY)
-        about = f"{host}{path.split('?')[0]}"
-        card = {"pressed": ", ".join(done.names), "where": done.where, "page": done.title, "address": about}
-        facts = "\n".join(f"{self.words[name]}: {value}" for name, value in card.items() if value)
-        text = "\n".join(listed([pair for pair in pairs if pair not in done.known], MUCH))
-        same = hashlib.sha256(f"{method} {host}{path}\n".encode() + verdict.body).hexdigest()
-        name = f"{site}: {done.names[0]}" if done.names else self.words["form"].format(site=site)
-        return replace(verdict, act="ask", title=name, facts=facts, text=text, same=same)
+        if body != verdict.body:
+            return replace(verdict, act="deny", title=site, facts=HAND_OVER)
+        return replace(verdict, act="ask", title=title, facts=facts, text=text, same=same)
 
     def outcome(self, status: int, got: dict[bytes, bytes], data: bytes) -> Outcome:
         """What a site answered to something that went with a yes. It says it to a person, in a page, and a
@@ -259,10 +316,12 @@ class Sites:
     async def _ask(self, about: str) -> str:
         async with asyncio.timeout(WAIT):
             reader, writer = await asyncio.open_unix_connection(self.reviewer)
-            writer.write(json.dumps({"about": about}).encode() + b"\n")
-            await writer.drain()
-            said: dict[str, str] = json.loads(await reader.readline())
-            writer.close()
-        if said.get("says") not in ("pass", "ask", "pay"):
-            raise ValueError(str(said)[:200])
+            try:
+                writer.write(json.dumps({"about": about}).encode() + b"\n")
+                await writer.drain()
+                said: dict[str, str] = json.loads(await reader.readline())
+            finally:
+                writer.close()
+        if not isinstance(said, dict) or said.get("says") not in ("pass", "ask", "pay"):
+            raise ValueError("unreadable review")
         return said["says"]

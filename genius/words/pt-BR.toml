@@ -18,7 +18,7 @@ forgot = "(pediu para esquecer uma coisa, e ela está esquecida)"
 # On a card. A long request comes before the buttons, in parts.
 part = "{title} (parte {number} de {parts})"
 above = "O texto inteiro está aqui em cima, em {parts} partes."
-again = "Atenção: um pedido igual a este já foi feito antes."
+again = "Este cartão inclui um pedido que já foi feito antes."
 check_first = "Não sei se o pedido anterior foi feito. Confira na conta antes de aprovar."
 already = "Há {minutes} min já saiu outro para a mesma pessoa: {what}"
 differs = "A conta perguntou de novo, e não é igual ao que você aprovou. Confira antes de tocar em Sim."

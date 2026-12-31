@@ -20,6 +20,7 @@ from genius.clock import Clock
 from genius.door import DIAL, outside
 from genius.http import Refused, answer, read_head
 from genius.sites import Sites, site_of
+from genius.store import Notice
 from genius.wall import copy, opening
 
 LOG = logging.getLogger("window")
@@ -41,7 +42,7 @@ class Window:
         sites: Sites,
         clock: Clock,
         say: Callable[[str, str, str], Awaitable[None]],
-        told: Callable[[str], Awaitable[None]],
+        told: Callable[[str | Notice], Awaitable[None]],
         label: str,
     ) -> None:
         self.folder, self.page, self.sites, self.clock = folder, page, sites, clock
@@ -88,7 +89,9 @@ class Window:
         hosts = [urlsplit(url).hostname or "" for url in (asked, *left["urls"])]
         sites = list(dict.fromkeys(site_of(host) for host in hosts if "." in host))
         paths = [self.sites.meet(site, left) for site in sites]
-        await self.told(DONE.format(sites=" and ".join(sites), paths=", ".join(paths)))
+        text = DONE.format(sites=" and ".join(sites), paths=", ".join(paths))
+        links = {f"session {site}": self.clock.store.fact(f"session {site}") for site in sites}
+        await self.told(Notice(text, links))
 
     async def _hand(self, asked: dict[str, object], wait: float) -> dict[str, Any]:
         """One word to the browser, and what it answers."""

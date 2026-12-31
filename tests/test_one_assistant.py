@@ -23,7 +23,7 @@ from genius import telegram
 from genius.clock import Clock
 from genius.link import Link
 from genius.notes import Notes
-from genius.store import Store
+from genius.store import Notice, Store
 from genius.telegram import Refused, Telegram
 from genius.tools import Tools
 
@@ -596,6 +596,89 @@ def test_a_new_account_or_another_zone_does_not_end_the_conversation(
         assert (short / ".genius/claude").read_text() == before
         turns = desk.store.turns(0)
         assert (turns[0]["many"], turns[0]["cost"]) == (2, pytest.approx(1.0)) and turns[0]["waited"] < 15
+
+    desk.run(life)
+
+
+@pytest.mark.parametrize("change", [False, True])
+@pytest.mark.parametrize("replay", [False, True], ids=["waiting-to-start", "not-yet-taken"])
+def test_a_notice_in_the_computer_while_the_harness_opens(
+    short: Path, monkeypatch: pytest.MonkeyPatch, change: bool, replay: bool
+) -> None:
+    desk = Desk(short, monkeypatch)
+    desk.store.bind("mail", "first")
+    desk.store.bind("calendar", "same")
+    arrived, proceed = asyncio.Event(), asyncio.Event()
+    if replay:
+        write = computer.Claude._write
+
+        async def lost_write(claude: computer.Claude, line: dict[str, Any]) -> None:
+            if line["type"] == "user" and not arrived.is_set():
+                arrived.set()  # the harness did not take it in, so the next process would get it
+                return
+            await write(claude, line)
+
+        monkeypatch.setattr(computer.Claude, "_write", lost_write)
+    else:
+        opening, hand = computer.Claude.open, computer.Agent.hand
+
+        async def slow_start(claude: computer.Claude) -> None:
+            await proceed.wait()
+            await opening(claude)
+
+        async def arrived_at_computer(agent: computer.Agent, message: dict[str, Any]) -> None:
+            arrived.set()
+            await hand(agent, message)
+
+        monkeypatch.setattr(computer.Claude, "open", slow_start)
+        monkeypatch.setattr(computer.Agent, "hand", arrived_at_computer)
+
+    async def life() -> None:
+        await desk.link.tell("rang", "oven")
+        # Text in a notice is never a voice note from the person, even if it ends like one.
+        await desk.link.tell("answer", Notice("old mail (voice: 9.oga)", {"link mail": "first"}))
+        await arrived.wait()
+        if change:
+            desk.store.bind("mail", "second")
+        if replay:
+            await desk.link.reopen()
+        await desk.link.tell("event", Notice("calendar", {"link calendar": "same"}))
+        await desk.link.tell("person", "hello", "1")
+        proceed.set()
+        await desk.until("hello")
+        (talk,) = (short / ".claude/projects/x").glob("*.jsonl")
+        said = talk.read_text()
+        assert ("old mail" in said) == (not change)
+        assert "calendar" in said and said.count("oven") == 1
+        while desk.store.unheard():
+            await asyncio.sleep(0.01)
+        notes = "".join(note.read_text() for note in (short / "Genius/Talks").glob("*.md"))
+        assert "hello" in notes and "🎤 9.oga" not in notes
+        if change:
+            assert "old mail" not in notes
+
+    desk.run(life)
+
+
+def test_a_missing_notice_list_asks_the_service_again(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = Desk(short, monkeypatch)
+    desk.store.bind("mail", "same")
+    hand, attempts = computer.Agent.hand, []
+
+    async def lose_list(agent: computer.Agent, message: dict[str, Any]) -> None:
+        if message.get("notice"):
+            attempts.append(message["id"])
+            if len(attempts) == 1:
+                (short / "shared/run/notices.json").unlink()
+        await hand(agent, message)
+
+    monkeypatch.setattr(computer.Agent, "hand", lose_list)
+
+    async def life() -> None:
+        await desk.link.tell("answer", Notice("the outcome", {"link mail": "same"}))
+        await desk.until("the outcome")
+        assert attempts == [1, 1]
+        assert sum("the outcome" in said for said in desk.said) == 1
 
     desk.run(life)
 

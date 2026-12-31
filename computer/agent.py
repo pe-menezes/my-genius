@@ -103,12 +103,11 @@ class Claude:
             env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": ROOM} | os.environ | more,
             limit=LIMIT,
         )
-        for mark, text in list(self.given.items()):  # it fell before taking these in
-            await self._hand(mark, text)
 
     async def tell(self, mark: str, text: str) -> None:
         self.given[mark] = text
-        await self._hand(mark, text)
+        content = [{"type": "text", "text": text}]
+        await self._write({"type": "user", "uuid": mark, "message": {"role": "user", "content": content}})
 
     async def loosen(self) -> None:
         """What is running goes on in the background, so that it hears them at once. A command that began
@@ -117,10 +116,6 @@ class Claude:
 
     async def stop(self) -> None:
         await self._control("interrupt")
-
-    async def _hand(self, mark: str, text: str) -> None:
-        content = [{"type": "text", "text": text}]
-        await self._write({"type": "user", "uuid": mark, "message": {"role": "user", "content": content}})
 
     async def _control(self, what: str) -> None:
         await self._write({"type": "control_request", "request_id": what, "request": {"subtype": what}})
@@ -475,16 +470,33 @@ class Agent:
         self.speech.forget()  # nothing is cut in the middle: that turn was over
         self._takes([])
         if why == "forgot":  # what the clock said may be about that
-            await self.told_what_rang()
+            rang, self.rang = self.rang, []
+            await self._heard_clock(rang)
         seed = ASKED if why == "asked" else BEFORE.format(last=self.talks.last())
         await self.harness.renew(seed, burn=why == "forgot")
 
-    async def told_what_rang(self) -> str:
-        """It goes with the next thing that the harness hears, and only once."""
-        rang, self.rang = self.rang, []
+    async def _heard_clock(self, rang: list[dict[str, Any]]) -> None:
         for message in rang:
             await self.send({"type": "took", "id": message["id"]})
-        return RANG.format(texts="; ".join(str(message["text"]) for message in rang)) if rang else ""
+
+    async def _offer(self, mark: str, text: str) -> None:
+        """The account may have left while the harness was opening or before it took this in."""
+        if receipt := self.marks.get(mark):
+            valid = notice_pending(receipt["id"], receipt["at"]) if "at" in receipt else True
+            if not valid:
+                self.rang[:0] = receipt.get("rang", [])
+                del self.marks[mark]
+                self.harness.given.pop(mark, None)
+                self.known.discard(f"{receipt['id']} {receipt['at']}")
+                if valid is None and self.out:
+                    self.out.close()  # reconnect for a fresh list and a replay from the service
+                await self.show()
+                return
+            if self.rang and mark not in self.harness.given:
+                receipt["rang"], self.rang = self.rang, []
+                rang = RANG.format(texts="; ".join(item["text"] for item in receipt["rang"]))
+                text = f"{rang}\n{text}"
+        await self.harness.tell(mark, text)
 
     async def speak(self) -> None:
         """Pass on what the harness says, and open it again if it falls."""
@@ -494,6 +506,8 @@ class Agent:
             if begins and (last := self.talks.last()):  # it lost the conversation, and the memory did not
                 self.harness.seed.write_text(BEFORE.format(last=last), encoding="utf-8")
             await self.harness.open()
+            for mark, text in list(self.harness.given.items()):  # it fell before taking these in
+                await self._offer(mark, text)
             self.renewing = self.turning = False
             if self.speech.asked and not self.harness.given:
                 if self.speech.fell():
@@ -516,10 +530,11 @@ class Agent:
                 if kind == "took":
                     message = self.marks.pop(event["mark"], None)
                     if message:
+                        await self._heard_clock(message.get("rang", []))
                         self.speech.took(message["origin"])
                         self.next = self.next or ("night" if message["night"] else "")
                         self._takes([*self.taken, message["id"]])
-                        await self.send(message)
+                        await self.send({"type": "took", "id": message["id"]})
                 elif kind in ("text", "tool"):
                     self.is_back()
                 elif kind == "job" and self.unheard:
@@ -562,7 +577,9 @@ class Agent:
         mark, theirs, text = str(uuid4()), message["origin"] == "person", str(message["text"])
         night = message["origin"] == "night"
         origin = "event" if night else message["origin"]
-        self.marks[mark] = {"type": "took", "id": message["id"], "origin": origin, "night": night}
+        self.marks[mark] = {"id": message["id"], "origin": origin, "night": night}
+        if message.get("notice"):
+            self.marks[mark]["at"] = message["at"]
         if theirs:
             self.wrote = time.time()
             self.since = self.since or float(message["at"])
@@ -579,7 +596,7 @@ class Agent:
         if origin != "event":
             await self.harness.loosen()
         text = text if theirs else f"<event>{text}</event>"
-        await self.harness.tell(mark, f"{await self.told_what_rang()}\n{text}".strip())
+        await self._offer(mark, text.strip())
         await self.show()
 
     def hold(self, before: str, name: str, at: float) -> None:
@@ -616,7 +633,7 @@ class Agent:
                     await self.send({"type": "took", "id": message["id"]})
                 elif message["origin"] == "rang":
                     self.rang.append(message)
-                elif voice := VOICE.search(message["text"]):  # it takes a while, and what comes next goes on
+                elif message["origin"] == "person" and (voice := VOICE.search(message["text"])):
                     self.hold(message["text"][: voice.start()], voice[1], message["at"])
                     self.hearing.add(hearing := asyncio.create_task(self.hand(message)))
                     hearing.add_done_callback(self.hearing.discard)
@@ -651,6 +668,15 @@ class Agent:
             self.out = None
             await asyncio.sleep(1)
         speaking.result()
+
+
+def notice_pending(input_id: int, at: float) -> bool | None:
+    """Only the service knows which notices still belong to the current sign-ins. None means ask again."""
+    try:
+        notices = json.loads((SHARED / "run/notices.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return notices.get(str(input_id)) == at if isinstance(notices, dict) else None
 
 
 def lend(folder: Path) -> None:

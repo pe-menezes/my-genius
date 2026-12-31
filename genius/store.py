@@ -3,17 +3,30 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import sqlite3
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from genius.schema import migrate
 
+LOG = logging.getLogger("store")
+
+
+@dataclass(frozen=True)
+class Notice:
+    """The sign-ins that must still be the same when the assistant hears this."""
+
+    text: str
+    links: dict[str, str | None]
+
 
 class Store:
     def __init__(self, path: Path) -> None:
+        self._notices: Path | None = None
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         try:
@@ -152,30 +165,64 @@ class Store:
         )
         return self.db.execute(find + "GROUP BY origin", (since,)).fetchall()
 
-    # What the assistant still has to hear. It stays here until its computer says it took it.
+    # inputs.taken: 0 waits, 1 was heard, 2 was answered, 3 was retired without delivery.
+    def _current(self, links: dict[str, str | None]) -> bool:
+        return all(self.fact(source) == link for source, link in links.items())
+
+    def notice_pending(self, input_id: int, at: float) -> bool:
+        """A snapshot of the queue may outlive a sign-in, or even the input itself."""
+        find = "SELECT links FROM inputs WHERE id=? AND at=? AND taken=0 AND links IS NOT NULL"
+        row = self.db.execute(find, (input_id, at)).fetchone()
+        return row is not None and self._current(json.loads(row["links"]))
+
+    def share_notices(self, path: Path | None = None) -> None:
+        """For notices already across the socket. Rebuild this list from SQLite on each connection."""
+        if path is not None:
+            self._notices = path
+        if self._notices:
+            pending = self.db.execute("SELECT id, at FROM inputs WHERE taken=0 AND links IS NOT NULL")
+            part = self._notices.with_suffix(".part")
+            try:
+                part.write_text(json.dumps(dict(pending)), encoding="utf-8")
+                part.replace(self._notices)
+            except OSError as error:
+                self._notices.unlink(missing_ok=True)  # the computer must never rely on a stale list
+                LOG.warning("could not share pending notices: %s", type(error).__name__)
+
     def hear(
-        self, origin: str, text: str, came: str | None = None, facts: dict[str, str] | None = None
+        self, origin: str, text: str | Notice, came: str | None = None, facts: dict[str, str] | None = None
     ) -> sqlite3.Row | None:
         """Nothing back when it had already come: the chat hands a message over again after a fall. What is in
         `facts` is kept with it, or neither of them is: where a look stopped goes with what it found."""
-        made = "INSERT OR IGNORE INTO inputs(at,origin,text,came) VALUES(?,?,?,?) RETURNING *"
+        made = "INSERT OR IGNORE INTO inputs(at,origin,text,came,links) VALUES(?,?,?,?,?) RETURNING *"
+        links = None
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            rows: list[sqlite3.Row] = self.db.execute(made, (time.time(), origin, text, came)).fetchall()
-            for name, value in (facts or {}).items():
-                self.fact(name, value)
-        return rows[0] if rows else None
+            if isinstance(text, Notice):
+                if not self._current(text.links):
+                    return None
+                links, text = json.dumps(text.links), text.text
+            row: sqlite3.Row | None = self.db.execute(
+                made, (time.time(), origin, text, came, links)
+            ).fetchone()
+            if row:
+                self.keep(facts or {})
+        if row and links:
+            self.share_notices()
+        return row
 
     def unheard(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM inputs WHERE taken=0 ORDER BY id").fetchall()
 
     def heard(self, input_id: int) -> None:
         """Once the harness has it, the text lives in the conversation and in the memory, not here."""
-        self.db.execute("UPDATE inputs SET taken=1, text='' WHERE id=?", (input_id,))
+        heard = "UPDATE inputs SET taken=1, text='' WHERE id=? AND taken=0 RETURNING links"
+        if (row := self.db.execute(heard, (input_id,)).fetchone()) and row["links"]:
+            self.share_notices()
 
     def answered(self, inputs: list[int]) -> None:
         """The turn that took these in ended well, and what it wrote got to the person."""
-        self.db.executemany("UPDATE inputs SET taken=2 WHERE id=?", [(one,) for one in inputs])
+        self.db.executemany("UPDATE inputs SET taken=2 WHERE id=? AND taken=1", [(one,) for one in inputs])
 
     # What the person still has to hear. It stays here until the chat has it.
     def owe(self, text: str) -> int:
@@ -221,20 +268,41 @@ class Store:
         for name, value in facts.items():
             self.fact(name, value)
 
-    def bind(self, name: str, link: str, *, initial: bool = False) -> None:
-        """Cursors and permissions belong to a sign-in. On the first upgrade adopt the existing ones."""
-        before = self.fact(f"link {name}")
-        if before == link:
-            return
+    def _replace(self, source: str, link: str) -> bool:
+        """In the caller's transaction. Keep the id in case an acknowledgement is still on its way."""
+        self.fact(source, link)
+        retired = self.db.execute(
+            """UPDATE inputs SET taken=3, text='' WHERE taken=0 AND links IS NOT NULL
+               AND EXISTS (SELECT 1 FROM json_each(inputs.links) WHERE key=? AND value IS NOT ?)""",
+            (source, link),
+        )
+        if retired.rowcount and self._notices:
+            # A fall after commit must leave no permission to deliver the old notices.
+            self._notices.unlink(missing_ok=True)
+        return retired.rowcount > 0
+
+    def new_session(self, site: str) -> None:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            self.fact(f"link {name}", link)
-            if initial and before is None and link:
+            retired = self._replace(f"session {site}", secrets.token_hex(16))
+        if retired:
+            self.share_notices()
+
+    def bind(self, name: str, link: str, *, initial: bool = False) -> None:
+        """A first upgrade can keep the reading position, but cannot vouch for an outstanding instruction."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            before = self.fact(f"link {name}")
+            if before == link:
                 return
-            gone = ("news", "looked", "down", "why", "looks")
-            self.db.executemany("DELETE FROM facts WHERE name=?", [(f"{part} {name}",) for part in gone])
+            retired = self._replace(f"link {name}", link)
+            if not (initial and before is None and link):
+                gone = ("news", "looked", "down", "why", "looks")
+                self.db.executemany("DELETE FROM facts WHERE name=?", [(f"{part} {name}",) for part in gone])
             if owed := self.fact(f"owed {name}"):  # a late acknowledgement must not match the next one
                 self.fact(f"owed {name}", json.dumps({"n": json.loads(owed).get("n", 0)}))
+        if retired:
+            self.share_notices()
 
     def fact(self, name: str, value: str | None = None) -> str | None:
         if value is not None:

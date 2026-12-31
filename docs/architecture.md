@@ -55,8 +55,8 @@ what may run at the same time.
 - **Work in the background still answers.** When a job ends, the harness wakes up by itself, and the agent
   remembers whether the person was waiting for that job.
 
-- **Nothing is lost.** A message is written down before the chat is told that it arrived, and stays until the
-  harness says it took it in. If the computer falls, it comes back, resumes the same conversation, gets what
+- **Messages survive a fall.** The service saves each message before acknowledging it in the chat and keeps it
+  until the harness takes it in. If the computer falls, it comes back, resumes the same conversation, gets what
   it missed and finishes what it was doing, looking first at what may be done already. If it falls again in
   the middle of the same thing, it stops and says so. An answer is written down too, and insists until the chat
   takes it, also after a fall of the service. What was asked is answered only when its own turn ends well and
@@ -169,7 +169,8 @@ about any account. Take the folder away and the account is gone, with all that c
 - **Reading belongs to the same link.** When it changes, the permissions learned from the account, its
   reading position and reminders to catch up start over. The next reminder has a new number. On startup
   the door compares the link in SQLite with the keys on disk, in case the process stopped between writes.
-  On first upgrade an existing link keeps its reading position. Personal notes are independent of the link.
+  A phone that has revoked the link is checked before the queue is replayed. Personal notes are independent
+  of the link.
 - **Accounts with a plain API** (GitHub) are ruled by address. Cloning, branches and pull requests in what is
   theirs are free. The main branch, tags, a merge and what is of others wait. A merge has to say which version it
   is, so GitHub itself refuses one that is newer than what they saw.
@@ -183,6 +184,29 @@ about any account. Take the folder away and the account is gone, with all that c
   could release itself would be a way around the person.
 - **A connector of one person lives outside**, in the repository of the program it speaks to, and is only
   installed here.
+
+### While a notice is on its way
+
+A notice carries the sign-in that produced it. A card supplies its original link even if the account has
+changed by the time the answer comes back. A return from the browser can depend on several site sessions.
+The service checks all of them in the transaction that queues the text and advances the reading position.
+Replacing a link retires only its pending notices in the same transaction. The outcome of an expired
+request stays in the record. Renewing a credential keeps the link and its queue.
+
+The service checks the item again just before writing to the socket. The computer may still be waiting for
+the harness, or about to give an unacknowledged message to a new process. Before either handoff it checks
+the input number and time against `run/notices.json`, a list the service replaces atomically from SQLite.
+The list contains no text or keys. The service removes it before committing a revocation and on startup,
+so even a crash before writing its replacement leaves no stale permission. If the list is missing or
+unreadable, the computer reconnects for a fresh copy. A reminder that was going along with a retired
+notice waits for the next message. A change cannot recall words already handed to the harness or
+remove them from a conversation.
+
+On the first upgrade to schema 3, old pending events and card answers have no proof of origin. They are
+set aside in `inputs` with `taken=3` until normal retention removes them. The old clock's fixed
+`Alarm: ` prefix identifies its wakes. Those, the person's messages, reminders, chat history and nightly
+work keep their place. The reading position survives the first adoption of an account. A recurring
+instruction to catch up resumes only if its previous link is known and matches.
 
 ## It speaks first
 
@@ -240,9 +264,10 @@ database side files. Keep the previous installation separate until verified. A m
 needs the preparation step. The service cannot distinguish an unprepared byte-for-byte rollback from
 an ordinary restart. Never run the preparation command against the live database.
 
-On the next start, before handling taps, the service reports the cards that were pending at the time
-of the copy. It cannot know what happened afterwards. The assistant has to check the account before
-proposing a new action. A recorded yes with no result also needs checking. Neither case sends anything.
+On the next start, before handling taps, the service reports the numbers of cards that were pending at
+the time of the copy. It cannot establish the original sign-in from a disarmed card, so the notice
+omits its contents and asks the person to check the original account. A recorded yes with no result
+also needs checking. Neither case sends anything.
 
 ## The clock
 

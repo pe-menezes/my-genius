@@ -150,6 +150,7 @@ def test_a_restored_copy_cannot_approve_again(home: Path, real: bool) -> None:
         assert not other.store.waiting() and not other.store.cut()
         await other.door.recover()
         assert len(other.told) == 2 and all("before" in text for text in other.told)
+        assert all("example.com" not in text and "example.org" not in text for text in other.told)
         await other.ask({"to": "new@example.org"})
         await other.tap("yes")
         assert len(other.world.got) == 2 and b"new@example.org" in other.world.got[-1]

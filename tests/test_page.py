@@ -22,6 +22,7 @@ from genius.clock import Clock
 from genius.page import Page, framed, typed
 from genius.programs import Programs
 from genius.rules import Rules
+from genius.store import Notice
 from genius.window import Window
 from tests.test_genius import WORDS, House, http
 
@@ -53,8 +54,8 @@ class Desk(House):
     async def say(self, *what: str) -> None:
         self.said.append(what)
 
-    async def hear(self, text: str) -> None:
-        self.told.append(text)
+    async def hear(self, text: str | Notice) -> None:
+        self.told.append(text.text if isinstance(text, Notice) else text)
 
     async def open(self) -> None:
         await super().open()

@@ -20,7 +20,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from genius.rules import Connector
-from genius.store import Store
+from genius.store import Notice, Store
 
 LOG = logging.getLogger("programs")
 AGAIN, LEAVE = 30, 10  # seconds between two looks at each program, and that it has to close by itself
@@ -42,6 +42,8 @@ class Programs:
         self._copying: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._known: dict[str, bool] = {}
         for connector in self.connectors:
+            if store.fact(f"link {connector.name}") is None:
+                store.bind(connector.name, secrets.token_hex(16), initial=True)
             self.home(connector).mkdir(mode=0o700, parents=True, exist_ok=True)
             self.copy(connector).mkdir(parents=True, exist_ok=True)
 
@@ -167,20 +169,29 @@ class Programs:
                     return str(await connector.code.call(name, given, run, self.copy(connector)))
         return None
 
+    async def recover(self, tell: Callable[[Notice], Awaitable[None]]) -> None:
+        """Retire a sign-in revoked on the phone, including before the first replay on startup."""
+        for connector in self.connectors:
+            if self.left(connector):
+                async with self.alone(connector):
+                    was_linked = (self.copy(connector) / "linked").exists()
+                    await self.forget(connector)
+                    if was_linked:
+                        source = f"link {connector.name}"
+                        await tell(
+                            Notice(LEFT.format(title=connector.title), {source: self.store.fact(source)})
+                        )
+
     async def run(
-        self, changed: Callable[[], Awaitable[None]], tell: Callable[[str], Awaitable[None]]
+        self, changed: Callable[[], Awaitable[None]], tell: Callable[[Notice], Awaitable[None]]
     ) -> None:
         """Keep each program that is linked open, and copy what there is to read. When they take it off on the
         phone it is over here too, as when they do it on the page."""
         known = {c.name: self.linked(c) for c in self.connectors}
         while True:
+            await self.recover(tell)
             for connector in self.connectors:
                 name = connector.name
-                if self.left(connector):
-                    async with self.alone(connector):
-                        if (self.copy(connector) / "linked").exists():
-                            await tell(LEFT.format(title=connector.title))
-                        await self.forget(connector)
                 if (linked := self.linked(connector)) != known[name]:
                     known[name] = linked
                     await changed()

@@ -75,6 +75,33 @@ def test_early_inputs_and_cards_are_kept_without_reactivating_approvals(tmp_path
     assert store.ask("test", "", "", [], "", "") > 5
 
 
+@pytest.mark.parametrize("version", [0, 2])
+def test_an_old_queue_cannot_vouch_for_its_account_notices(tmp_path: Path, version: int) -> None:
+    path = tmp_path / "db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+        CREATE TABLE inputs(id INTEGER PRIMARY KEY, at REAL NOT NULL, origin TEXT NOT NULL,
+          text TEXT NOT NULL, came TEXT UNIQUE, taken INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO inputs VALUES
+          (1,1,'person','drafts and caught_up','m1',0),
+          (2,2,'event','an old instruction without a known source',NULL,0),
+          (3,3,'event','Alarm: check the oven',NULL,0),
+          (4,4,'answer','a reply from an old account',NULL,0),
+          (5,5,'rang','reminder',NULL,0),
+          (6,6,'said','already told',NULL,0),
+          (7,7,'night','night',NULL,0),
+          (8,8,'event','',NULL,1);
+        """)
+        db.execute(f"PRAGMA user_version={version}")
+    for _ in range(2):
+        store = Store(path)
+        assert [row["id"] for row in store.unheard()] == [1, 3, 5, 6, 7]
+        assert store.hear("person", "duplicate", "m1") is None
+        assert store.db.execute("SELECT taken FROM inputs WHERE id=8").fetchone()[0] == 1
+        assert store.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        store.db.close()
+
+
 def test_an_interrupted_migration_leaves_the_old_database_whole(tmp_path: Path) -> None:
     path = tmp_path / "db"
     with closing(sqlite3.connect(path)) as db:

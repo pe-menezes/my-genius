@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from genius.restore import invalidate
 
-VERSION = 2
+VERSION = 3
 
 CLOCK = """CREATE TABLE IF NOT EXISTS clock(
   id INTEGER PRIMARY KEY AUTOINCREMENT, due REAL, mode TEXT NOT NULL, text TEXT NOT NULL,
@@ -44,6 +44,20 @@ def migrate(db: sqlite3.Connection) -> None:
             # Earlier installations and their backups have no proof of which link a card belonged to.
             invalidate(db)
             db.execute("PRAGMA user_version = 2")
+        if version < 3:
+            _notices(db)
+            db.execute("PRAGMA user_version = 3")
+
+
+def _notices(db: sqlite3.Connection) -> None:
+    if "links" in {row[1] for row in db.execute("PRAGMA table_info(inputs)")}:
+        return
+    db.execute("ALTER TABLE inputs ADD COLUMN links TEXT")
+    db.execute("CREATE INDEX pending_inputs ON inputs(id) WHERE taken=0")
+    # Older services mixed account instructions with other events and taps. Set them aside for
+    # review until normal retention runs out. The clock alone used this fixed envelope for a wake.
+    db.execute("""UPDATE inputs SET taken=3 WHERE taken=0 AND
+                  (origin='answer' OR (origin='event' AND text NOT GLOB 'Alarm: *'))""")
 
 
 def _unversioned(db: sqlite3.Connection) -> None:

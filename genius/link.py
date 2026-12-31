@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from genius.clock import Clock, spoken
-from genius.store import Store
+from genius.store import Notice, Store
 from genius.wall import opening
 
 LOG = logging.getLogger("link")
@@ -34,10 +34,11 @@ class Link:
         self.got = False  # something that it wrote in this turn did reach them
 
     async def serve(self, path: Path) -> asyncio.Server:
+        self.store.share_notices(path.parent / "notices.json")
         return await opening(path, self._computer, 16 * 1024 * 1024)
 
     async def tell(
-        self, origin: Origin, text: str, came: str | None = None, facts: dict[str, str] | None = None
+        self, origin: Origin, text: str | Notice, came: str | None = None, facts: dict[str, str] | None = None
     ) -> None:
         if row := self.store.hear(origin, text, came, facts):
             await self._input(row)
@@ -61,10 +62,16 @@ class Link:
             await self._say(row["text"], row["id"])
 
     async def _input(self, row: sqlite3.Row) -> None:
-        await self._send({"type": "input"} | {name: row[name] for name in ("id", "at", "origin", "text")})
+        message = {name: row[name] for name in ("id", "at", "origin", "text")}
+        if row["links"]:
+            message["notice"] = True
+        await self._send({"type": "input"} | message)
 
-    async def _send(self, message: dict[str, object]) -> None:
+    async def _send(self, message: dict[str, Any]) -> None:
         if self._out is not None:
+            # A replacement can happen while an earlier item in the same replay is draining.
+            if message.get("notice") and not self.store.notice_pending(message["id"], message["at"]):
+                return
             with suppress(ConnectionError):
                 self._out.write(json.dumps(message, ensure_ascii=False).encode() + b"\n")
                 await self._out.drain()
@@ -74,9 +81,12 @@ class Link:
             self._out.close()
         self._out = writer
         LOG.info("the computer is on")
-        for row in self.store.unheard():
-            await self._input(row)
         try:
+            self.store.share_notices()
+            for row in self.store.unheard():
+                if self._out is not writer:
+                    return
+                await self._input(row)
             while line := await reader.readline():
                 await self._heard(json.loads(line))
         except (ConnectionError, ValueError) as error:

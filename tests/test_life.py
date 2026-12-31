@@ -17,7 +17,7 @@ import pytest
 
 from genius import news
 from genius.clock import Clock, told
-from genius.store import Store
+from genius.store import Notice, Store
 from tests.test_connectors import MINE, Home, agenda, at_home, event
 from tests.test_genius import WORDS, http, rpc
 
@@ -399,8 +399,8 @@ def test_an_account_that_breaks_stops_nobody(tmp_path: Path, monkeypatch: pytest
     )
     programs = SimpleNamespace(data=tmp_path, copy=lambda c: tmp_path)
 
-    async def wake(text: str, facts: dict[str, str]) -> None:
-        told.append(text)
+    async def wake(notice: Notice, facts: dict[str, str]) -> None:
+        told.append(notice.text)
         store.keep(facts)
 
     async def life() -> None:

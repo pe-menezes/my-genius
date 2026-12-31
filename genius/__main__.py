@@ -28,7 +28,7 @@ from genius.programs import Programs
 from genius.rules import Rules
 from genius.settings import Settings
 from genius.sites import Sites
-from genius.store import Store
+from genius.store import Notice, Store
 from genius.telegram import Telegram
 from genius.tools import Tools
 from genius.window import Window
@@ -108,10 +108,10 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
         accounts.lend(clock.zone, model=person.get("model", ""))
         await link.reopen()
 
-    async def event(text: str, facts: dict[str, str] | None = None) -> None:
+    async def event(text: str | Notice, facts: dict[str, str] | None = None) -> None:
         await link.tell("event", text, facts=facts)
 
-    async def answered(text: str) -> None:
+    async def answered(text: str | Notice) -> None:
         await link.tell("answer", text)
 
     async def ring(text: str) -> None:
@@ -119,6 +119,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
         await link.tell("rang", text)  # or it would not know what they are talking about
 
     accounts = Accounts(rules, keys, programs, door, data, shared, page, moved)
+    await programs.recover(event)
     accounts.lend(clock.zone, model=person.get("model", ""))
     # The folder of the browser is of its two sides, and the assistant's computer never sees it.
     hand = Path(os.environ.get("GENIUS_WINDOW", str(data / "window")))
@@ -183,6 +184,7 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     data = Path(os.environ.get("GENIUS_DATA", "/data"))
     shared = Path(os.environ.get("GENIUS_SHARED", "/shared"))
+    (shared / "run/notices.json").unlink(missing_ok=True)  # first reconcile the sign-ins on disk
     store, told = Store(data / "genius.db"), False
     while True:
         words = tomllib.loads((HERE / "words/pt-BR.toml").read_text(encoding="utf-8"))

@@ -20,7 +20,7 @@ from genius.door import Door
 from genius.http import Refused
 from genius.programs import Programs
 from genius.rules import Connector
-from genius.store import Store
+from genius.store import Notice, Store
 
 LOG = logging.getLogger("news")
 SOON, EVERY = 30, 300  # seconds between two looks at what is already here, and at what is asked outside
@@ -124,9 +124,11 @@ async def run(door: Door, programs: Programs, wake: Callable[..., Awaitable[None
             key = programs.linked(connector) if connector.program else door.keys.named(connector.name)
             if not (hasattr(connector.code, "news") and key):
                 continue
+            source = f"link {connector.name}"
+            link = door.store.fact(source)
             lines, facts = await look(connector, door, str(programs.copy(connector)))
             if lines:
-                await wake("\n".join([connector.title, *lines]), facts)
+                await wake(Notice("\n".join([connector.title, *lines]), {source: link}), facts)
             else:
                 door.store.keep(facts)
         await sleep(SOON)

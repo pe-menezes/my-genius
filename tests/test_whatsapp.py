@@ -24,7 +24,7 @@ from genius.accounts import Accounts
 from genius.keys import Keys
 from genius.programs import Programs
 from genius.rules import Rules
-from genius.store import Store
+from genius.store import Notice, Store
 from tests.test_connectors import Home, at_home
 
 ROOT = Path(__file__).parent.parent
@@ -285,8 +285,9 @@ class Linking:
     async def changed(self) -> None:
         self.changes += 1
 
-    async def tell(self, text: str) -> None:
-        self.told.append(text)
+    async def tell(self, notice: Notice) -> None:
+        self.ours.store.hear("event", notice)
+        self.told.append(notice.text)
 
     def here(self) -> list[str]:
         """What there is of the account, in the service and at the computer."""
@@ -394,12 +395,14 @@ def test_taken_off_on_the_phone_it_is_over_here_too(linking: Linking) -> None:
         await asyncio.sleep(0.2)
         (told,) = linking.told  # once, and they know what became of it
         assert told.startswith("WhatsApp is no longer linked") and linking.changes == 2
+        assert [row["text"] for row in linking.ours.store.unheard()] == [told]
         linking.accounts.pair("whatsapp", "5511888888888")  # and the next phone begins with its own
         await linking.until(lambda: bool(linking.code()))
         (linking.home / "typed").touch()
         await linking.until(lambda: linking.ours.linked(linking.whatsapp) and "messages.db" in linking.here())
         await linking.until(lambda: len(said(copy)) == 3)
         assert set(said(copy)) == {"antiga"} and len(linking.told) == 1
+        assert not linking.ours.store.unheard()  # the phone in use now did not leave
 
     linking.run(life)
 

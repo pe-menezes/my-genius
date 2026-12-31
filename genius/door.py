@@ -45,7 +45,7 @@ from genius.rules import (
     value,
 )
 from genius.sites import Sites, site_of
-from genius.store import Store
+from genius.store import Notice, Store
 from genius.wall import copy, opening
 
 LOG = logging.getLogger("door")
@@ -87,16 +87,24 @@ SAID = {  # how a request ended, for the assistant
     "expired": "Nobody answered {about} in a day, so it was not done. If that account keeps drafts, put it "
     "there as one, and tell them where it is. This is what was on the card:\n{text}",
     "unseen": "The person never saw {about} ({text}), so it was not done.",
-    "restored": "The old card for {about} is no longer valid after a restore or upgrade. It may already "
-    "have gone out. Check the account before proposing anything again. Do not repeat it automatically. "
-    "Tell the person what you can verify. This is what was on the card:\n{text}",
+    "restored": "The card for {about} from before the restore or upgrade is no longer valid. Its outcome "
+    "is unknown. Do not repeat it. Ask the person to check the original account.",
 }
 
 Asked = dict[str, Any]  # one request, frozen: scheme, host, port, head, body, and what they saw of it
 Group = tuple[str, ...]  # account, sign-in, tool, title
 Show = Callable[[sqlite3.Row], Awaitable[int]]
 Mark = Callable[[sqlite3.Row], Coroutine[Any, Any, None]]
-Told = Callable[[str, bool], Awaitable[None]]  # and whether the person is there, with the finger on the card
+Told = Callable[[str | Notice, bool], Awaitable[None]]  # and whether the person is there, tapping the card
+
+
+def notice(asked: Asked, text: str) -> str | Notice:
+    """Use the link frozen in the request. By the time it ends a different one may be open."""
+    if "account" in asked:
+        return Notice(text, {f"link {asked['account']}": asked["link"]})
+    if "session" in asked:
+        return Notice(text, {f"session {site_of(asked['host'])}": asked["session"]})
+    return text
 
 
 async def outside(host: str, port: int) -> list[str]:
@@ -159,7 +167,7 @@ class Door:
         self.sites.changed = self._site_changed
 
     def _site_changed(self, site: str) -> None:
-        self.store.fact(f"session {site}", secrets.token_hex(16))
+        self.store.new_session(site)
         self._retire()
 
     def changed(self, name: str, looks: set[str]) -> None:
@@ -271,7 +279,8 @@ class Door:
             together = verdict.connector is not None and verdict.tool in verdict.connector.together
             held = self.store.twin(verdict.same) or self._hold(verdict, asked, together)
             if verdict.call is None:  # a program shows its own words in the place of ours
-                await self.told(UNSAID.format(id=held, where=f"{host}{path.split('?')[0]}"), False)
+                text = UNSAID.format(id=held, where=f"{host}{path.split('?')[0]}")
+                await self.told(notice(asked, text), False)
             writer.write(word(verdict.call, HELD.format(id=held) + MORE * together))
         elif verdict.call is not None:  # a free tool, and its account may still ask back
             look = verdict.connector and verdict.tool in self.rules.looks.get(verdict.connector.name, ())
@@ -504,7 +513,7 @@ class Door:
         self._retire()
         for row in self.store.cut():
             if row["state"] == "restored":
-                await self._end(row["id"], "restored", self._contents(row))
+                await self._end(row["id"], "restored")
             else:
                 await self._end(row["id"], "doubt" if row["state"] == "yes" else "unseen", FELL)
 
@@ -569,10 +578,14 @@ class Door:
         ):
             return
         row = self.store.ask_row(ask_id)
-        if how == "doubt" and text == FELL:
-            text += "\n" + self._contents(row)
         self._go(self.mark(row))
-        await self.told(SAID[how].format(about=f"request {ask_id} ({row['title']})", text=text), there)
+        if items := json.loads(row["request"]):  # all items on a card have the same link
+            if how == "doubt" and text == FELL:
+                text += "\n" + self._contents(row)
+            said = SAID[how].format(about=f"request {ask_id} ({row['title']})", text=text)
+            await self.told(notice(items[0], said), there)
+        else:  # a restored copy has no proof of which account was on the card
+            await self.told(SAID["restored"].format(about=f"request {ask_id}"), False)
         self.store.let_go(ask_id)
 
     def _go(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:

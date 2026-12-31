@@ -378,7 +378,12 @@ class Door:
         elif probe := connector.link.get("try"):
             method, address = probe.split(" ", 1)
             result = await self._glance(connector, method, address, {}, trial=key)
+            field = connector.link.get("try_field")
             if isinstance(result, dict) and result:
+                if result.keys() & {"error", "errors"} or result.get("isError"):
+                    raise ValueError("the account refused the key")
+                if field and not (isinstance(result.get(field), str) and result[field].strip()):
+                    raise ValueError("the account did not identify itself")
                 return set()
         raise ValueError("the account did not open")
 

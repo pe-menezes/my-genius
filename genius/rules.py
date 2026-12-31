@@ -322,11 +322,13 @@ def read_only(sent: bytes, data: bytes) -> set[str] | None:
     asked = parsed(sent) or {}
     reply = spoken(data, asked.get("id")) or {}
     result = reply.get("result")
-    if "error" in reply or not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+    if "error" in reply or not isinstance(result, dict) or result.get("isError"):
+        return None
+    if not isinstance(result.get("tools"), list):
         return None
     looks: set[str] = set()
     for tool in result["tools"]:
-        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"].strip():
             return None
         hint = tool.get("annotations")
         if isinstance(hint, dict) and hint.get("readOnlyHint") is True:

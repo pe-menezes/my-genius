@@ -86,7 +86,13 @@ def test_a_failed_sign_in_never_replaces_the_working_key_or_its_permissions(
         await sign_in(desk, monkeypatch, "first", "find")
         before = desk.keys.path.read_bytes()
         monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: token("second"))
-        for response in (http(b"{}", 401), rpc({"tools": []}, call=99), http(b'{"id":1,"error":{}}')):
+        for response in (
+            http(b"{}", 401),
+            rpc({"tools": []}, call=99),
+            http(b'{"id":1,"error":{}}'),
+            rpc({"tools": [], "isError": True}, call=1),
+            rpc({"tools": [{"name": ""}]}, call=1),
+        ):
             desk.world.answers = [response]
             state = begin(desk)
             assert "said=wrong" in await desk.see(f"/connectors/google/callback?state={state}&code=1")
@@ -94,6 +100,24 @@ def test_a_failed_sign_in_never_replaces_the_working_key_or_its_permissions(
             assert desk.door.rules.looks["gmail"] == {"find"}
             with pytest.raises(ValueError):
                 await desk.accounts.back_from(state, "code")
+
+    at_the_desk(tmp_path, life)
+
+
+def test_a_success_status_alone_is_not_proof_that_a_pasted_key_works(tmp_path: Path) -> None:
+    async def life(desk: Desk) -> None:
+        desk.world.answers = [http(b'{"login":"first"}')]
+        assert not await desk.accounts.key("github", "original")
+        before = desk.keys.path.read_bytes()
+        for body in (
+            b'{"message":"Bad credentials"}',
+            b'{"login":""}',
+            b'{"login":"x","error":"denied"}',
+            b'{"login":"x","isError":true}',
+        ):
+            desk.world.answers = [http(body)]
+            assert await desk.accounts.key("github", "replacement")
+            assert desk.keys.path.read_bytes() == before and desk.changes == 1
 
     at_the_desk(tmp_path, life)
 

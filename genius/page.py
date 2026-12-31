@@ -239,7 +239,8 @@ class Page:
         for row in went:
             connector = next((c for c in self.accounts.rules.connectors if c.name == row["keys"]), None)
             what = connector.titles.get(row["path"], row["path"]) if connector else row["path"]
-            lines.append((row["at"], connector.title if connector else row["keys"], t["by_itself"], what))
+            how = t[f"automatic_{row['outcome']}"]
+            lines.append((row["at"], connector.title if connector else row["keys"], how, what))
         rows = "".join(
             f"<li><time>{e(clock.told(at, '%d/%m %H:%M'))}</time><div><b>{e(title)}</b><span>{e(how)}</span>"
             f"<p>{e(facts)}</p></div></li>"

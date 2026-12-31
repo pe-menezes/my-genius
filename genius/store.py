@@ -235,25 +235,32 @@ class Store:
         self.db.execute("DELETE FROM owed WHERE id=?", (owed_id,))
 
     # The log never keeps a body, a query string or a key, only where it went and what was decided.
-    def log(self, host: str, method: str, path: str, what: str, status: int | None, keys: list[str]) -> None:
-        self.db.execute(
-            "INSERT INTO door VALUES(?,?,?,?,?,?,?)",
+    def log(self, host: str, method: str, path: str, what: str, status: int | None, keys: list[str]) -> int:
+        row = self.db.execute(
+            "INSERT INTO door(at,host,method,path,what,status,keys) VALUES(?,?,?,?,?,?,?)",
             (time.time(), host, method, path.split("?")[0][:200], what, status, ",".join(keys)),
         )
+        assert row.lastrowid is not None
+        return row.lastrowid
+
+    def result(self, entry: int, status: int | None, outcome: str) -> None:
+        self.db.execute("UPDATE door SET status=?, outcome=? WHERE rowid=?", (status, outcome, entry))
 
     def record(self, since: float) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
         """What was asked of them on a card, and what went out by itself with the key of an account."""
         asked = "SELECT made,title,facts,state,settled FROM asks WHERE made>? ORDER BY made"
-        went = (
-            "SELECT at,host,method,path,status,keys FROM door WHERE at>? AND what='passed' AND keys NOT IN "
-        )
-        went += "('','model') AND method NOT IN ('GET','HEAD','OPTIONS') ORDER BY at"
+        # A legacy HTTP 200 or an attempt interrupted before the answer proves no success.
+        went = """SELECT at,host,method,path,status,keys,
+                  coalesce(outcome, CASE WHEN status BETWEEN 400 AND 499
+                                         THEN 'failed' ELSE 'doubt' END) AS outcome
+                  FROM door WHERE at>? AND what='passed' AND keys NOT IN ('','model')
+                  AND method NOT IN ('GET','HEAD','OPTIONS') ORDER BY at"""
         return self.db.execute(asked, (since,)).fetchall(), self.db.execute(went, (since,)).fetchall()
 
     def wrote(self, name: str, since: float) -> bool:
         """Whether something went out with this key: by itself, or after a yes."""
         find = "SELECT 1 FROM door WHERE at>? AND keys=? AND what IN ('passed','sent after the ok') "
-        find += "AND method NOT IN ('GET','HEAD','OPTIONS','POST') LIMIT 1"
+        find += "AND outcome='done' AND method NOT IN ('GET','HEAD','OPTIONS') LIMIT 1"
         return self.db.execute(find, (since, name)).fetchone() is not None
 
     def tidy(self, older_than: float) -> None:

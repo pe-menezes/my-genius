@@ -450,7 +450,7 @@ class Rules:
     ) -> Outcome:
         """What an answer means. Only the account saying so, about this very call, makes something done."""
         text, asked = data.decode("utf-8", "replace"), parsed(sent)
-        if status >= 500:
+        if status >= 500 or status == 202 or status < 200:
             return Outcome("doubt", f"it answered {status}")
         if status >= 300:
             return Outcome("failed", f"{status} {text}")
@@ -463,19 +463,29 @@ class Rules:
                 return Outcome("doubt", f"what came does not say that it was done: {text}")
             return Outcome("done", text)
         message = spoken(data, asked.get("id")) or {}
-        if error := message.get("error"):
+        if "error" in message:
+            error = message["error"]
             return Outcome("failed", str(error.get("message", error) if isinstance(error, dict) else error))
         if not isinstance(result := message.get("result"), dict):
             return Outcome("doubt", f"what came does not answer this call: {text}")
-        content = [block for block in result.get("content") or [] if isinstance(block, dict)]
-        words = "\n".join(str(block["text"]) for block in content if "text" in block)
+        content = result.get("content", [])
+        words = ""
+        if isinstance(content, list):
+            words = "\n".join(
+                str(block["text"]) for block in content if isinstance(block, dict) and "text" in block
+            )
+        if result.get("isError") is True:
+            return Outcome("failed", words or "the account refused the tool call")
+        if result.get("isError", False) is not False:
+            return Outcome("doubt", "the account returned an invalid error flag")
         if result.get("resultType", "complete") != "complete" or "inputRequests" in result:
             question = self._question(host, asked, result, card)
             about = f"{question.title} {question.text}" if question else json.dumps(result)
             return Outcome("asked", about, question)
-        if not result.keys() & {"content", "structuredContent"}:
-            return Outcome("doubt", f"what came does not say what happened: {text}")
-        return Outcome("failed" if result.get("isError") else "done", words or json.dumps(result))
+        structured = result.get("structuredContent")
+        if not words and not (isinstance(structured, dict) and structured):
+            return Outcome("doubt", "what came does not say what happened")
+        return Outcome("done", words or json.dumps(structured))
 
     def _question(
         self, host: str, asked: dict[str, Any], result: dict[str, Any], card: str

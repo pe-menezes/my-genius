@@ -281,7 +281,7 @@ class Tools:
             for row in asked
         ]
         lines += [
-            (row["at"], f"by itself, answered {row['status']}: {row['keys']}, {row['method']} {row['path']}")
+            (row["at"], f"by itself, {row['outcome']}: {row['keys']}, {row['method']} {row['path']}")
             for row in went
         ]
         return [(self.clock.told(at), text) for at, text in sorted(lines)]

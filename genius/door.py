@@ -80,7 +80,7 @@ DOUBT = (
 SAID = {  # how a request ended, for the assistant
     "done": "The person said yes to {about}, and it is done. The answer was: {text}",
     "failed": "The person said yes to {about}, but it was not done. The answer was: {text}",
-    "part": "The person said yes to {about}, and only part of it was done. {text}",
+    "part": "The person said yes to {about}, and the items had different outcomes. {text}",
     "asked": "The person said yes to {about}, but it was not done, because the account asked back: {text}",
     "doubt": "The person said yes to {about}, and " + DOUBT,
     "no": "The person said no to {about}. Do not try another way.",
@@ -133,6 +133,7 @@ class Answer:
     status: int
     data: bytes
     means: Outcome
+    entry: int
 
 
 class Door:
@@ -299,6 +300,9 @@ class Door:
                     looks.update(self.rules.looks.get(name, set()))
                 self._learn(name, looks)
             writer.write(answer.raw)
+        elif verdict.connector and method not in LOOKS and " " in verdict.tool:
+            # A connector can require evidence in the body even for a permitted write.
+            writer.write((await self._fetch(asked, "passed")).raw)
         elif site and not given.keys() & {b"upgrade"} and b"event-stream" not in given.get(b"accept", b""):
             try:
                 writer.write((await self._fetch(asked, "looked")).raw)
@@ -606,15 +610,17 @@ class Door:
         question = answer.means.question
         if question and (free or question.covered):
             again = asked | {"body": question.body.decode("latin1")}
-            answer = await self._fetch(again, "answered its question", card)
+            answer = await self._fetch(again, what, card, entry=answer.entry)
         return answer
 
-    async def _fetch(self, asked: Asked, what: str, card: str = "", *, trial: Key | None = None) -> Answer:
+    async def _fetch(
+        self, asked: Asked, what: str, card: str = "", *, trial: Key | None = None, entry: int | None = None
+    ) -> Answer:
         """One request and its whole answer. Refused means that it never left."""
         head, body, host = asked["head"].encode("latin1"), asked["body"].encode("latin1"), asked["host"]
         method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
         head = b"\r\n".join([*without(head, {b"accept-encoding"}), b"Accept-Encoding: identity"])
-        up, out, used = await self._open(asked, head, body, False, trial)
+        up, out, entry = await self._open(asked, head, body, what, trial=trial, entry=entry)
         data, site = b"", asked.get("site", "")
         try:
             async with asyncio.timeout(SLOW):
@@ -629,7 +635,6 @@ class Door:
             raise ConnectionError(no.text) from None
         finally:
             out.close()
-        self.store.log(host, *self._named(asked), what, status, used)
         if not self._current(asked):  # already sent, so it is too late to say that nothing happened
             raise ConnectionError(RELINKED)
         if b"gzip" in got.get(b"content-encoding", b""):  # nobody asked for it
@@ -642,9 +647,12 @@ class Door:
         if data or not bare(method, status):
             lines.append(b"Content-Length: %d" % len(data))
         raw = self.keys.hide(b"\r\n".join([*lines, b"Connection: close"])) + b"\r\n\r\n" + data
-        if not any(on(host, connector.hosts) for connector in self.rules.connectors):
-            return Answer(raw, status, data, self.sites.outcome(status, fields(top), data))
-        return Answer(raw, status, data, self.rules.outcome(host, body, status, data, (method, path), card))
+        if any(on(host, connector.hosts) for connector in self.rules.connectors):
+            means = self.rules.outcome(host, body, status, data, (method, path), card)
+        else:
+            means = self.sites.outcome(status, fields(top), data)
+        self.store.result(entry, status, means.how)
+        return Answer(raw, status, data, means, entry)
 
     async def _dial(
         self, scheme: str, host: str, port: int
@@ -669,8 +677,16 @@ class Door:
         raise last
 
     async def _open(
-        self, asked: Asked, head: bytes, body: bytes, upgrade: bool, trial: Key | None = None
-    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, list[str]]:
+        self,
+        asked: Asked,
+        head: bytes,
+        body: bytes,
+        what: str,
+        *,
+        upgrade: bool = False,
+        trial: Key | None = None,
+        entry: int | None = None,
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, int]:
         host = asked["host"]
         if not trial and self.keys.stale(host):
             async with self._renewing:
@@ -701,9 +717,19 @@ class Door:
         if not self._current(asked):  # no await between this check and the write
             writer.close()
             raise Refused(409, RELINKED)
-        writer.write(b"\r\n".join(lines) + b"\r\n\r\n" + body)
-        await writer.drain()
-        return reader, writer, used
+        # Record the attempt before the first byte. A follow-up to the account's question
+        # belongs to the same operation and still needs an answer of its own.
+        try:
+            if entry is None:
+                entry = self.store.log(host, *self._named(asked), what, None, used)
+            else:
+                self.store.result(entry, None, "doubt")
+            writer.write(b"\r\n".join(lines) + b"\r\n\r\n" + body)
+            await writer.drain()
+        except BaseException:
+            writer.close()
+            raise
+        return reader, writer, entry
 
     async def _send(
         self,
@@ -715,9 +741,8 @@ class Door:
         given: dict[bytes, bytes],
     ) -> None:
         host, site = asked["host"], asked.get("site", "")
-        method, path, _ = head.split(b"\r\n", 1)[0].decode("latin1").split(" ", 2)
         upgrade = given.get(b"upgrade", b"").lower() == b"websocket"
-        up, out, used = await self._open(asked, head, body, upgrade)
+        up, out, entry = await self._open(asked, head, body, "passed", upgrade=upgrade)
         try:
             top = await read_head(up)
             if top is None:
@@ -725,7 +750,8 @@ class Door:
             if not self._current(asked):
                 raise ConnectionError(RELINKED)
             status = int(top.split(b" ", 2)[1])
-            self.store.log(host, method, path, "passed", status, used)
+            # There is no interpreted result for a stream.
+            self.store.result(entry, status, "failed" if 400 <= status < 500 else "doubt")
             keep = without(self.sites.jar(site, host, top) if site else top, {b"connection", b"alt-svc"})
             keep.append(b"Connection: Upgrade" if status == 101 else b"Connection: close")
             writer.write(self.keys.hide(b"\r\n".join(keep)) + b"\r\n\r\n")

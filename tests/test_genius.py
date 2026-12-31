@@ -499,12 +499,13 @@ class House:
         number = next(i for i, (_, sent) in enumerate(self.chat.sent, 1) if sent is message)
         data = message["reply_markup"]["inline_keyboard"][0][said == "no"]["callback_data"]
         tap = {"id": "1", "from": {"id": who}, "data": data, "message": {"message_id": number}}
-        await self.chat._update([{"update_id": 1, "callback_query": tap}], self.nobody, self.door.decide)
+        await self.chat._update(
+            [{"update_id": 1, "callback_query": tap}], self.nobody, self.door.approvals.decide
+        )
         await self.quiet()
 
     async def quiet(self) -> None:
-        while self.door._going:
-            await asyncio.sleep(0.01)
+        await self.door.approvals.drain()
 
     async def nobody(self, *what: str) -> None: ...
 
@@ -699,12 +700,14 @@ def test_a_request_taken_back_does_not_go(
             raise OSError("no connection")
 
         house.chat.breaks = blink
-        assert "will not be done" in await house.door.withdraw(1)
+        assert "will not be done" in await house.door.approvals.withdraw(1)
         await house.quiet()
         assert house.chat.ends() == ["withdrawn"]
         await house.tap("yes")
         assert house.world.got == [] and set(house.chat.ends()) == {"withdrawn"}
-        assert "Too late" in await house.door.withdraw(1) and "no request 9" in await house.door.withdraw(9)
+        assert "Too late" in await house.door.approvals.withdraw(
+            1
+        ) and "no request 9" in await house.door.approvals.withdraw(9)
         await house.ask(ANA | {"body": "Outra."})
         await house.door.expire(-1)
         await house.tap("yes")
@@ -732,13 +735,13 @@ def test_a_fall_in_the_middle_is_told_and_nothing_is_repeated(tmp_path: Path, ru
             assert "Held" in await house.ask({"body": body}) and house.store.twin("") is None
             house.store.db.execute("UPDATE asks SET card=NULL WHERE id=2 AND id=?", (number,))
         house.store.settle(1, "yes")  # it fell right after the yes of the first, and before the second card
-        await house.door.recover()
+        await house.door.approvals.recover()
         assert "it may be done or not" in house.told[0] and "never saw request 2" in house.told[1]
         assert house.world.got == [] and [house.store.ask_row(n)["state"] for n in (1, 2)] == [
             "doubt",
             "unseen",
         ]
-        await house.door.recover()
+        await house.door.approvals.recover()
         assert len(house.told) == 2 and house.there == [False, False]
 
     live(tmp_path, rules, life)
@@ -836,13 +839,13 @@ def test_a_tap_only_counts_on_its_own_message_even_after_a_restart(tmp_path: Pat
     async def life(house: House) -> None:
         await house.ask()
         row = house.store.ask_row(1)
-        assert not await house.door.decide(1, row["mark"], row["card"] + 1, True)
+        assert not await house.door.approvals.decide(1, row["mark"], row["card"] + 1, True)
         assert house.store.ask_row(1)["card"] == row["card"]
         house.store.db.close()
         after = House(tmp_path, rules)
         after.world, after.chat.sent = house.world, house.chat.sent.copy()
         await after.open()
-        await after.door.recover()
+        await after.door.approvals.recover()
         await asyncio.gather(after.tap("yes"), after.tap("yes"))
         assert len(after.world.got) == 1 and after.store.ask_row(1)["state"] == "done"
 
@@ -878,7 +881,7 @@ def test_a_fast_tap_waits_for_the_message_number(
 def test_a_group_keeps_each_body_with_its_own_item(
     tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("genius.door.GATHER", 0.1)
+    monkeypatch.setattr("genius.approvals.GATHER", 0.1)
     rules.connectors[0] = replace(rules.connectors[0], together=frozenset({"send_message"}))
 
     async def life(house: House) -> None:
@@ -903,12 +906,12 @@ def test_a_group_keeps_each_body_with_its_own_item(
 def test_a_withdrawn_group_cannot_receive_the_next_item(
     tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("genius.door.GATHER", 0.1)
+    monkeypatch.setattr("genius.approvals.GATHER", 0.1)
     rules.connectors[0] = replace(rules.connectors[0], together=frozenset({"send_message"}))
 
     async def life(house: House) -> None:
         await house.post("mail.test", call("send_message", ANA))
-        await house.door.withdraw(1)
+        await house.door.approvals.withdraw(1)
         assert "request 2" in await house.ask({"to": "bob@example.org", "body": "Second"})
         assert house.store.ask_row(1)["request"] == "[]" and len(house.chat.cards()) == 1
         await house.tap("yes")
@@ -920,7 +923,7 @@ def test_a_withdrawn_group_cannot_receive_the_next_item(
 def test_one_item_in_a_group_cannot_answer_a_question_about_another(
     tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("genius.door.GATHER", 0.1)
+    monkeypatch.setattr("genius.approvals.GATHER", 0.1)
     rules.connectors[0] = replace(rules.connectors[0], together=frozenset({"trash"}))
 
     async def life(house: House) -> None:
@@ -944,7 +947,7 @@ def test_long_card_parts_keep_every_character_including_indents() -> None:
 def test_a_group_preserves_the_warning_about_its_first_item(
     tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("genius.door.GATHER", 0.1)
+    monkeypatch.setattr("genius.approvals.GATHER", 0.1)
     rules.connectors[0] = replace(rules.connectors[0], together=frozenset({"send_message"}), who=("to",))
 
     async def life(house: House) -> None:

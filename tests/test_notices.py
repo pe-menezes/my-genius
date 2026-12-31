@@ -57,7 +57,7 @@ def test_the_queue_uses_the_link_on_disk_at_restart(
         desk.store.db.close()
 
         back = Desk(tmp_path)
-        await back.door.recover()
+        await back.door.approvals.recover()
         socket = back.short / "assistant"
         async with await connected(back).serve(socket):
             reader, writer = await asyncio.open_unix_connection(socket)
@@ -125,13 +125,13 @@ def test_an_expiry_keeps_the_link_on_the_card_even_if_it_ended_before_the_notice
         connected(desk)
         await write(desk, await sign_in(desk, monkeypatch, "first"))
         await desk.quiet()
-        end = desk.door._end
+        end = desk.door.approvals._end
 
         async def delayed(*args: Any) -> None:
             await sign_in(desk, monkeypatch, "second")
             await end(*args)
 
-        monkeypatch.setattr(desk.door, "_end", delayed)
+        monkeypatch.setattr(desk.door.approvals, "_end", delayed)
         await desk.door.expire(0)
         await desk.quiet()
         assert desk.store.ask_row(1)["state"] == "expired"
@@ -331,10 +331,10 @@ def test_the_result_is_in_the_queue_before_the_socket_is_used(
         with monkeypatch.context() as closing:
             closing.setattr(desk.door, "told", cut)
             with pytest.raises(ConnectionError):
-                await desk.door._do(1)
+                await desk.door.approvals._do(1)
         await desk.quiet()
-        await desk.door.recover()
-        await desk.door.recover()
+        await desk.door.approvals.recover()
+        await desk.door.approvals.recover()
         assert len(desk.world.got) == requests + 1
         result = desk.store.ask_row(1)
         assert result["state"] == "done" and result["request"] == "[]" and result["text"] == ""
@@ -361,7 +361,7 @@ def test_recovery_finishes_a_card_left_before_its_notice(
         assert desk.store.settle(1, outcome)
         requests = len(desk.world.got)
         for _ in range(2):
-            await desk.door.recover()
+            await desk.door.approvals.recover()
         await desk.quiet()
         assert len(desk.world.got) == requests
         assert desk.store.ask_row(1)["state"] == outcome

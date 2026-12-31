@@ -13,8 +13,8 @@ from typing import Any
 
 from genius import news
 from genius.accounts import Accounts
+from genius.approvals import Approvals
 from genius.clock import Clock
-from genius.door import Door
 from genius.http import answer, fields, read_body, read_head
 from genius.link import Link
 from genius.programs import Programs
@@ -143,7 +143,7 @@ class Tools:
         self,
         clock: Clock,
         files: Path,
-        door: Door,
+        approvals: Approvals,
         link: Link,
         moved: Callable[[], Awaitable[None]],
         programs: Programs,
@@ -152,7 +152,7 @@ class Tools:
         settings: Settings,
     ) -> None:
         self.clock, self.store, self.files = clock, clock.store, files.resolve()
-        self.door, self.link, self.moved, self.programs = door, link, moved, programs
+        self.approvals, self.link, self.moved, self.programs = approvals, link, moved, programs
         self.window, self.accounts, self.settings = window, accounts, settings
 
     async def serve(self, path: Path) -> asyncio.Server:
@@ -217,7 +217,7 @@ class Tools:
             await self.moved()
             return told
         if name == "withdraw":
-            return await self.door.withdraw(int(given["request"]))
+            return await self.approvals.withdraw(int(given["request"]))
         if name == "record":
             lines = self.record(int(given.get("days") or 1))
             return "\n".join(f"{at} {text}" for at, text in lines) or "Nothing went out."

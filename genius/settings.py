@@ -11,7 +11,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from genius.door import Door
+from genius.approvals import Approvals
 from genius.rules import Verdict
 from genius.store import Store
 
@@ -30,11 +30,17 @@ class Settings:
         person: dict[str, Any],
         words: dict[str, Any],
         store: Store,
-        door: Door,
+        approvals: Approvals,
         moved: Callable[[], Awaitable[None]],
     ) -> None:
-        self.person, self.words, self.store, self.door, self.moved = person, words, store, door, moved
-        door.own = self.do
+        self.person, self.words, self.store, self.approvals, self.moved = (
+            person,
+            words,
+            store,
+            approvals,
+            moved,
+        )
+        approvals.own = self.do
 
     @property
     def may(self) -> dict[str, list[Any]]:
@@ -52,7 +58,7 @@ class Settings:
             raise ValueError(f"{name} may only be one of these: {self.may.get(name)}")
         facts = self.words[f"setting_{name}"].format(before=said(self.now()[name]), after=said(value))
         verdict = Verdict("ask", self.words["settings"], facts, same=json.dumps(["settings", name, value]))
-        return self.door.hold_own(verdict, {name: value})
+        return self.approvals.hold_own(verdict, {name: value})
 
     async def do(self, change: dict[str, Any]) -> str:
         kept = json.loads(self.store.fact("settings") or "{}") | change

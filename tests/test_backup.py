@@ -149,13 +149,13 @@ def test_a_restored_copy_cannot_approve_again(home: Path, real: bool) -> None:
         await other.open()
         assert other.store.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert other.store.fact("news whatsapp") == "123"
-        await other.door.recover()
+        await other.door.approvals.recover()
         await other.tap("yes", card=0)
         await other.tap("yes", card=1)
         assert len(other.world.got) == 1
         assert [other.store.ask_row(n)["state"] for n in (1, 2)] == ["restored", "doubt"]
         assert not other.store.waiting() and not other.store.cut()
-        await other.door.recover()
+        await other.door.approvals.recover()
         assert len(other.told) == 2 and all("before" in text for text in other.told)
         assert all("example.com" not in text and "example.org" not in text for text in other.told)
         await other.ask({"to": "new@example.org"})

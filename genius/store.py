@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from genius.schema import migrate
 
@@ -118,6 +118,16 @@ class Store:
             (state, time.time(), ask_id, *only_from),
         )
         return done.rowcount == 1
+
+    def dismiss(self, ask_id: int, state: Literal["changed", "withdrawn"]) -> sqlite3.Row | None:
+        """The Telegram edit can use this snapshot. No frozen body survives the dismissal."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self.settle(ask_id, state):
+                return None
+            card = self.ask_row(ask_id)
+            self.let_go(ask_id)
+            return card
 
     def expire(self, older_than: float) -> list[sqlite3.Row]:
         now = time.time()

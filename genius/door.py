@@ -15,17 +15,16 @@ import gzip
 import ipaddress
 import json
 import logging
-import secrets
 import sqlite3
 import ssl
-import time
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from genius.approvals import DAY, DOUBT, RELINKED, Approvals, Asked, Mark, Show, Told, notice, request_name
 from genius.ca import Authority
 from genius.http import HEAD, Refused, answer, bare, fields, read_body, read_head, without
 from genius.keys import Key, Keys, Leak
@@ -37,25 +36,19 @@ from genius.rules import (
     ReadError,
     Rules,
     Verdict,
-    addresses,
-    fact,
     on,
     parsed,
-    plain,
     read_only,
     value,
 )
 from genius.sites import Sites, site_of
-from genius.store import Notice, Store
+from genius.store import Store
 from genius.wall import copy, opening
 
 LOG = logging.getLogger("door")
 OURS = {b"proxy-connection", b"proxy-authorization", b"connection", b"keep-alive", b"expect"}
 SIZED = {b"content-length", b"transfer-encoding"}
 SLOW, DIAL, GLANCE = 300, 8, 20  # seconds: a whole answer, one connection, a look at an account for a card
-HOUR, DAY, FELL = 3600, 24 * 3600, "this service fell"
-GATHER = 1.5  # seconds with no other like it, and a card for many of them is complete
-RELINKED = "the account changed. Check the new account before asking again"
 MCP = "2026-07-28"
 SPEAKS = {
     "io.modelcontextprotocol/protocolVersion": MCP,
@@ -74,38 +67,6 @@ CHANGED = (
     "it is not as it was when they saw it, so nothing was done. Now it is like this: {facts}\n"
     "Look at it again before you ask again, and tell them what changed."
 )
-DOUBT = (
-    "it may be done or not: {text}\nLook there before you say that it is, and before you try again. Tell "
-    "them what you found, and if you cannot tell, say so."
-)
-SAID = {  # how a request ended, for the assistant
-    "done": "The person said yes to {about}, and it is done. The answer was: {text}",
-    "failed": "The person said yes to {about}, but it was not done. The answer was: {text}",
-    "part": "The person said yes to {about}, and the items had different outcomes. {text}",
-    "asked": "The person said yes to {about}, but it was not done, because the account asked back: {text}",
-    "doubt": "The person said yes to {about}, and " + DOUBT,
-    "no": "The person said no to {about}. Do not try another way.",
-    "expired": "Nobody answered {about} in a day, so it was not done. If that account keeps drafts, put it "
-    "there as one, and tell them where it is. This is what was on the card:\n{text}",
-    "unseen": "The person never saw {about} ({text}), so it was not done.",
-    "restored": "The card for {about} from before the restore or upgrade is no longer valid. Its outcome "
-    "is unknown. Do not repeat it. Ask the person to check the original account.",
-}
-
-Asked = dict[str, Any]  # one request, frozen: scheme, host, port, head, body, and what they saw of it
-Group = tuple[str, ...]  # account, sign-in, tool, title
-Show = Callable[[sqlite3.Row], Awaitable[int]]
-Mark = Callable[[sqlite3.Row], Coroutine[Any, Any, None]]
-Told = Callable[[sqlite3.Row, bool], Awaitable[None]]  # forward a committed input to the computer
-
-
-def notice(asked: Asked, text: str) -> str | Notice:
-    """Use the link frozen in the request. By the time it ends a different one may be open."""
-    if "account" in asked:
-        return Notice(text, {f"link {asked['account']}": asked["link"]})
-    if "session" in asked:
-        return Notice(text, {f"session {site_of(asked['host'])}": asked["session"]})
-    return text
 
 
 async def outside(host: str, port: int) -> list[str]:
@@ -153,7 +114,8 @@ class Door:
         reroute: dict[str, str] | None = None,
     ) -> None:
         self.authority, self.keys, self.rules, self.sites, self.store = authority, keys, rules, sites, store
-        self.show, self.mark, self.told, self.zone = show, mark, told, zone
+        self.told, self.zone = told, zone
+        self.approvals = Approvals(store, show, mark, self._notify, self._current, self._execute)
         self.reroute = reroute or {}  # tests only: host -> http://address
         for connector in rules.connectors:
             if not connector.program:
@@ -161,23 +123,20 @@ class Door:
         self.rules.looks = {
             c.name: set(json.loads(store.fact(f"looks {c.name}") or "[]")) for c in rules.connectors
         }
-        self.own: Callable[[dict[str, Any]], Awaitable[str]] | None = None  # to change something of ours
-        self._going: set[asyncio.Task[None]] = set()
-        self._filling: dict[Group, tuple[int, asyncio.Task[None]]] = {}  # card number and timer only
         self._warned: set[str] = set()
         self._renewing = asyncio.Lock()
         self.sites.changed = self._site_changed
 
     def _site_changed(self, site: str) -> None:
         self.store.new_session(site)
-        self._retire()
+        self.approvals.retire()
 
     def changed(self, name: str, looks: set[str]) -> None:
         """A sign-in or a removal, never a routine refresh."""
         self.store.bind(name, self.keys.link(name))
         self._learn(name, looks)
         self._warned.clear()
-        self._retire()
+        self.approvals.retire()
 
     def _current(self, asked: Asked) -> bool:
         if "account" in asked:
@@ -186,13 +145,12 @@ class Door:
             return self.store.fact(f"session {site_of(asked['host'])}") == asked.get("session")
         return True
 
-    def _retire(self) -> None:
-        for row in self.store.waiting():
-            if all(self._current(item) for item in json.loads(row["request"])):
-                continue
-            if self.store.settle(row["id"], "changed"):
-                self._go(self.mark(self.store.ask_row(row["id"])))
-                self.store.let_go(row["id"])
+    async def _notify(self, row: sqlite3.Row) -> None:
+        await self.told(row, row["origin"] == "answer")
+
+    async def expire(self, older_than: float = DAY) -> None:
+        self.approvals.retire()
+        await self.approvals.expire(older_than)
 
     async def serve(self, path: Path) -> asyncio.Server:
         return await opening(path, self._client, HEAD)
@@ -271,7 +229,7 @@ class Door:
         if not self._current(asked):
             raise Refused(409, RELINKED)
         if verdict.act == "deny":
-            self.store.log(host, *self._named(asked), "denied", None, [])
+            self.store.log(host, *request_name(asked), "denied", None, [])
             writer.write(word(verdict.call, f"Not allowed: {verdict.title}. {verdict.facts}".strip()))
         elif verdict.warn and verdict.same not in self._warned:
             self._warned.add(verdict.same)
@@ -279,11 +237,11 @@ class Door:
         elif verdict.act == "ask":
             # The very same thing asked twice is one request.
             together = verdict.connector is not None and verdict.tool in verdict.connector.together
-            held = self.store.twin(verdict.same) or self._hold(verdict, asked, together)
+            held = self.approvals.hold(verdict, asked, together)
             if verdict.call is None:  # a program shows its own words in the place of ours
                 text = UNSAID.format(id=held, where=f"{host}{path.split('?')[0]}")
                 if queued := self.store.hear("event", notice(asked, text)):
-                    await self.told(queued, False)
+                    await self._notify(queued)
             writer.write(word(verdict.call, HELD.format(id=held) + MORE * together))
         elif verdict.call is not None:  # a free tool, and its account may still ask back
             look = verdict.read
@@ -317,14 +275,6 @@ class Door:
         if verdict.connector is None:
             return verdict
         return await self.rules.look(verdict, self.ask(verdict.connector), self.zone())
-
-    @staticmethod
-    def _named(asked: Asked) -> tuple[str, str]:
-        """What it is, for the record: a tool by its name, and anything else by its address."""
-        if asked.get("tool"):
-            return "call", asked["tool"]
-        method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
-        return method, path
 
     def ask(self, connector: Connector) -> Read:
         """How the code of a connector looks at its own account, with its own key. Never for the computer."""
@@ -402,150 +352,8 @@ class Door:
                 return set()
         raise ValueError("the account did not open")
 
-    # What waits for the person
-    def hold_own(self, verdict: Verdict, change: dict[str, Any]) -> int:
-        """Something of ours that also waits for their yes."""
-        asked: Asked = {"own": change, "host": "genius", "tool": "settings"}
-        return self.store.twin(verdict.same) or self._hold(verdict, asked)
-
-    def _hold(self, verdict: Verdict, asked: Asked, together: bool = False) -> int:
-        item = asked | {
-            "facts": verdict.facts,
-            "seen": verdict.seen,
-            "names": verdict.names,
-            "also": verdict.also,
-        }
-        group = (asked["account"], asked["link"], verdict.tool, verdict.title) if together else ()
-        whom, ask_id = self._whom(verdict), None
-        if group:
-            item |= {"title": verdict.title, "text": verdict.text}
-            if pending := self._filling.pop(group, None):
-                before, timer = pending
-                timer.cancel()
-                if self._append(before, verdict, item, whom):
-                    ask_id = before
-        if ask_id is None:
-            ask_id = self.store.ask(verdict.title, verdict.facts, verdict.text, [item], verdict.same, whom)
-        self._follow(ask_id, verdict)
-        showing = self._go(self._show(ask_id, group))
-        if group:
-            self._filling[group] = (ask_id, showing)
-        self.store.log(asked["host"], *self._named(asked), f"waiting for the ok {ask_id}", None, [])
-        return ask_id
-
-    def _append(self, ask_id: int, verdict: Verdict, item: Asked, whom: str) -> bool:
-        row = self.store.ask_row(ask_id)
-        items = [*json.loads(row["request"]), item]
-        title = f"{verdict.title} ({len(items)})"
-        facts = "\n".join(f"{n}. {fact('', one['facts'])}" for n, one in enumerate(items, 1))
-        texts = [f"{n}. {fact('', one['text'])}" for n, one in enumerate(items, 1) if one["text"]]
-        same = f"{row['same']} {verdict.same}"
-        people = " ".join(sorted(set(row["whom"].split() + whom.split())))
-        return self.store.widen(ask_id, title, facts, "\n\n".join(texts), items, same, people)
-
-    @staticmethod
-    def _whom(verdict: Verdict) -> str:
-        who = verdict.connector.who if verdict.connector else ()
-        return " ".join(sorted(addresses("\n".join(plain(verdict.given.get(place, "")) for place in who))))
-
-    def _follow(self, ask_id: int, verdict: Verdict) -> None:
-        """Whether the same was already done, or something reached the same people a moment ago: after a fall
-        the assistant may write it again in other words."""
-        people = set(self._whom(verdict).split())
-        for row in self.store.gone():
-            if again := bool(verdict.same) and verdict.same in row["same"]:
-                return self.store.followed(ask_id, row["id"], again)
-            if people & set(row["whom"].split()) and time.time() - row["settled"] < HOUR:
-                self.store.followed(ask_id, row["id"], False)
-        return None
-
-    async def _show(self, ask_id: int, group: Group) -> None:
-        if group:
-            await asyncio.sleep(GATHER)
-            del self._filling[group]  # frozen before the first part goes out
-        if self.store.ask_row(ask_id)["state"] != "waiting":
-            return
-        try:
-            self.store.shown(ask_id, await self.show(self.store.ask_row(ask_id)))
-        except (OSError, ValueError) as error:
-            await self._end(ask_id, "unseen", str(error))
-            return
-        if (row := self.store.ask_row(ask_id))["state"] != "waiting":  # they were faster than us
-            await self.mark(row)
-
-    async def decide(self, ask_id: int, mark: str, card: int, yes: bool) -> bool:
-        """The tap. It is good once, and only for the request that was on that card."""
-        row = self.store.decide(ask_id, mark, card, yes, DAY)
-        if row is None:
-            row = self.store.find(ask_id)
-            if (
-                row is None
-                or row["card"] != card
-                or not mark
-                or not secrets.compare_digest(row["mark"].encode(), mark.encode())
-            ):
-                return False
-            if row["state"] != "yes":  # otherwise the real outcome is on the way
-                self._go(self.mark(row))
-        elif row["state"] == "expired":
-            self._go(self._end(ask_id, "expired", self._contents(row)))
-        elif row["state"] == "yes":
-            self._go(self._do(ask_id))
-        else:
-            self._go(self._end(ask_id, "no"))
-        return True
-
-    async def withdraw(self, ask_id: int) -> str:
-        """The person gave up, or it will be asked again with a change."""
-        row = self.store.find(ask_id)
-        if row is None:
-            return f"There is no request {ask_id}."
-        if not self.store.settle(ask_id, "withdrawn"):
-            return f"Too late: request {ask_id} had already ended, and it ended as: {row['state']}."
-        self._go(self.mark(self.store.ask_row(ask_id)))
-        self.store.let_go(ask_id)
-        return f"Request {ask_id} is withdrawn, and it will not be done."
-
-    @staticmethod
-    def _contents(row: sqlite3.Row) -> str:
-        return f"{row['facts']}\n\n{row['text']}".strip()
-
-    async def expire(self, older_than: float = DAY) -> None:
-        for row in self.store.expire(older_than):
-            await self._end(row["id"], "expired", self._contents(row))
-
-    async def recover(self) -> None:
-        """What a fall of this process cut in the middle."""
-        self._retire()
-        for row in self.store.cut():
-            state = row["state"]
-            if state in ("yes", "waiting"):
-                await self._end(row["id"], "doubt" if state == "yes" else "unseen", FELL)
-            else:
-                # A tap or expiry can be committed before its handler runs. Older services also
-                # settled the action before queuing the outcome. Never invoke the action here.
-                detail = self._contents(row) if state == "expired" else "the original reply was interrupted"
-                await self._end(row["id"], state, detail)
-
-    async def _do(self, ask_id: int) -> None:
-        row = self.store.ask_row(ask_id)
-        items: list[Asked] = json.loads(row["request"])
-        ends = [await self._one(row, item) for item in items]
-        (how, text), hows = ends[0], {how for how, _ in ends}
-        if len(ends) > 1:
-            how = how if len(hows) == 1 else "part"
-            left = [f"{item['facts']}: {end[0]}, {end[1]}" for item, end in zip(items, ends, strict=True)]
-            text = "\n".join(line for line, end in zip(left, ends, strict=True) if end[0] != "done")
-            text = text or f"all {len(ends)} of them"
-        await self._end(ask_id, how, text)
-
-    async def _one(self, row: sqlite3.Row, asked: Asked) -> tuple[str, str]:
+    async def _execute(self, row: sqlite3.Row, asked: Asked) -> tuple[str, str]:
         """One request of a card, as they saw it: how it ended, and what the account said."""
-        if "own" in asked:
-            assert self.own
-            return "done", await self.own(asked["own"])
-        if not self._current(asked):
-            return "failed", RELINKED
         try:
             if asked["seen"]:
                 method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
@@ -571,43 +379,11 @@ class Door:
                     names=asked["names"],
                     also=asked["also"],
                 )
-                held = self._hold(more, asked | {"body": question.body.decode("latin1")})
+                held = self.approvals.hold(more, asked | {"body": question.body.decode("latin1")})
                 return "asked", f"something for them. It waits as request {held}."
             return answer.how, answer.text[:4000]
         except Refused as no:  # nothing left this door
             return "failed", no.text
-        except Exception as error:
-            LOG.warning("request %s: %s", row["id"], type(error).__name__)
-            return "doubt", f"no answer came ({type(error).__name__})"
-
-    async def _end(self, ask_id: int, how: str, text: str = "") -> None:
-        """Write down how it ended, mark the card and tell the assistant."""
-        row = self.store.ask_row(ask_id)
-        there = row["state"] in ("yes", "no") and text != FELL
-        if items := json.loads(row["request"]):  # all items on a card have the same link
-            if how == "doubt" and text == FELL:
-                text += "\n" + self._contents(row)
-            said = SAID[how].format(about=f"request {ask_id} ({row['title']})", text=text)
-            result = notice(items[0], said)
-        else:  # a restored copy has no proof of which account was on the card
-            result = SAID["restored"].format(about=f"request {ask_id}")
-            there = False
-        card, queued = self.store.finish(ask_id, how, "answer" if there else "event", result)
-        if card:
-            self._go(self.mark(card))
-        if queued:
-            await self.told(queued, there)
-
-    def _go(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
-        task = asyncio.create_task(work)
-        self._going.add(task)
-        task.add_done_callback(self._gone)
-        return task
-
-    def _gone(self, task: asyncio.Task[None]) -> None:
-        self._going.discard(task)
-        if not task.cancelled() and (error := task.exception()):
-            LOG.warning("%s: %s", type(error).__name__, error)
 
     # The way out
     async def _carry(self, asked: Asked, what: str, *, free: bool = False, card: str = "") -> Answer:
@@ -727,7 +503,7 @@ class Door:
         # belongs to the same operation and still needs an answer of its own.
         try:
             if entry is None:
-                entry = self.store.log(host, *self._named(asked), what, None, used)
+                entry = self.store.log(host, *request_name(asked), what, None, used)
             else:
                 self.store.result(entry, None, "doubt")
             writer.write(b"\r\n".join(lines) + b"\r\n\r\n" + body)

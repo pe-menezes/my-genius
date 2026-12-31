@@ -133,12 +133,16 @@ something done.
   The periodic sweep is only for cards nobody touches. A fall right after the yes is reported as uncertain
   on the next start. The door never retries the send.
 
-There is one road for all of it, in `genius/door.py`. What an answer means is in `genius/rules.py`, what
-belongs to one account is in its `connector.toml`, and `genius/telegram.py` only draws.
+The door (`genius/door.py`) owns the connection, checks the current account again before a write
+and passes the reply to `genius/rules.py` for interpretation. `genius/approvals.py` holds exactly
+what was shown, handles grouping and expiry, then requests execution of each authorized item once.
+The same lifecycle applies to changes in the assistant's settings. Telegram renders the card. SQLite
+claims the tap and commits the final result and its notice together. A stale account can receive
+neither the old authority nor a pending notice from the previous sign-in.
 
-Reading is free. That is a decision: a page that fools the assistant could make it send out something it
-knows, in an address or in a form, and the door does not see through words. What it does guarantee is that
-no key leaves, and that nothing a connector marks goes out without a yes.
+The door enforces the declared policy and substitutes credentials for their intended hosts. It cannot
+tell whether an allowed read conveys private information in a URL or whether a site has described a
+write as a read. Review connector policy and installed code before granting account access.
 
 ## Connectors
 

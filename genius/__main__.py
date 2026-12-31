@@ -125,8 +125,8 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
     hand = Path(os.environ.get("GENIUS_WINDOW", str(data / "window")))
     window = Window(hand, page and f"{page}/browser", sites, clock, chat.say, answered, words["window"])
     window.reroute = json.loads(os.environ.get("GENIUS_REROUTE_WINDOW", "{}"))
-    settings = Settings(person, words, store, door, moved)
-    tools = Tools(clock, files, door, link, moved, programs, window, accounts, settings)
+    settings = Settings(person, words, store, door.approvals, moved)
+    tools = Tools(clock, files, door.approvals, link, moved, programs, window, accounts, settings)
     notes = Notes(Path(person.get("hub", data / "memory.git")))
 
     async def heard(text: str, came: str) -> None:
@@ -150,7 +150,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
             store.tidy(KEPT)
             await asyncio.sleep(60)
 
-    await door.recover()  # account for interrupted work before any new taps or requests
+    await door.approvals.recover()  # account for interrupted work before any new taps or requests
     doors = [
         await door.serve(run / "door.sock"),
         await link.serve(run / "link.sock"),
@@ -171,7 +171,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
         for server in doors:
             group.create_task(server.serve_forever())
         group.create_task(link.settle())
-        group.create_task(chat.listen(heard, door.decide))
+        group.create_task(chat.listen(heard, door.approvals.decide))
         group.create_task(typing())
         group.create_task(tidy())
         group.create_task(clock.run(ring, lambda text: event(f"Alarm: {text}")))

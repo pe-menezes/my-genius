@@ -17,11 +17,11 @@ from tests.test_page import Desk, at_the_desk
 def tools(desk: Desk) -> Tools:
     clock = desk.page.clock
     link = Link(desk.store, WORDS, clock, desk.chat.say)
-    settings = Settings({}, WORDS, desk.store, desk.door, desk.changed)
+    settings = Settings({}, WORDS, desk.store, desk.door.approvals, desk.changed)
     return Tools(
         clock,
         desk.chat.files,
-        desk.door,
+        desk.door.approvals,
         link,
         desk.changed,
         desk.accounts.programs,

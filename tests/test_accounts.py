@@ -234,12 +234,12 @@ def test_starting_again_after_the_key_changed_on_disk(
             old.rules,
             old.sites,
             desk.store,
-            old.show,
-            old.mark,
+            old.approvals.show,
+            old.approvals.mark,
             old.told,
             reroute=old.reroute,
         )
-        await desk.door.recover()
+        await desk.door.approvals.recover()
         await desk.tap("yes")
         assert len(desk.world.got) == 1 and desk.store.waiting() == []
         assert not desk.store.fact("news gmail") and not desk.door.rules.looks["gmail"]
@@ -250,7 +250,7 @@ def test_starting_again_after_the_key_changed_on_disk(
 def test_replacing_an_account_while_its_card_is_being_filled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("genius.door.GATHER", 0.05)
+    monkeypatch.setattr("genius.approvals.GATHER", 0.05)
 
     async def life(desk: Desk) -> None:
         first = await sign_in(desk, monkeypatch, "first")

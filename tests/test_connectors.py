@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl
 
 import pytest
 
-from genius import door
+from genius import approvals, door
 from genius.accounts import Accounts
 from genius.keys import Keys
 from genius.rules import Rules
@@ -106,7 +106,7 @@ def at_home(tmp_path: Path, life: Any) -> None:
 
 @pytest.fixture(autouse=True)
 def soon(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(door, "GATHER", 0.4)
+    monkeypatch.setattr(approvals, "GATHER", 0.4)
 
 
 def mail(number: str, subject: str = "Oferta") -> dict[str, Any]:

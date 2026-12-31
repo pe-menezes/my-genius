@@ -26,7 +26,7 @@ from genius.notes import Notes
 from genius.page import Page
 from genius.programs import Programs
 from genius.rules import Rules
-from genius.settings import Settings
+from genius.settings import Settings, saved_settings
 from genius.sites import Sites
 from genius.store import Notice, Store
 from genius.telegram import Telegram
@@ -193,7 +193,7 @@ async def main() -> None:
             words |= tomllib.loads(
                 (HERE / "words" / f"{person.get('language', 'pt-BR')}.toml").read_text(encoding="utf-8")
             )
-            person |= json.loads(store.fact("settings") or "{}")  # what they changed in a talk
+            person |= saved_settings(person, store)
             Rules.load(Path(os.environ.get("GENIUS_CONNECTORS", "/connectors")), data / "connectors")
             zone, code = person["zone"], person["code"]
             Clock(store, words, zone)

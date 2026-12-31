@@ -13,8 +13,12 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from talks import Talks  # `computer/talks.py`, put beside this one
+if TYPE_CHECKING:
+    from computer.talks import Talks
+else:
+    from talks import Talks  # the laptop installer puts computer/talks.py beside this file
 
 NAMES = (
     Path(__file__).resolve().parent / "names.json"

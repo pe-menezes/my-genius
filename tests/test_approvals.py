@@ -8,6 +8,7 @@ import pytest
 
 from genius.approvals import Approvals, Asked
 from genius.rules import Verdict
+from genius.settings import Settings, saved_settings
 from genius.store import Store
 
 
@@ -64,3 +65,52 @@ def test_frozen_requests_have_one_owner_and_one_outcome(tmp_path: Path, outcome:
         assert len(store.unheard()) == len(notified)
 
     asyncio.run(life())
+
+
+def test_setting_is_bounded_when_asked_approved_and_loaded(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db")
+    person = {"models": ["alpha", "beta"], "model": "alpha"}
+    words = {"settings": "Settings", "setting_model": "{before} to {after}", "setting_round_hours": "{after}"}
+    changes = []
+
+    async def show(_row: sqlite3.Row) -> int:
+        return 123
+
+    async def noop(_row: sqlite3.Row) -> None:
+        pass
+
+    async def moved() -> None:
+        changes.append(person.copy())
+
+    async def no_http(*_args):
+        pytest.fail("a local setting tried to leave the service")
+
+    async def life() -> None:
+        approvals = Approvals(store, show, noop, noop, lambda item: True, no_http)
+        settings = Settings(person, words, store, approvals, moved)
+        for value in (True, 1.0, 9, "3", {}):
+            with pytest.raises(ValueError):
+                settings.ask("round_hours", value)
+
+        pending = settings.ask("model", "beta")
+        await approvals.drain()
+        person["models"] = ["alpha"]
+        assert await approvals.decide(pending, store.ask_row(pending)["mark"], 123, True)
+        await approvals.drain()
+        assert store.ask_row(pending)["state"] == "failed"
+        assert person["model"] == "alpha" and not changes and not store.fact("settings")
+
+        valid = settings.ask("round_hours", 2)
+        await approvals.drain()
+        assert await approvals.decide(valid, store.ask_row(valid)["mark"], 123, True)
+        await approvals.drain()
+        assert store.ask_row(valid)["state"] == "done"
+        assert len(changes) == 1 and saved_settings(person, store) == {"round_hours": 2}
+
+    asyncio.run(life())
+    old = '{"model":"beta","round_hours":2,"unrelated":true}'
+    store.fact("settings", old)
+    assert saved_settings(person, store) == {"round_hours": 2}
+    assert store.fact("settings") == old  # filtering at startup preserves the original preference
+    person["models"] = ["alpha", "beta"]
+    assert saved_settings(person, store) == {"model": "beta", "round_hours": 2}

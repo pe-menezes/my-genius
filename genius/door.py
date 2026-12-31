@@ -206,7 +206,7 @@ class Door:
         asked["body"] = verdict.body.decode("latin1")
         if verdict.connector:
             name = verdict.connector.name
-            asked |= {"account": name, "link": self.keys.link(name)}
+            asked.update({"account": name, "link": self.keys.link(name)})
         if verdict.call is not None:
             asked["tool"] = verdict.tool
         site = "" if verdict.connector else self.sites.knows(host)
@@ -313,9 +313,11 @@ class Door:
             lines += [f"Mcp-Name: {tool}"] * bool(tool) + ["Accept: application/json, text/event-stream"]
         body = json.dumps(sent) if sent else ""
         asked: Asked = {"scheme": "https", "host": url.netloc, "port": 443, "body": body}
-        asked |= {"head": "\r\n".join(lines) + "\r\n\r\n"} | ({"tool": tool} if tool else {})
+        asked["head"] = "\r\n".join(lines) + "\r\n\r\n"
+        if tool:
+            asked["tool"] = tool
         if not trial:
-            asked |= {"account": connector.name, "link": self.keys.link(connector.name)}
+            asked.update({"account": connector.name, "link": self.keys.link(connector.name)})
         try:
             async with asyncio.timeout(GLANCE):
                 answer = await self._fetch(asked, "looked", trial=trial)
@@ -370,7 +372,7 @@ class Door:
             if answer.how == "asked" and answer.question:  # and not about what was on the card
                 question = answer.question
                 parts = (asked.get("text", row["text"]), question.title, question.text)
-                more = Verdict(
+                follow_up = Verdict(
                     "ask",
                     asked.get("title", row["title"]),
                     asked["facts"],
@@ -379,7 +381,9 @@ class Door:
                     names=asked["names"],
                     also=asked["also"],
                 )
-                held = self.approvals.hold(more, asked | {"body": question.body.decode("latin1")})
+                next_request = asked.copy()
+                next_request["body"] = question.body.decode("latin1")
+                held = self.approvals.hold(follow_up, next_request)
                 return "asked", f"something for them. It waits as request {held}."
             return answer.how, answer.text[:4000]
         except Refused as no:  # nothing left this door
@@ -391,7 +395,8 @@ class Door:
         answer = await self._fetch(asked, what, card)
         question = answer.means.question
         if question and (free or question.covered):
-            again = asked | {"body": question.body.decode("latin1")}
+            again = asked.copy()
+            again["body"] = question.body.decode("latin1")
             answer = await self._fetch(again, what, card, entry=answer.entry)
         return answer
 
@@ -409,17 +414,20 @@ class Door:
                 top = await read_head(up)
                 if top is None:
                     raise ConnectionError("closed without an answer")
-                got, status = fields(top), int(top.split(b" ", 2)[1])
-                sized = b"chunked" in got.get(b"transfer-encoding", b"").lower() or b"content-length" in got
+                response_headers, status = fields(top), int(top.split(b" ", 2)[1])
+                sized = (
+                    b"chunked" in response_headers.get(b"transfer-encoding", b"").lower()
+                    or b"content-length" in response_headers
+                )
                 if not bare(method, status):
-                    data = await read_body(up, got) if sized else await up.read()
+                    data = await read_body(up, response_headers) if sized else await up.read()
         except Refused as no:
             raise ConnectionError(no.text) from None
         finally:
             out.close()
         if not self._current(asked):  # already sent, so it is too late to say that nothing happened
             raise ConnectionError(RELINKED)
-        if b"gzip" in got.get(b"content-encoding", b""):  # nobody asked for it
+        if b"gzip" in response_headers.get(b"content-encoding", b""):  # nobody asked for it
             data, top = gzip.decompress(data), b"\r\n".join([*without(top, {b"content-encoding"}), b"", b""])
         if site:
             top, data = self.sites.hide(site, host, path, top, data)

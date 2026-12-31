@@ -25,7 +25,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.mypy]
 strict = true
 explicit_package_bases = true
-files = ["genius", "computer", "front", "connectors", "window"]
+files = ["genius", "computer", "front", "connectors", "window", "deploy"]
 
 [[tool.mypy.overrides]]
 module = "dateutil.*"

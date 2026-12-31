@@ -7,11 +7,11 @@ import logging
 import secrets
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 from genius.schema import migrate
 
@@ -41,7 +41,13 @@ class Store:
     # A mark binds a Telegram card to a request, even when a number is reused. Restoring a copy of
     # the very same request is different. restore.invalidate removes its authority in the copy.
     def ask(
-        self, title: str, facts: str, text: str, request: list[dict[str, Any]], same: str, whom: str = ""
+        self,
+        title: str,
+        facts: str,
+        text: str,
+        request: Sequence[Mapping[str, object]],
+        same: str,
+        whom: str = "",
     ) -> int:
         given = (time.time(), secrets.token_hex(16), title, facts, text, json.dumps(request), same, whom)
         made = (
@@ -55,7 +61,7 @@ class Store:
         title: str,
         facts: str,
         text: str,
-        request: list[dict[str, Any]],
+        request: Sequence[Mapping[str, object]],
         same: str,
         whom: str,
     ) -> bool:
@@ -263,7 +269,7 @@ class Store:
     def answered(self, inputs: list[int], turn: str = "") -> None:
         """A successful turn answers only what it took in, and only after something reached the chat."""
         done = "UPDATE inputs SET taken=2 WHERE id=? AND taken=1 AND (turn=? OR turn IS NULL)"
-        self.db.executemany(done, [(one, turn) for one in inputs])
+        self.db.executemany(done, [(input_id, turn) for input_id in inputs])
 
     def finished_jobs(self, turns: list[str]) -> None:
         done = "UPDATE inputs SET taken=2 WHERE taken=1 AND turn=?"

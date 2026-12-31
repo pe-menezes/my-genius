@@ -56,10 +56,10 @@ async def exchange(url: str, form: dict[str, str]) -> tuple[str, str, float]:
         with urllib.request.urlopen(url, urlencode(form).encode(), timeout=20) as reply:
             return json.load(reply)
 
-    got = await asyncio.to_thread(ask)
-    if not isinstance(got, dict):
+    tokens = await asyncio.to_thread(ask)
+    if not isinstance(tokens, dict):
         raise ValueError("the account gave no key")
-    real, refresh = got.get("access_token"), got.get("refresh_token") or form.get("refresh_token")
+    real, refresh = tokens.get("access_token"), tokens.get("refresh_token") or form.get("refresh_token")
     if (
         not isinstance(real, str)
         or not real
@@ -68,7 +68,7 @@ async def exchange(url: str, form: dict[str, str]) -> tuple[str, str, float]:
         or not refresh
     ):
         raise ValueError("the account gave no key")
-    life = float(str(got.get("expires_in", 3600)))
+    life = float(str(tokens.get("expires_in", 3600)))
     if not math.isfinite(life) or life <= 0:
         raise ValueError("the account gave no time to use its key")
     return real, refresh, time.time() + life

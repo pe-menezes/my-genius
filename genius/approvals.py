@@ -13,7 +13,7 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Coroutine
-from typing import Any
+from typing import Any, Required, TypedDict
 
 from genius.rules import Verdict, addresses, fact, plain
 from genius.sites import site_of
@@ -41,7 +41,31 @@ SAID = {  # how a request ended, for the assistant
     "is unknown. Do not repeat it. Ask the person to check the original account.",
 }
 
-Asked = dict[str, Any]  # one request, frozen: scheme, host, port, head, body, and what they saw of it
+Change = dict[str, str | int]
+
+
+class Asked(TypedDict, total=False):
+    """A request as stored in asks.request. Site, connector and settings fields are alternatives."""
+
+    host: Required[str]
+    scheme: str
+    port: int
+    head: str
+    body: str
+    tool: str
+    site: str
+    session: str | None
+    account: str
+    link: str
+    own: Change
+    facts: str
+    seen: dict[str, str]
+    names: str
+    also: str
+    title: str
+    text: str
+
+
 Group = tuple[str, ...]  # account, sign-in, tool, title
 Show = Callable[[sqlite3.Row], Awaitable[int]]
 Mark = Callable[[sqlite3.Row], Coroutine[Any, Any, None]]
@@ -80,7 +104,7 @@ class Approvals:
     ) -> None:
         self.store, self.show, self.mark = store, show, mark
         self.notify, self.current, self.execute = notify, current, execute
-        self.own: Callable[[dict[str, Any]], Awaitable[str]] | None = None  # to change something of ours
+        self.own: Callable[[Change], Awaitable[tuple[str, str]]] | None = None
         self._going: set[asyncio.Task[None]] = set()
         self._filling: dict[Group, tuple[int, asyncio.Task[None]]] = {}  # card number and timer only
 
@@ -91,7 +115,7 @@ class Approvals:
             if card := self.store.dismiss(row["id"], "changed"):
                 self._go(self.mark(card))
 
-    def hold_own(self, verdict: Verdict, change: dict[str, Any]) -> int:
+    def hold_own(self, verdict: Verdict, change: Change) -> int:
         """Something of ours that also waits for their yes."""
         asked: Asked = {"own": change, "host": "genius", "tool": "settings"}
         return self.hold(verdict, asked)
@@ -99,21 +123,19 @@ class Approvals:
     def hold(self, verdict: Verdict, asked: Asked, together: bool = False) -> int:
         if existing := self.store.twin(verdict.same):
             return existing
-        item = asked | {
-            "facts": verdict.facts,
-            "seen": verdict.seen,
-            "names": verdict.names,
-            "also": verdict.also,
-        }
+        item = asked.copy()
+        item.update(
+            {"facts": verdict.facts, "seen": verdict.seen, "names": verdict.names, "also": verdict.also}
+        )
         group = (asked["account"], asked["link"], verdict.tool, verdict.title) if together else ()
         whom, ask_id = self._whom(verdict), None
         if group:
-            item |= {"title": verdict.title, "text": verdict.text}
+            item.update({"title": verdict.title, "text": verdict.text})
             if pending := self._filling.pop(group, None):
-                before, timer = pending
+                pending_id, timer = pending
                 timer.cancel()
-                if self._append(before, verdict, item, whom):
-                    ask_id = before
+                if self._append(pending_id, verdict, item, whom):
+                    ask_id = pending_id
         if ask_id is None:
             ask_id = self.store.ask(verdict.title, verdict.facts, verdict.text, [item], verdict.same, whom)
         self._follow(ask_id, verdict)
@@ -125,10 +147,11 @@ class Approvals:
 
     def _append(self, ask_id: int, verdict: Verdict, item: Asked, whom: str) -> bool:
         row = self.store.ask_row(ask_id)
-        items = [*json.loads(row["request"]), item]
+        items: list[Asked] = json.loads(row["request"])
+        items.append(item)
         title = f"{verdict.title} ({len(items)})"
-        facts = "\n".join(f"{n}. {fact('', one['facts'])}" for n, one in enumerate(items, 1))
-        texts = [f"{n}. {fact('', one['text'])}" for n, one in enumerate(items, 1) if one["text"]]
+        facts = "\n".join(f"{n}. {fact('', entry['facts'])}" for n, entry in enumerate(items, 1))
+        texts = [f"{n}. {fact('', entry['text'])}" for n, entry in enumerate(items, 1) if entry["text"]]
         same = f"{row['same']} {verdict.same}"
         people = " ".join(sorted(set(row["whom"].split() + whom.split())))
         return self.store.widen(ask_id, title, facts, "\n\n".join(texts), items, same, people)
@@ -220,27 +243,27 @@ class Approvals:
     async def _do(self, ask_id: int) -> None:
         row = self.store.ask_row(ask_id)
         items: list[Asked] = json.loads(row["request"])
-        ends = [await self._one(row, item) for item in items]
-        how, text = ends[0]
-        if len(ends) > 1:
-            if any(status != how for status, _ in ends):
+        outcomes = [await self._execute_item(row, item) for item in items]
+        how, text = outcomes[0]
+        if len(outcomes) > 1:
+            if any(status != how for status, _ in outcomes):
                 how = "part"
             details = [
                 f"{item['facts']}: {status}, {reason}"
-                for item, (status, reason) in zip(items, ends, strict=True)
+                for item, (status, reason) in zip(items, outcomes, strict=True)
                 if status != "done"
             ]
-            text = "\n".join(details) or f"all {len(ends)} of them"
+            text = "\n".join(details) or f"all {len(outcomes)} of them"
         await self._end(ask_id, how, text)
 
-    async def _one(self, row: sqlite3.Row, asked: Asked) -> tuple[str, str]:
+    async def _execute_item(self, row: sqlite3.Row, asked: Asked) -> tuple[str, str]:
         try:
             if not self.current(asked):
                 return "failed", RELINKED
             if "own" in asked:
                 if self.own is None:
                     return "failed", "settings are not available"
-                return "done", await self.own(asked["own"])
+                return await self.own(asked["own"])
             return await self.execute(row, asked)
         except Exception as error:
             # A connector may have acted before failing. Its exception cannot prove rejection.
@@ -250,7 +273,7 @@ class Approvals:
     async def _end(self, ask_id: int, how: str, text: str = "") -> None:
         """Write down how it ended, mark the card and tell the assistant."""
         row = self.store.ask_row(ask_id)
-        there = row["state"] in ("yes", "no") and text != FELL
+        respond_to_tap = row["state"] in ("yes", "no") and text != FELL
         if items := json.loads(row["request"]):  # all items on a card have the same link
             if how == "doubt" and text == FELL:
                 text += "\n" + self._contents(row)
@@ -258,8 +281,8 @@ class Approvals:
             result = notice(items[0], said)
         else:  # a restored copy has no proof of which account was on the card
             result = SAID["restored"].format(about=f"request {ask_id}")
-            there = False
-        card, queued = self.store.finish(ask_id, how, "answer" if there else "event", result)
+            respond_to_tap = False
+        card, queued = self.store.finish(ask_id, how, "answer" if respond_to_tap else "event", result)
         if card:
             self._go(self.mark(card))
         if queued:

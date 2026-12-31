@@ -11,7 +11,7 @@ services:
     build: {context: .., dockerfile: computer/Dockerfile}
     restart: always
     depends_on: [genius]
-    environment: [TZ, HARNESS, CLAUDE_CODE_OAUTH_TOKEN]
+    environment: [TZ, CLAUDE_CODE_OAUTH_TOKEN]
     volumes: ["home:/home/sol", "shared:/shared", "files:/home/sol/${FILES}"]
     init: true # what the engine leaves running behind a turn is handed to it, and it buries the dead
     network_mode: none

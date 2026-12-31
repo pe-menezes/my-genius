@@ -346,6 +346,11 @@ def test_the_model_goes_out_and_comes_back(tmp_path: Path, monkeypatch: pytest.M
         async def tell(mark: str, text: str) -> None:
             given.append(text)
 
+        async def flush(*, indicate: bool = False) -> None:
+            if indicate:
+                await send({"type": "busy" if agent.service.busy else "idle"})
+
+        monkeypatch.setattr(agent.service, "flush", flush)
         agent.send, agent.harness.tell = send, tell  # type: ignore[method-assign]
         agent._try_again = lambda pause: agent.harness.tell("", f"again in {pause:.0f}")  # type: ignore
         agent.marks["1"] = {"type": "took", "id": 1, "origin": "person"}

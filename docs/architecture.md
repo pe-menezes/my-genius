@@ -79,11 +79,18 @@ what may run at the same time.
   the rest gets one answer. It is told by the name of the voice note, that marks its place in the notes too, and
   never by quoting them: a quote once brought back a name that they had just asked to forget.
 
-### Another harness
+### Where the conversation runs
 
-An adapter is one class in `computer/agent.py` with five verbs: `open`, `tell`, `events`, `stop`, `close`.
-Claude Code keeps one process with streaming input. Codex has `app-server` with `turn/steer`, and OpenCode
-has `serve`. What a harness learns to do next arrives by updating the image, with nothing to change here.
+`computer/claude.py` owns the Claude Code command and translates its stream, including acknowledgements,
+tool notifications and limits. `computer/agent.py` hands it inputs, holds on to the ones it has not yet
+accepted and decides when to reopen the session. There is one harness. A second one can tell us which
+parts of this protocol actually generalize.
+
+`computer/delivery.py` saves replies and their turn together on disk. `computer/service.py` replays them
+across reconnects. It retires a message when `genius/link.py` acknowledges that the service has recorded
+it in SQLite. This acknowledgement says nothing about the chat. A confirmed send counts towards its own
+turn. When the connection to Telegram breaks after a send may have started, the service reports the
+uncertainty and leaves the decision to the person.
 
 ## The door
 

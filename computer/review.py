@@ -16,7 +16,7 @@ from contextlib import suppress
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from computer.agent import LIMIT, way
+from computer.service import LIMIT, way
 
 FOLDER = Path(os.environ.get("GENIUS_REVIEW", "/review"))
 MODEL = os.environ.get("REVIEWER", "claude-opus-5-6")

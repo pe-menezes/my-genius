@@ -1,13 +1,14 @@
 """Stop the two processes at the handoff, with the same files and a fresh connection."""
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from computer import agent as computer
 from computer.delivery import Delivery
+from computer.service import Service
 from genius import telegram
 from genius.link import Link
 from genius.store import Store
@@ -23,13 +24,13 @@ def state(desk: Desk) -> list[int]:
 def test_the_computer_dies_after_answering_offline(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     desk = Desk(short, monkeypatch)
     answered = asyncio.Event()
-    original = computer.Agent.flush
+    original = Service.flush
 
-    async def disconnect(agent: computer.Agent, indicator: dict[str, Any] | None = None) -> None:
+    async def disconnect(agent: Service, *, indicate: bool = False) -> None:
         kinds = {m["type"] for m in agent.delivery.pending}
         if "text" in kinds:
             agent.out = None
-        await original(agent, indicator)
+        await original(agent, indicate=indicate)
         if "turn" in kinds:
             answered.set()
 
@@ -48,7 +49,7 @@ def test_the_computer_dies_after_answering_offline(short: Path, monkeypatch: pyt
         assert desk.store.turns(0)[0]["many"] == 2
 
     with monkeypatch.context() as cut:
-        cut.setattr(computer.Agent, "flush", disconnect)
+        cut.setattr(Service, "flush", disconnect)
         desk.run(before)
     desk.run(after)
 
@@ -256,3 +257,40 @@ def test_a_later_job_can_answer_the_request_that_started_it(
         assert desk.said == ["work ready"] and state(desk) == [2]
 
     desk.run(life)
+
+
+def test_only_unconfirmed_inputs_remain_in_the_computers_replay_set(short: Path) -> None:
+    path = short / "run"
+    path.mkdir()
+    delivery = Delivery(short / "waiting")
+    delivery.add({"type": "took", "id": 7, "at": 80.0})
+    delivery.save()
+    service = Service(short, Delivery(delivery.path))
+
+    async def replay(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        first = {"type": "input", "id": 7, "at": 80.0}
+        for msg in [
+            first,
+            first | {"at": 81.0},
+            first | {"at": 81.0},
+            {"type": "ack", "receipt": "not a receipt"},
+            {"type": "ack", "receipt": delivery.pending[0]["receipt"]},
+            {"type": "stop"},
+        ]:
+            writer.write(json.dumps(msg).encode() + b"\n")
+        await writer.drain()
+        writer.close()
+
+    async def life() -> None:
+        async with await asyncio.start_unix_server(replay, path / "link.sock"):
+            messages = service.messages()
+            try:
+                assert (await anext(messages))["at"] == 81.0
+                assert service.known == {(7, 80.0), (7, 81.0)}
+                assert (await anext(messages))["type"] == "stop"
+                assert service.known == {(7, 81.0)} and not service.in_flight
+                assert not Delivery(delivery.path).pending
+            finally:
+                await messages.aclose()
+
+    asyncio.run(life())

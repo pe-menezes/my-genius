@@ -50,12 +50,13 @@ class Delivery:
         )
         self.turn, self.taken = uuid4().hex, []
 
-    def acknowledge(self, receipt: str) -> None:
+    def acknowledge(self, receipt: str) -> dict[str, Any] | None:
         for index, message in enumerate(self.pending):
             if message["receipt"] == receipt:
                 del self.pending[index]
                 self.save()
-                break
+                return message
+        return None
 
     def save(self) -> None:
         if self.falls is None and not self.taken and not self.pending:

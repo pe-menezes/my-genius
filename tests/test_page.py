@@ -15,11 +15,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, generate_private_key
 from cryptography.hazmat.primitives.hashes import SHA256
+from jwt.algorithms import RSAAlgorithm
 from wsproto import ConnectionType, WSConnection, events
 
 from front.front import Front
 from genius.accounts import Accounts
 from genius.clock import Clock
+from genius.http import read_body
 from genius.page import Page
 from genius.programs import Programs
 from genius.rules import Rules
@@ -251,7 +253,7 @@ def token(key: RSAPrivateKey, **claims: Any) -> str:
     return f"{signed}.{urlsafe_b64encode(sign).rstrip(b'=').decode()}"
 
 
-def test_only_who_the_access_says_gets_in_and_only_to_what_is_theirs() -> None:
+def test_only_who_the_access_says_gets_in_and_only_to_what_is_theirs(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         folder = Path(tempfile.mkdtemp(dir="/tmp"))
         got = dict[str, list[bytes]](bia=[], rest=[])
@@ -271,13 +273,18 @@ def test_only_who_the_access_says_gets_in_and_only_to_what_is_theirs() -> None:
         about = {"team": "t.cloudflareaccess.com", "audience": "app", "rest": str(folder / "rest")}
         front = Front(about | {"people": {"bia@x.com": str(folder / "bia")}})
         key, other = (generate_private_key(65537, 2048) for _ in range(2))
-        numbers = key.public_key().public_numbers()
-        front.access.keys, front.access.at = {"k": (numbers.n, numbers.e)}, time.time()
+        public = json.loads(RSAAlgorithm.to_jwk(key.public_key())) | {
+            "kid": "k",
+            "alg": "RS256",
+            "use": "sig",
+        }
+        monkeypatch.setattr(front.access.keys, "fetch_data", lambda: {"keys": [public]})
         await asyncio.start_unix_server(front.client, folder / "front")
 
         async def ask(path: str, said: str = "", more: str = "") -> str:
             reader, writer = await asyncio.open_unix_connection(folder / "front")
-            head = f"GET {path} HTTP/1.1\r\nCf-Access-Jwt-Assertion: {said}\r\nCookie: CF=1\r\n"
+            head = f"GET {path} HTTP/1.1\r\nHost: local.test\r\n"
+            head += f"Cf-Access-Jwt-Assertion: {said}\r\nCookie: CF=1\r\n"
             writer.write(f"{head}Connection: keep-alive\r\n\r\n{more}".encode())
             return (await reader.read()).decode()
 
@@ -288,6 +295,7 @@ def test_only_who_the_access_says_gets_in_and_only_to_what_is_theirs() -> None:
             "x.y.z",
             token(other),
             token(key, exp=1),
+            token(key, nbf=time.time() + 3600),
             token(key, aud="another"),
             token(key, iss="https://evil.test"),
             token(key, email="caio@x.com"),
@@ -299,6 +307,7 @@ def test_only_who_the_access_says_gets_in_and_only_to_what_is_theirs() -> None:
         assert b"Cookie" not in got["bia"][0] and b"Jwt" not in got["bia"][0] and b"Jwt" in got["rest"][0]
         assert (await ask("/connectors/google/callback?state=me-1", good)).endswith("bia")
         assert (await ask("/connectors/google/callback?state=1", good)).endswith("rest")
+        assert (await ask("/connectors/google/callback?note=state=me-1", good)).endswith("rest")
 
     asyncio.run(run())
 
@@ -308,3 +317,52 @@ def test_the_words_of_the_pages_are_all_there() -> None:
     source = (ROOT / "genius/page.py").read_text()
     for name in set(re.findall(r"\bt\[[\"'](\w+)[\"']\]", source)) | set(re.findall(r"said=(\w+)", source)):
         assert name in pages or f"said_{name}" in pages, name
+
+
+@pytest.mark.parametrize("encoding", ["fixed", "chunked"])
+def test_front_forwards_one_complete_form(
+    short: Path, monkeypatch: pytest.MonkeyPatch, encoding: str
+) -> None:
+    async def life() -> None:
+        received = asyncio.get_running_loop().create_future()
+
+        async def behind(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                head = await reader.readuntil(b"\r\n\r\n")
+                received.set_result((head, await read_body(reader, head)))
+                writer.write(http(b"accepted"))
+            finally:
+                writer.close()
+
+        async def identity(assertion: str) -> str:
+            return "user@test.local" if assertion == "local" else ""
+
+        front = Front(
+            {"team": "t.test", "audience": "app", "people": {"user@test.local": str(short / "page")}}
+        )
+        monkeypatch.setattr(front.access, "who", identity)
+        async with (
+            await asyncio.start_unix_server(behind, short / "page"),
+            await asyncio.start_unix_server(front.client, short / "front"),
+            asyncio.timeout(3),
+        ):
+            reader, writer = await asyncio.open_unix_connection(short / "front")
+            writer.write(b"POST /me/key HTTP/1.1\r\nHost: local.test\r\nCf-Access-Jwt-Assertion: local\r\n")
+            writer.write(b"Cookie: local\r\nExpect: 100-continue\r\n")
+            if encoding == "chunked":
+                writer.write(b"Transfer-Encoding: chunked\r\n\r\n")
+                data = b"3\r\nkey\r\n2\r\n=x\r\n0\r\n\r\n"
+            else:
+                writer.write(b"Content-Length: 5\r\n\r\n")
+                data = b"key=x"
+            assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 100")
+            writer.write(data)
+            assert (await reader.read()).endswith(b"accepted")
+            writer.close()
+            await writer.wait_closed()
+            headers, body = await received
+            assert body == b"key=x"
+            for name in (b"cookie:", b"expect:", b"cf-access-jwt-assertion:"):
+                assert name not in headers.lower()
+
+    asyncio.run(life())

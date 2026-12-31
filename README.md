@@ -1,46 +1,105 @@
 # My Genius
 
-A personal assistant that lives in a chat, remembers the person and works on a computer of its own.
+My Genius gives one person a persistent assistant in a private Telegram chat. It can work on files,
+follow up on reminders and use accounts you connect. Today the assistant runs in Claude Code on a
+computer of its own.
 
-The work is done by a harness (Claude Code today, Codex and OpenCode next), free inside that computer.
-It picks its tools, browses, writes code, makes files and splits its own work. **The Genius only does
-what no harness does alone**, and that is six things:
+Ask it to draft an email while you keep talking. If the connector requires approval to send it,
+the service holds the request and shows a card. You can approve it later, decline it or change your
+mind. The account's response determines what the service records. A lost confirmation is a reason
+to check the account before trying again.
 
-1. **Talk.** The chat, and one conversation that stays open.
-2. **Remember.** The same memory, whatever harness is running.
-3. **Wake.** The clock, and what happens in the accounts.
-4. **Keep the keys.** The computer only ever holds fake ones.
-5. **Hold.** What moves money, reaches someone or goes to production waits for a yes.
-6. **Care for the computer.** Turn it on, update it, back it up.
+[Architecture](docs/architecture.md) · [Operation](docs/operations.md) · [Backup and recovery](docs/recovery.md) · [Contributing](CONTRIBUTING.md)
 
-For every new piece there is one question: does the harness already do this alone? If it does, the
-piece stays out. How it all fits is in [docs/architecture.md](docs/architecture.md).
+## Try a conversation without keys
 
-## State
+From a checkout on Linux or macOS, use Bash, Git, Python 3.12 or later and Docker with Compose v2
+or later, running Linux containers. The first build downloads the base images, Claude Code, Chromium
+and document tools. Leave space for the images and build cache.
 
-It runs on a server for one test account. The chat and voice notes, the memory, one folder of files shared with
-the laptop, Gmail, Calendar, a finance program and the sites where the person is signed in. It speaks first when
-something matters, keeps the to-dos and the reminders, and puts its notes in order at night. What waits for a yes
-goes on a card in the chat, and three pages have the accounts, the browser that the person takes in their hand,
-and the record. What is proven and what is not is written, line by line, at the end of the architecture.
-
-## Try it
-
-```bash
-uv sync && uv run pytest -q -rs
+```sh
+docker compose version
+python3 tests/rig/install.py
 ```
 
-```bash
-docker build -f genius/Dockerfile -t my-genius-service . && docker build -f computer/Dockerfile -t my-genius-computer . && bash tests/rig/up.sh
+This command copies tracked files into a temporary directory, runs the real installer and starts a
+fresh project on an internal network. It pairs a simulated Telegram user, receives a first reply in
+English through the real Claude Code CLI and checks that reinstalling cannot overwrite the volumes.
+Look for `fresh install, private pairing and first reply in English`. The message and the model's
+answer are scripted. No personal credentials or existing memory are needed. It removes the project
+when finished.
+
+With Git and `age` (including `age-keygen`) available on the host, run the same exercise through
+an encrypted backup, a restore to new volumes and a second conversation.
+
+```sh
+python3 tests/rig/install.py --recover
 ```
 
-The second one runs the real harness in the real images against a fake world: a scripted model, a mail
-account and a Telegram. Each run has its own temporary containers, volumes and port. It needs no key.
-To include the memory engine, point `GENIUS_MEMORY` for pytest or `ENGINE` for the rig at its source
-directory. Both use fresh notes. The model and the voice in the rig are scripted.
+## Start your own assistant
 
-To exercise the real site reviewer separately, run `uv run pytest -q tests/rig/review.py`. This uses the
-local Claude Code sign-in and five model calls. The shop, credentials and chat are fixtures. The regular
-suite does not call a model.
+Use a machine and Docker daemon you control. The model can run commands inside its computer.
+Anyone with administrative access to that Docker host can read its files and the service credentials.
+Start with a dedicated test bot and non-sensitive files.
 
-No key, address or name of anyone belongs in this repository. They live in the volume of each person.
+1. Create a new Telegram bot with BotFather. Keep its token private. One installation must be the
+   only consumer of updates for that bot.
+2. Use `claude setup-token` from a signed-in Claude Code installation to obtain a token for this
+   computer. Model calls can consume your subscription allowance.
+3. From the checkout, choose a new lowercase project name and run
+
+   ```sh
+   bash deploy/setup.sh example
+   ```
+
+4. Pick `en` or `pt-BR`, a time zone such as `Europe/Lisbon` and a folder name. Enter the tokens
+   at the hidden prompts. The defaults are English, UTC and `Files`.
+5. Send the printed pairing code **in a private chat with that bot**. The first matching sender
+   becomes the owner. After the confirmation, try “Please create a file called hello.txt containing
+   today's date and send it to me.” Check the attachment. Account connectors are optional.
+
+Keep `deploy/example.env` private and back up the volumes. The environment file contains the bot
+token and a substitute for the model credential. The real model credential is in the service's data
+volume. Use the [operator guide](docs/operations.md) for restarts, updates and diagnosis. Running
+setup again is deliberately blocked for an existing project.
+
+## What this installation includes
+
+| Component | Responsibility |
+| --- | --- |
+| [Service](genius) | Telegram, the clock, account access, policy, approvals, durable queues and the notes hub |
+| [Computer](computer) | Claude Code, its tools, the current conversation, local notes and shared files |
+| [Reviewer](computer/review.py) | A separate model invocation to assess a site submission |
+| [Window](window) | A separate browser for sign-in and steps you take yourself |
+
+The last three containers have no direct network. The service mediates outbound requests. The
+[optional front](front) and its identity provider are separate infrastructure. Default Compose
+does not publish a web interface. Local notes work with no memory plugin. Synchronization across
+machines, speech recognition, the phone browser and some account integrations need
+[additional components](docs/operations.md#optional-components).
+
+**Scope and limits.** A connector's rules determine which requests need a card. Website review uses
+a model and can be wrong. A restart can recover local work, but external systems can lose a reply
+after applying a change. Read the [failure cases](docs/reliability.md) and rehearse
+[recovery](docs/recovery.md) before relying on the assistant for important work.
+
+## Develop
+
+Use [uv](https://docs.astral.sh/uv/) with Python 3.14 and the checked-in lockfile. No credentials
+are needed for the default suite.
+
+```sh
+uv sync --locked
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy
+uv run --locked pytest -q -rs
+```
+
+See [Contributing](CONTRIBUTING.md) for the real CLI, optional tests, skips and model evaluation.
+The [connector guide](docs/connectors.md) walks through account onboarding and extension points.
+
+## License
+
+The repository owner has not selected a project license. The bundled noVNC files carry their
+[own terms](genius/static/novnc/LICENSE.txt).

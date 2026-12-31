@@ -1,0 +1,19 @@
+# The real setup, with only the two outside providers replaced. No published port or internet route.
+networks:
+  default:
+    internal: true
+services:
+  world:
+    image: ${COMPOSE_PROJECT_NAME}-genius
+    command: python3 /world.py
+    volumes: ["../tests/rig/world.py:/world.py:ro"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/_sent')"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  genius:
+    depends_on: {world: {condition: service_healthy}}
+    environment:
+      TELEGRAM_API: http://world:9000
+      GENIUS_REROUTE: '{"api.anthropic.com":"http://world:9000"}'

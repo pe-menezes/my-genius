@@ -1,0 +1,39 @@
+"""Run over stdin inside the disposable service, on its private network."""
+
+import json
+import sys
+import time
+import tomllib
+import urllib.request
+from pathlib import Path
+
+
+def call(path, body=None):
+    data = json.dumps(body).encode() if body else None
+    with urllib.request.urlopen("http://world:9000" + path, data, timeout=5) as reply:
+        return json.load(reply)
+
+
+def exchange(number, text, expected):
+    message = {
+        "message_id": number,
+        "from": {"id": 42},
+        "chat": {"type": "private", "id": 42},
+        "text": text,
+    }
+    call("/_push", {"update_id": number, "message": message})
+    until = time.monotonic() + 60
+    while time.monotonic() < until:
+        if any(expected in item.get("text", "") for item in call("/_sent")):
+            return
+        time.sleep(0.25)
+    raise TimeoutError(f"no answer to message {number}")
+
+
+person = tomllib.loads(Path("/data/person.toml").read_text())
+assert person["language"] == "en" and person["zone"] == "UTC" and person["files"] == "Files"
+assert person["code"] == sys.argv[1]
+exchange(1, person["code"], "You're connected")
+exchange(2, "Hello from a clean install", "Hello! This is our first conversation.")
+assert call("/_seen")["model_keys"]
+print("ok   fresh install, private pairing and first reply in English")

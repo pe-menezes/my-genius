@@ -63,6 +63,8 @@ def think(body):
     before = (
         json.dumps(body["system"], ensure_ascii=False) if "begins here" in str(body.get("system")) else ""
     )
+    if "Hello from a clean install" in said:
+        return [("text", "Hello! This is our first conversation.")]
     if "o que a gente" in said:
         knows = ["sim" if word in before else "nada" for word in ("jantar", "latex")]
         return [("text", f"Antes: {', '.join(knows)}.")]

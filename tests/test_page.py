@@ -15,11 +15,12 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, generate_private_key
 from cryptography.hazmat.primitives.hashes import SHA256
+from wsproto import ConnectionType, WSConnection, events
 
 from front.front import Front
 from genius.accounts import Accounts
 from genius.clock import Clock
-from genius.page import Page, framed, typed
+from genius.page import Page
 from genius.programs import Programs
 from genius.rules import Rules
 from genius.store import Notice
@@ -169,26 +170,71 @@ def test_the_browser_is_theirs_and_what_it_leaves_is_told(tmp_path: Path) -> Non
     at_the_desk(tmp_path, life)
 
 
-def test_what_the_page_sends_reaches_the_screen_and_nothing_else_does() -> None:
-    async def life() -> None:
-        reader, sent = asyncio.StreamReader(), list[bytes]()
+@pytest.mark.parametrize(("ending", "code"), [("normal", 1000), ("oversize", 1009), ("text", 1003)])
+def test_screen_carries_only_complete_binary_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str, code: int
+) -> None:
+    monkeypatch.setattr("genius.page.MOST", 310)
 
-        class Out:
-            def write(self, data: bytes) -> None:
-                sent.append(data)
+    async def life(desk: Desk) -> None:
+        keyboard = asyncio.get_running_loop().create_future()
 
-            async def drain(self) -> None: ...
+        async def screen(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            writer.write(b"picture")
+            await writer.drain()
+            keyboard.set_result(await reader.read())
+            writer.close()
 
-        def masked(kind: int, data: bytes, mask: bytes = b"\1\2\3\4") -> bytes:
-            size = bytes([0x80 | len(data)]) if len(data) < 126 else b"\xfe" + len(data).to_bytes(2)
-            return bytes([0x80 | kind]) + size + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        async with await asyncio.start_unix_server(screen, desk.short / "screen.sock"):
+            client = WSConnection(ConnectionType.CLIENT)
+            reader, writer = await asyncio.open_unix_connection(desk.short / "page")
+            request = events.Request(
+                host="painel.test",
+                target="/me/browser/live",
+                extra_headers=[(b"Origin", b"https://painel.test")],
+            )
+            writer.write(client.send(request))
+            client.receive_data(await reader.readuntil(b"\r\n\r\n"))
+            assert isinstance(next(client.events()), events.AcceptConnection)
 
-        reader.feed_data(masked(2, b"key") + masked(9, b"hi") + masked(2, b"x" * 300) + masked(8, b""))
-        out: Any = Out()
-        await typed((reader, out), out)
-        assert sent == [b"key", framed(10, b"hi"), b"x" * 300]
+            writer.write(client.send(events.BytesMessage(data=b"k", message_finished=False)))
+            writer.write(client.send(events.Ping(payload=b"hi")))
+            writer.write(client.send(events.BytesMessage(data=b"ey")))
+            writer.write(client.send(events.BytesMessage(data=b"x" * 300)))
+            await writer.drain()
+            received = []
+            while len(received) < 2:
+                data = await reader.read(4096)
+                assert data
+                client.receive_data(data)
+                received.extend(client.events())
+            assert any(isinstance(e, events.BytesMessage) and e.data == b"picture" for e in received)
+            assert any(isinstance(e, events.Pong) and e.payload == b"hi" for e in received)
 
-    asyncio.run(life())
+            if ending == "normal":
+                writer.write(client.send(events.CloseConnection(code=1000)))
+            elif ending == "oversize":
+                writer.write(client.send(events.BytesMessage(data=b"x" * 200, message_finished=False)))
+                writer.write(client.send(events.BytesMessage(data=b"y" * 111)))
+            else:
+                writer.write(client.send(events.TextMessage(data="text")))
+            await writer.drain()
+            client.receive_data(await reader.read())
+            closed = next(client.events())
+            assert isinstance(closed, events.CloseConnection) and closed.code == code
+            assert await keyboard == b"key" + b"x" * 300
+            writer.close()
+            await writer.wait_closed()
+
+    at_the_desk(tmp_path, life)
+
+
+def test_screen_checks_the_origin_and_upgrade_before_opening(tmp_path: Path) -> None:
+    async def life(desk: Desk) -> None:
+        assert "403" in await desk.see("/me/browser/live", origin="https://other.test")
+        assert "400" in await desk.see("/me/browser/live")
+
+    at_the_desk(tmp_path, life)
 
 
 # Who is asking

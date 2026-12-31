@@ -7,8 +7,6 @@ asking. No page has a key in it, not even one that they have just typed.
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import logging
 import re
 import socket
@@ -19,6 +17,10 @@ from html import escape
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+
+from wsproto import ConnectionType, WSConnection, events
+from wsproto.connection import ConnectionState
+from wsproto.utilities import RemoteProtocolError
 
 from genius.accounts import Accounts
 from genius.clock import Clock
@@ -35,7 +37,6 @@ RULES = (
     "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; "
     "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 )
-GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # of every WebSocket
 MOST, PING = 1 << 20, 25  # of one message of the page, and seconds between two signs of life
 BAR, TOOLS = 56, 60  # what the page itself takes of the screen, as `page.css` says
 WEEK = 7 * 24 * 3600
@@ -78,8 +79,11 @@ class Page:
         ours = given.get(b"origin", b"").split(b"://")[-1] == given.get(
             b"host"
         )  # and not another site's form
-        if url.path == "/me/browser/live" and ours:
-            await self._live(reader, writer, given.get(b"sec-websocket-key", b"").decode())
+        if url.path == "/me/browser/live":
+            if not ours:
+                writer.write(answer(403, "not from here"))
+            else:
+                await self._live(reader, writer, head)
             return
         try:
             if method == "POST" and not ours:
@@ -293,70 +297,71 @@ class Page:
         )
         return self._html(t["browser"], page, script=True, kind="window-body")
 
-    # The screen of the browser, as a WebSocket carries it
-    async def _live(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, key: str) -> None:
+    async def _live(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, head: bytes) -> None:
+        """One binary WebSocket between the person's page and the open screen."""
+        channel = WSConnection(ConnectionType.SERVER)
         try:
-            up, out = await self.window.screen()
+            channel.receive_data(head)
+            if not isinstance(next(channel.events(), None), events.Request):
+                raise ValueError("missing upgrade")
+        except RemoteProtocolError, ValueError:
+            writer.write(answer(400, "invalid WebSocket handshake"))
+            return
+        try:
+            screen, keyboard = await self.window.screen()
         except OSError:
             writer.write(answer(404, "it is not open"))
             return
-        good = base64.b64encode(hashlib.sha1((key + GUID).encode(), usedforsecurity=False).digest()).decode()
-        writer.write(
-            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-            b"Sec-WebSocket-Accept: " + good.encode() + b"\r\n\r\n"
-        )
 
         async def shown() -> None:
-            while data := await up.read(64 * 1024):
-                writer.write(framed(2, data))
-                await writer.drain()
-
-        async def alive() -> None:
             while True:
-                await asyncio.sleep(PING)
-                writer.write(framed(9, b""))
-
-        breathing = asyncio.create_task(alive())
-        try:
-            await either(shown(), typed((reader, writer), out))
-        finally:
-            breathing.cancel()
-            out.close()
-            with suppress(ConnectionError):
-                writer.write(framed(8, struct.pack("!H", 1000)))
+                try:
+                    async with asyncio.timeout(PING):
+                        data = await screen.read(64 * 1024)
+                    if not data:
+                        return
+                    writer.write(channel.send(events.BytesMessage(data=data)))
+                except TimeoutError:
+                    writer.write(channel.send(events.Ping()))
                 await writer.drain()
 
+        try:
+            writer.write(channel.send(events.AcceptConnection()))
+            await writer.drain()
+            await either(shown(), typed(channel, (reader, writer), keyboard))
+        finally:
+            keyboard.close()
+            if channel.state == ConnectionState.OPEN:
+                with suppress(ConnectionError):
+                    writer.write(channel.send(events.CloseConnection(code=1000)))
+                    await writer.drain()
 
-def framed(kind: int, data: bytes) -> bytes:
-    size = len(data)
-    if size < 126:
-        return struct.pack("!BB", 0x80 | kind, size) + data
-    if size < 1 << 16:
-        return struct.pack("!BBH", 0x80 | kind, 126, size) + data
-    return struct.pack("!BBQ", 0x80 | kind, 127, size) + data
 
-
-async def typed(page: Pipe, out: asyncio.StreamWriter) -> None:
-    """What the page sends, until it closes. It is their hand, so nothing of it is kept."""
+async def typed(channel: WSConnection, page: Pipe, keyboard: asyncio.StreamWriter) -> None:
+    """Only complete binary messages reach the screen. Bound the whole message across fragments."""
     reader, writer = page
-    while True:
-        first, second = await reader.readexactly(2)
-        size = second & 0x7F
-        if size > 125:
-            size = int.from_bytes(await reader.readexactly(2 if size == 126 else 8))
-        if size > MOST or not second & 0x80:
-            return
-        mask = await reader.readexactly(4)
-        data = await reader.readexactly(size)
-        whole = (int.from_bytes(data) ^ int.from_bytes((mask * (size // 4 + 1))[:size])).to_bytes(size)
-        kind = first & 0x0F
-        if kind == 8:
-            return
-        if kind == 9:
-            writer.write(framed(10, whole))
-        elif kind < 8:
-            out.write(whole)
-            await out.drain()
+    pending = bytearray()
+    while data := await reader.read(64 * 1024):
+        channel.receive_data(data)
+        for event in channel.events():
+            if isinstance(event, events.BytesMessage):
+                if len(pending) + len(event.data) > MOST:
+                    writer.write(channel.send(events.CloseConnection(code=1009)))
+                    return
+                pending.extend(event.data)
+                if event.message_finished:
+                    keyboard.write(bytes(pending))
+                    pending.clear()
+                    await keyboard.drain()
+            elif isinstance(event, events.Ping):
+                writer.write(channel.send(event.response()))
+                await writer.drain()
+            elif isinstance(event, events.TextMessage):
+                writer.write(channel.send(events.CloseConnection(code=1003)))
+                return
+            elif isinstance(event, events.CloseConnection):
+                writer.write(channel.send(event.response()))
+                return
 
 
 def caller(writer: asyncio.StreamWriter) -> int:

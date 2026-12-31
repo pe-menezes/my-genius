@@ -174,11 +174,14 @@ it ends the turn with nothing said.
 - **News** (`genius/news.py`). Plain code asks each account every five minutes, the connector says what is new
   there, and the model only hears when there is something. The first look only finds out where to begin, and each
   one reads all the pages before it remembers where it stopped. An event is gone only when the calendar says so
-  of that very event. An account that does not answer is told once a day.
+  of that very event. An account that does not answer is told once a day, and what fails in one stays in it.
+  What it tells is kept together with where it stopped, so a fall in the middle loses nothing and repeats nothing.
 - **Their messages** are already here, so they are looked at every half minute. Once people pause, it is told that
   something came, and nothing else. It reads from where its own ledger says that it stopped, follows the threads and
   keeps what matters, as it would on a laptop if somebody asked it to catch up. Off for a day, or in a new
-  conversation, it goes on from the same place.
+  conversation, it goes on from the same place. The years of messages that come when the account is linked are news
+  to nobody, whatever their order: what counts is the hour of the link. A file that it opens to read has a place of
+  its own for a day, and never touches theirs.
 - **Rounds.** Every few hours of the day it looks at everything at once, because the best of what it has to say
   is in two places: a charge in the finance program, and the note that says it was cancelled.
 - **The night.** At four it reads the talks of the day, puts its notes in order, and the conversation begins

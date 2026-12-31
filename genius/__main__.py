@@ -84,7 +84,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
     (shared / "names.json").write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
 
     clock = Clock(store, words, person["zone"])
-    programs = Programs(rules.connectors, data, shared, files, lambda: clock.zone)
+    programs = Programs(rules.connectors, data, shared, lambda: clock.zone)
     chat = Telegram(os.environ["TELEGRAM_TOKEN"], person["code"], store, files, shared / "voice", words)
     link = Link(store, words, clock, chat.say)
     chat.told = lambda text: link.tell("said", text)
@@ -108,8 +108,8 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
         accounts.lend(clock.zone, model=person.get("model", ""))
         await link.reopen()
 
-    async def event(text: str) -> None:
-        await link.tell("event", text)
+    async def event(text: str, facts: dict[str, str] | None = None) -> None:
+        await link.tell("event", text, facts=facts)
 
     async def answered(text: str) -> None:
         await link.tell("answer", text)

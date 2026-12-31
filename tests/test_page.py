@@ -35,8 +35,8 @@ class Desk(House):
         super().__init__(tmp_path, Rules.load(ROOT / "connectors"))
         (tmp_path / "google.toml").write_text('client_id = "me"\nclient_secret = "hush"\n')
         self.said, self.changes = list[tuple[str, ...]](), 0
-        rules, files = self.door.rules, self.chat.files
-        programs = Programs(rules.connectors, tmp_path, tmp_path, files, self.zone)
+        rules = self.door.rules
+        programs = Programs(rules.connectors, tmp_path, tmp_path, self.zone)
         self.accounts = Accounts(
             rules, self.keys, programs, self.door, tmp_path, tmp_path, "https://painel.test/me", self.changed
         )

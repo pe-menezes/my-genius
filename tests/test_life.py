@@ -157,8 +157,10 @@ def test_a_reminder_does_not_go_on_forever(clock: Clock) -> None:
 
 
 # What is new in the accounts
-def looked(home: Home, name: str) -> Any:
-    return news.look(next(c for c in home.door.rules.connectors if c.name == name), home.door)
+async def looked(home: Home, name: str) -> list[str]:
+    lines, facts = await news.look(next(c for c in home.door.rules.connectors if c.name == name), home.door)
+    home.store.keep(facts)
+    return lines
 
 
 def ago(hours: float) -> str:
@@ -276,6 +278,66 @@ def test_an_event_is_gone_only_when_the_calendar_says_so(tmp_path: Path) -> None
         assert await looked(home, "calendar") == []
 
     at_home(tmp_path, life)
+
+
+def test_what_is_told_and_where_it_stopped_are_kept_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def falls(*_: Any) -> None:
+        raise OSError("the power went")
+
+    with monkeypatch.context() as cut:
+        cut.setattr(Store, "fact", falls)
+        with pytest.raises(OSError, match="power"):
+            Store(tmp_path / "db").hear("event", "WhatsApp", facts={"news whatsapp": "2"})
+    store = Store(tmp_path / "db")
+    assert store.unheard() == [] and store.fact("news whatsapp") is None  # it looks again, and finds it
+    store.hear("event", "WhatsApp", facts={"news whatsapp": "2"})
+    store = Store(tmp_path / "db")  # it fell right after
+    assert [row["text"] for row in store.unheard()] == ["WhatsApp"] and store.fact("news whatsapp") == "2"
+
+
+def test_an_account_that_breaks_stops_nobody(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(news, "SOON", 0.01)
+    monkeypatch.setattr(news, "EVERY", 0.01)
+    store, told, marks = Store(tmp_path / "db"), list[str](), list[str]()
+
+    def account(name: str, ways: list[Any]) -> Any:
+        async def new(read: Any, mark: str, words: Any) -> Any:
+            marks.append(f"{name} {mark}")
+            way = ways.pop(0) if len(ways) > 1 else ways[0]
+            if isinstance(way, Exception):
+                raise way
+            return way
+
+        return SimpleNamespace(name=name, title=name, words={}, program=(), code=SimpleNamespace(news=new))
+
+    busy = sqlite3.OperationalError("database is locked")
+    rules = SimpleNamespace(
+        connectors=[
+            account("odd", [RuntimeError("nobody thought of this")]),
+            account("base", [([], "7"), busy, busy, (["it came"], "8"), ([], "8")]),
+            account("fine", [(["hello"], "1"), ([], "1")]),
+        ]
+    )
+    door = SimpleNamespace(
+        store=store, rules=rules, keys=SimpleNamespace(named=bool), ask=lambda c: None, zone=lambda: "UTC"
+    )
+    programs = SimpleNamespace(data=tmp_path, copy=lambda c: tmp_path)
+
+    async def wake(text: str, facts: dict[str, str]) -> None:
+        told.append(text)
+        store.keep(facts)
+
+    async def life() -> None:
+        with suppress(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await news.run(door, programs, wake)  # type: ignore[arg-type]
+
+    asyncio.run(life())
+    assert told.count("fine\nhello") == 1 and told.count("base\nit came") == 1
+    assert sum("does not answer: database is locked" in text for text in told) == 1
+    assert [mark for mark in marks if "base" in mark][:5] == ["base ", "base 7", "base 7", "base 7", "base 8"]
 
 
 def test_a_copy_that_stopped_being_made_is_told_once_a_day(tmp_path: Path) -> None:

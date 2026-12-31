@@ -7,6 +7,7 @@ a connector says what is news there (`news`), and keeps a mark of where it stopp
 from __future__ import annotations
 
 import logging
+import sqlite3
 import time
 from asyncio import sleep, timeout
 from collections.abc import Awaitable, Callable
@@ -32,31 +33,28 @@ LATE = (
 )
 
 
-async def look(connector: Connector, door: Door, copy: str = "") -> list[str]:
-    """What is new since the last look, one line each. The first look only finds out where it begins."""
-    store, name = door.store, connector.name
+async def look(connector: Connector, door: Door, copy: str = "") -> tuple[list[str], dict[str, str]]:
+    """What is new since the last look, one line each, and what to keep of this one, together with them. The
+    first look only finds out where it begins. What fails in one account stays in it."""
+    store, name, now = door.store, connector.name, time.time()
     words = connector.words | {"here": door.zone(), "copy": copy}
     try:
         async with timeout(LIMIT):
             lines, mark = await connector.code.news(
                 door.ask(connector), store.fact(f"news {name}") or "", words
             )
-    except (OSError, Refused, LookupError, TypeError, ValueError, AttributeError) as error:
-        LOG.info("%s: %s", name, type(error).__name__)
-        if not isinstance(error, OSError | Refused):  # it is not the account, so it may be the mark
-            store.fact(f"news {name}", "")
-        elif isinstance(error, OSError) and time.time() - float(store.fact(f"down {name}") or 0) > AGAIN:
-            store.fact(f"down {name}", str(time.time()))
-            store.fact(f"why {name}", str(error)[:200])
-            return [DOWN.format(name=name, why=error)]
-        return []
-    before = float(store.fact(f"looked {name}") or 0)
-    store.fact(f"looked {name}", str(time.time()))
-    store.fact(f"news {name}", mark)
-    store.fact(f"down {name}", "0")
-    if lines and store.wrote(name, before):
+    except Exception as error:
+        LOG.warning("%s: %s", name, type(error).__name__)
+        if isinstance(error, OSError | sqlite3.Error):  # where it stopped stays, and it looks again
+            if now - float(store.fact(f"down {name}") or 0) <= AGAIN:
+                return [], {}
+            facts = {f"down {name}": str(now), f"why {name}": str(error)[:200]}
+            return [DOWN.format(name=name, why=error)], facts
+        return [], {} if isinstance(error, Refused) else {f"news {name}": ""}  # it may be the mark
+    lines = list(lines)
+    if lines and store.wrote(name, float(store.fact(f"looked {name}") or 0)):
         lines.append(YOURS)
-    return list(lines)
+    return lines, {f"looked {name}": str(now), f"news {name}": mark, f"down {name}": "0"}
 
 
 def late(copied: Path, store: Store) -> str:
@@ -69,7 +67,7 @@ def late(copied: Path, store: Store) -> str:
     return LATE.format(hours=round(age / 3600))
 
 
-async def run(door: Door, programs: Programs, wake: Callable[[str], Awaitable[None]]) -> None:
+async def run(door: Door, programs: Programs, wake: Callable[..., Awaitable[None]]) -> None:
     for turn in count():
         outside = turn % (EVERY // SOON) == 0
         if outside and (old := late(programs.data / "copied", door.store)):
@@ -78,7 +76,11 @@ async def run(door: Door, programs: Programs, wake: Callable[[str], Awaitable[No
             if not (outside or connector.program):
                 continue
             key = programs.linked(connector) if connector.program else door.keys.named(connector.name)
-            linked = hasattr(connector.code, "news") and key
-            if linked and (lines := await look(connector, door, str(programs.copy(connector)))):
-                await wake(f"{connector.title}\n" + "\n".join(lines))
+            if not (hasattr(connector.code, "news") and key):
+                continue
+            lines, facts = await look(connector, door, str(programs.copy(connector)))
+            if lines:
+                await wake("\n".join([connector.title, *lines]), facts)
+            else:
+                door.store.keep(facts)
         await sleep(SOON)

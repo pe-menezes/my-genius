@@ -3,13 +3,14 @@ opens the account. And what is new there, when it is theirs."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 from time import time
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -52,11 +53,13 @@ SELECT jid, name, kind, last_message_ts, muted_until <> 0, archived FROM chats W
 NEW = "Something new was said there. Bring yourself up to date with it."
 PAUSE, LONG = 180, 600  # seconds with nobody writing, and the most that it waits while they write
 FRESH = 2 * 24 * 3600  # seconds in which a message may still be changed or taken back
+KEPT = 24 * 3600  # and in which a file that was brought to be read stays
 TOOLS = [
     {
         "name": "whatsapp_file",
-        "description": "Bring a photo, a voice note or a file of a WhatsApp message to the folder that the "
-        "two of you share. It answers where it is. For a voice note, `hear` it then.",
+        "description": "Bring a photo, a voice note or a file of a WhatsApp message, to read it. It answers "
+        "where it is, and it stays there for a day. For a voice note, `hear` it then. One that they want to "
+        "keep, copy to the folder that the two of you share.",
         "inputSchema": {
             "type": "object",
             "properties": {"chat": {"type": "string"}, "id": {"type": "string"}},
@@ -75,23 +78,19 @@ def linked(home: Path) -> bool:
         return there.execute("SELECT 1 FROM whatsmeow_device LIMIT 1").fetchone() is not None
 
 
-async def call(name: str, given: dict[str, Any], run: Any, files: Path) -> str:
-    with TemporaryDirectory() as apart:  # what is in it after is of this message, and of no other
-        words = ("media", "download", "--chat", given["chat"], "--id", given["id"], "--output", apart)
-        said = await run("--read-only", *words, wait=120)
-        came = [one for one in Path(apart).rglob("*") if one.is_file()]
-        if len(came) != 1:
-            return f"It did not come, so tell them that. What the program said: {said[-300:] or 'nothing'}"
-        folder, number = files / "WhatsApp", 1
-        folder.mkdir(exist_ok=True)
-        folder.chmod(0o777)
-        path = folder / came[0].name
-        while path.exists() and path.read_bytes() != came[0].read_bytes():
-            number += 1
-            path = folder / f"{came[0].stem} ({number}){came[0].suffix}"
-        shutil.copyfile(came[0], path)
-        path.chmod(0o666)
-        return f"~/{files.name}/WhatsApp/{path.name}"
+async def call(name: str, given: dict[str, Any], run: Any, copy: Path) -> str:
+    """Each one in a place of its own, away from the files of the person: this is only to read."""
+    (copy / "files").mkdir(exist_ok=True)
+    apart = Path(mkdtemp(dir=copy / "files"))
+    words = ("media", "download", "--chat", given["chat"], "--id", given["id"], "--output", str(apart))
+    said = await run("--read-only", *words, wait=120)
+    came = [one for one in apart.rglob("*") if one.is_file()]
+    if len(came) != 1:
+        return f"It did not come, so tell them that. What the program said: {said[-300:] or 'nothing'}"
+    there = came[0].replace(apart / came[0].name)
+    there.chmod(0o644)
+    apart.chmod(0o755)
+    return f"/shared/accounts/{copy.name}/{there.relative_to(copy)}"
 
 
 def share(home: Path, copy: Path, zone: str) -> None:
@@ -100,6 +99,9 @@ def share(home: Path, copy: Path, zone: str) -> None:
     def stamp(at: float | None) -> str | None:
         return datetime.fromtimestamp(at, ZoneInfo(zone)).strftime("%Y-%m-%d %H:%M:%S") if at else None
 
+    for old in (copy / "files").glob("*"):
+        if time() - old.stat().st_mtime > KEPT:
+            shutil.rmtree(old, ignore_errors=True)
     account = sqlite3.connect(f"file:{home / 'wacli.db'}?mode=ro", uri=True, timeout=5)
     with closing(account) as there, closing(sqlite3.connect(copy / "messages.db")) as here, here:
         here.executescript(SCHEMA)
@@ -115,20 +117,29 @@ def share(home: Path, copy: Path, zone: str) -> None:
 
 async def news(read: Read, mark: str, words: dict[str, str]) -> tuple[list[str], str]:
     """Only that something came, once they pause. To read it, to follow its threads and to know what matters
-    is for who is told. When the account is linked, months of old messages come in for a while. They get a new
-    number and keep their hour, and are news to nobody."""
+    is for who is told."""
     base = Path(words["copy"]) / "messages.db"
     if not base.exists():
         return [], mark
-    now = datetime.now(ZoneInfo(words["here"]))
-    hour, paused, waited = (f"{now - timedelta(seconds=ago):%Y-%m-%d %H:%M:%S}" for ago in (0, PAUSE, LONG))
-    seen, since = json.loads(mark) if mark else [None, hour]
-    came = "SELECT max(n), min(at), max(at) FROM messages WHERE n > ? AND at > datetime(?, '-10 minutes')"
+    return await asyncio.to_thread(came, base, mark, datetime.now(ZoneInfo(words["here"])))
+
+
+def came(base: Path, mark: str, now: datetime) -> tuple[list[str], str]:
+    """When the account is linked, years of old messages come in for a while, with new numbers and their old
+    hours. What is from before the link is news to nobody, whenever it gets here."""
+    clock = lambda ago: f"{now - timedelta(seconds=ago):%Y-%m-%d %H:%M:%S}"  # noqa: E731
+    there = base.with_name("linked")
+    linked = there.read_text().strip() if there.exists() else clock(0)
+    seen, since = json.loads(mark) if mark else [0, linked]
+    if there.exists() and linked > since:  # it was linked again, and the numbers began again too
+        seen, since = 0, linked
     with closing(sqlite3.connect(f"file:{base}?mode=ro", uri=True)) as here:
         top = here.execute("SELECT coalesce(max(n), 0) FROM messages").fetchone()[0]
-        last, first, latest = here.execute(came, (top if seen is None else seen, since)).fetchone()
-    if last is None:
+        find = "SELECT min(at), max(at) FROM messages WHERE n > ? AND at > ?"
+        first, last = here.execute(find, (seen, since)).fetchone()
+    if first is None:
         return [], json.dumps([top, since])
-    if latest > paused and first > waited:
-        return [], mark
-    return [NEW], json.dumps([top, max(since, min(latest, hour))])
+    if last > clock(PAUSE) and first > clock(LONG):
+        return [], json.dumps([seen, since])
+    late = datetime.fromisoformat(min(last, clock(0))) - timedelta(minutes=10)  # some come out of order
+    return [NEW], json.dumps([top, max(since, f"{late:%Y-%m-%d %H:%M:%S}")])

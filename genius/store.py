@@ -153,11 +153,18 @@ class Store:
         return self.db.execute(find + "GROUP BY origin", (since,)).fetchall()
 
     # What the assistant still has to hear. It stays here until its computer says it took it.
-    def hear(self, origin: str, text: str, came: str | None = None) -> sqlite3.Row | None:
-        """Nothing back when it had already come: the chat hands a message over again after a fall."""
+    def hear(
+        self, origin: str, text: str, came: str | None = None, facts: dict[str, str] | None = None
+    ) -> sqlite3.Row | None:
+        """Nothing back when it had already come: the chat hands a message over again after a fall. What is in
+        `facts` is kept with it, or neither of them is: where a look stopped goes with what it found."""
         made = "INSERT OR IGNORE INTO inputs(at,origin,text,came) VALUES(?,?,?,?) RETURNING *"
-        row: sqlite3.Row | None = self.db.execute(made, (time.time(), origin, text, came)).fetchone()
-        return row
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            rows: list[sqlite3.Row] = self.db.execute(made, (time.time(), origin, text, came)).fetchall()
+            for name, value in (facts or {}).items():
+                self.fact(name, value)
+        return rows[0] if rows else None
 
     def unheard(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM inputs WHERE taken=0 ORDER BY id").fetchall()
@@ -209,6 +216,10 @@ class Store:
         self.db.execute("DELETE FROM asks WHERE settled<?", (old,))
         self.db.execute("DELETE FROM inputs WHERE taken>0 AND at<?", (old,))
         self.db.execute("DELETE FROM turns WHERE at<?", (old,))
+
+    def keep(self, facts: dict[str, str]) -> None:
+        for name, value in facts.items():
+            self.fact(name, value)
 
     def fact(self, name: str, value: str | None = None) -> str | None:
         if value is not None:

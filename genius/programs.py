@@ -13,8 +13,10 @@ import shutil
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from genius.rules import Connector
 
@@ -24,10 +26,10 @@ AGAIN, LEAVE = 30, 10  # seconds between two looks at each program, and that it 
 
 class Programs:
     def __init__(
-        self, connectors: list[Connector], data: Path, shared: Path, files: Path, zone: Callable[[], str]
+        self, connectors: list[Connector], data: Path, shared: Path, zone: Callable[[], str]
     ) -> None:
         self.connectors = [c for c in connectors if c.program]
-        self.data, self.shared, self.files, self.zone = data, shared, files, zone
+        self.data, self.shared, self.zone = data, shared, zone
         self._kept: dict[str, asyncio.subprocess.Process] = {}  # the one of each that stays open
         self._turn: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._known: dict[str, bool] = {}
@@ -82,6 +84,8 @@ class Programs:
             async with asyncio.timeout(wait):
                 while run.returncode is None and not self.linked(connector):
                     await asyncio.sleep(0.2)
+            now = datetime.now(ZoneInfo(self.zone()))  # what is from before this is not news
+            (self.copy(connector) / "linked").write_text(f"{now:%Y-%m-%d %H:%M:%S}\n")
             joined()
             await run.wait()
         except TimeoutError:
@@ -131,7 +135,7 @@ class Programs:
         for connector in self.connectors:
             if name in [tool["name"] for tool in getattr(connector.code, "TOOLS", ())]:
                 run = lambda *words, wait=60: self.command(connector, *words, wait=wait)  # noqa: E731, B023
-                return str(await connector.code.call(name, given, run, self.files))
+                return str(await connector.code.call(name, given, run, self.copy(connector)))
         return None
 
     async def run(self, changed: Callable[[], Awaitable[None]]) -> None:

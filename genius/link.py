@@ -36,8 +36,10 @@ class Link:
     async def serve(self, path: Path) -> asyncio.Server:
         return await opening(path, self._computer, 16 * 1024 * 1024)
 
-    async def tell(self, origin: Origin, text: str, came: str | None = None) -> None:
-        if row := self.store.hear(origin, text, came):
+    async def tell(
+        self, origin: Origin, text: str, came: str | None = None, facts: dict[str, str] | None = None
+    ) -> None:
+        if row := self.store.hear(origin, text, came, facts):
             await self._input(row)
 
     async def stop(self) -> None:

@@ -4,11 +4,17 @@ wacli 0.31.0 was seen to do on a server: its files come before the phone, it say
 lets in only one of itself, and it stays until all the old messages came."""
 
 import asyncio
+import json
+import os
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import closing
+from datetime import datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -111,16 +117,9 @@ def wrote(home: Path, text: str, chat: str = "5521@s.whatsapp.net", **more: Any)
 
 
 def programs(tmp_path: Path) -> Programs:
+    (tmp_path / "shared").mkdir(exist_ok=True)
     rules = Rules.load(ROOT / "connectors")
-    for place in ("shared", "files"):
-        (tmp_path / place).mkdir(exist_ok=True)
-    return Programs(
-        rules.connectors,
-        tmp_path / "data",
-        tmp_path / "shared",
-        tmp_path / "files",
-        lambda: "America/Sao_Paulo",
-    )
+    return Programs(rules.connectors, tmp_path / "data", tmp_path / "shared", lambda: "America/Sao_Paulo")
 
 
 def test_the_computer_reads_the_messages_and_not_what_opens_the_account(
@@ -157,17 +156,33 @@ def test_the_computer_reads_the_messages_and_not_what_opens_the_account(
     everything = b"".join(path.read_bytes() for path in (tmp_path / "shared").rglob("*") if path.is_file())
     assert b"SECRET" not in everything and b"KEYS" not in everything
     assert [tool["name"] for tool in ours.tools()] == ["whatsapp_file"]
-    given = {"chat": "5521@s.whatsapp.net", "id": "F1"}
-    for name, at in (
-        ("F1", "exame.pdf"),
-        ("F2", "exame (2).pdf"),
-        ("F1", "exame.pdf"),
-    ):  # one name, two files
-        assert asyncio.run(ours.call("whatsapp_file", given | {"id": name})) == f"~/files/WhatsApp/{at}"
-        assert (tmp_path / "files/WhatsApp" / at).read_text() == name
-    assert "It did not come" in str(asyncio.run(ours.call("whatsapp_file", given | {"id": "GONE"})))
-    assert "--read-only media download" in (account / "calls").read_text()
     assert asyncio.run(ours.call("another", {})) is None
+
+
+def test_a_file_is_only_to_read_and_has_nothing_to_do_with_theirs(tmp_path: Path, account: Path) -> None:
+    ours = programs(tmp_path)
+    whatsapp = next(c for c in ours.connectors if c.name == "whatsapp")
+    joined(account)
+    theirs = tmp_path / "Files/WhatsApp/exame.pdf"  # they kept this very one before
+    theirs.parent.mkdir(parents=True)
+    theirs.write_text("F1")
+
+    def bring(name: str) -> str:
+        return str(asyncio.run(ours.call("whatsapp_file", {"chat": "5521@s.whatsapp.net", "id": name})))
+
+    first, second = bring("F1"), bring("F1")
+    here = [
+        Path(one.replace("/shared/accounts/whatsapp", str(ours.copy(whatsapp)))) for one in (first, second)
+    ]
+    assert first.startswith("/shared/accounts/whatsapp/files/") and first != second
+    assert [one.read_text() for one in here] == ["F1", "F1"] and here[0].name == "exame.pdf"
+    assert all(one.stat().st_mode & 0o044 for one in here)  # who reads it is another user
+    assert (
+        "It did not come" in bring("GONE") and "--read-only media download" in (account / "calls").read_text()
+    )
+    os.utime(here[0].parent, (0, time.time() - 25 * 3600))  # and it goes by itself, also if nobody read it
+    whatsapp.code.share(account, ours.copy(whatsapp), "America/Sao_Paulo")
+    assert not here[0].parent.exists() and here[1].exists() and theirs.read_text() == "F1"
 
 
 def test_what_was_taken_back_leaves_the_copy(tmp_path: Path, account: Path) -> None:
@@ -206,11 +221,15 @@ def test_it_is_told_that_something_came_once_they_pause(
     async def life(home: Home) -> None:
         async def told() -> bool:
             whatsapp.code.share(account, ours.copy(whatsapp), "America/Sao_Paulo")
-            return bool(await news.look(whatsapp, home.door, str(ours.copy(whatsapp))))
+            lines, facts = await news.look(whatsapp, home.door, str(ours.copy(whatsapp)))
+            home.store.keep(facts)
+            return bool(lines)
 
         def ago(seconds: float, text: str, **more: Any) -> None:
             wrote(account, text, ts=int(time.time() - seconds), **more)
 
+        begun = datetime.now(ZONE) - timedelta(seconds=300)
+        (ours.copy(whatsapp) / "linked").write_text(f"{begun:%Y-%m-%d %H:%M:%S}")
         assert not await told()  # nothing came yet
         for month in (5, 1, 3):  # it was just linked, and the phone sends the old ones in its own order
             ago(month * 30 * 24 * 3600, "do ano passado")
@@ -339,3 +358,104 @@ def test_taken_off_the_phone_it_is_not_linked_and_can_be_again(linking: Linking)
 
     linking.run(life)
     assert "revoked" not in linking.calls()
+
+
+ZONE = ZoneInfo("America/Sao_Paulo")
+
+
+class Since:
+    """An account that was just linked, seen every half minute from then on."""
+
+    def __init__(self, linking: Linking) -> None:
+        self.home, self.copy = linking.home, linking.ours.copy(linking.whatsapp)
+        self.code, self.mark, self.clock = linking.whatsapp.code, "", 0
+
+        async def life() -> None:
+            linking.accounts.pair("whatsapp", "5521999999999")
+            await linking.until(lambda: bool(linking.code()))
+            (linking.home / "typed").touch()
+            await linking.until(lambda: "sync --follow" in linking.calls())
+
+        linking.run(life)
+        self.begun = datetime.fromisoformat((self.copy / "linked").read_text().strip()).replace(tzinfo=ZONE)
+
+    def wrote(self, text: str, seconds: float) -> None:
+        wrote(self.home, text, ts=int(self.begun.timestamp() + seconds))
+
+    def years(self, many: int) -> None:
+        old = [
+            ("5521@s.whatsapp.net", f"H{n}", self.begun.timestamp() - 9e6 + n, "antiga") for n in range(many)
+        ]
+        with sqlite3.connect(self.home / "wacli.db") as base:
+            into = "INSERT INTO messages(chat_jid, msg_id, ts, from_me, text) VALUES(?,?,?,0,?)"
+            base.executemany(into, old)
+
+    def told(self, until: int) -> int:
+        said = 0
+        while self.clock < until:
+            self.clock += 30
+            self.code.share(self.home, self.copy, str(ZONE))
+            now = self.begun + timedelta(seconds=self.clock)
+            lines, self.mark = self.code.came(self.copy / "messages.db", self.mark, now)
+            said += len(lines)
+        return said
+
+
+@pytest.mark.parametrize("when", ["with the years before it", "after them", "in the middle of them"])
+def test_the_first_message_after_the_link_is_told_and_the_years_before_are_not(
+    linking: Linking, when: str
+) -> None:
+    here = Since(linking)
+    here.years(2500)
+    if when == "with the years before it":
+        here.wrote("posso ligar?", 5)
+    assert here.told(until=30) == 0
+    if when != "with the years before it":
+        here.wrote("posso ligar?", 5)
+    here.years(2500 if when == "in the middle of them" else 0)
+    assert here.told(until=660) == 1
+
+
+def test_only_the_years_before_the_link_say_nothing(linking: Linking) -> None:
+    here = Since(linking)
+    here.years(5000)
+    assert here.told(until=660) == 0
+
+
+def test_linked_again_the_numbers_begin_again_and_it_hears_all_the_same(linking: Linking) -> None:
+    here = Since(linking)
+    here.mark = json.dumps(
+        [90000, f"{here.begun - timedelta(days=3):%Y-%m-%d %H:%M:%S}"]
+    )  # of the time before
+    here.years(100)
+    here.wrote("voltei", 5)
+    assert here.told(until=660) == 1
+
+
+def test_a_base_that_is_busy_stops_nothing_else(tmp_path: Path, account: Path) -> None:
+    ours, beats = programs(tmp_path), [time.time()]
+    whatsapp = ours.connectors[0]
+    base = ours.copy(whatsapp) / "messages.db"
+    wrote(account, "oi", ts=int(time.time()) - 200)
+    whatsapp.code.share(account, base.parent, "America/Sao_Paulo")
+    (base.parent / "linked").write_text("2020-01-01 00:00:00")
+
+    async def life(home: Home) -> None:
+        async def beat() -> None:
+            while True:
+                await asyncio.sleep(0.02)
+                beats.append(time.time())
+
+        beating = asyncio.create_task(beat())
+        with closing(sqlite3.connect(base, isolation_level=None)) as other:
+            other.execute("BEGIN EXCLUSIVE")
+            looking = asyncio.create_task(news.look(whatsapp, home.door, str(base.parent)))
+            await asyncio.sleep(0.6)
+            assert not looking.done()
+            other.execute("COMMIT")
+        lines, _ = await looking
+        beating.cancel()
+        assert lines and max(b - a for a, b in pairwise(beats)) < 0.4  # everything else went on
+
+    (tmp_path / "home").mkdir()
+    at_home(tmp_path / "home", life)

@@ -13,7 +13,9 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import closing
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +28,24 @@ AGAIN, DOUBT = -0.35, -0.7  # how sure it has to be of its words, not to hear ag
 FFMPEG = "ffmpeg -v error -i {} -vn -ac 1 -ar 16000 -f s16le -"
 
 Piece = tuple[float, float, str, float]  # from when to when, the words, and how sure it is of them
+
+
+def decoded(command: list[str], size: int) -> Generator[bytes]:
+    """A short note can be accepted on the first chunk. Check the decoder before yielding the last one."""
+    with subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as run:
+        assert run.stdout
+        try:
+            while len(chunk := run.stdout.read(size)) == size:
+                yield chunk
+        except BaseException:  # the caller stopped partway through a long recording
+            run.kill()
+            raise
+    if run.returncode:
+        raise ValueError(f"FFmpeg could not decode the recording (exit {run.returncode})")
+    if chunk:
+        yield chunk
 
 
 def names(memory: Path, room: int = 400) -> str:
@@ -50,26 +70,23 @@ class Ears:
         self.model = faster_whisper.WhisperModel(str(MODEL), "cpu", compute_type="int8", cpu_threads=threads)
         self.many = faster_whisper.BatchedInferencePipeline(self.model)
 
-    def windows(self, path: Path) -> Iterator[Any]:
+    def windows(self, path: Path) -> Generator[Any]:
         import numpy as np  # type: ignore[import-not-found,unused-ignore]
 
-        pipe, whole = subprocess.PIPE, WINDOW * RATE * 2
+        whole = WINDOW * RATE * 2
         command = [part.format(path) for part in FFMPEG.split()]
-        run = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=pipe, stderr=pipe)
-        assert run.stdout and run.stderr
         left = np.zeros(0, dtype=np.float32)
-        while data := run.stdout.read(whole):
-            sound = np.concatenate([left, np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768])
-            cut, frame = len(sound), RATE // 50
-            if len(data) == whole:  # there may be more, so it stops at the quietest moment near the end
-                level = np.abs(sound[-SEARCH * RATE :]).reshape(-1, frame).mean(axis=1)
-                cut += (int(level.argmin()) + 1) * frame - SEARCH * RATE
-            left = sound[cut:]
-            yield sound[:cut]
+        with closing(decoded(command, whole)) as chunks:
+            for data in chunks:
+                sound = np.concatenate([left, np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768])
+                cut, frame = len(sound), RATE // 50
+                if len(data) == whole:  # there may be more, so it stops at the quietest moment near the end
+                    level = np.abs(sound[-SEARCH * RATE :]).reshape(-1, frame).mean(axis=1)
+                    cut += (int(level.argmin()) + 1) * frame - SEARCH * RATE
+                left = sound[cut:]
+                yield sound[:cut]
         if len(left):
             yield left
-        if run.wait():
-            raise ValueError(run.stderr.read().decode("utf-8", "replace").strip()[-200:])
 
     def hear(self, sounds: Iterator[Any]) -> Iterator[Piece]:
         start, known = 0.0, names(MEMORY) or None
@@ -105,13 +122,14 @@ class Ears:
 
     def note(self, path: Path) -> dict[str, Any]:
         """A voice note, for whoever is waiting for it: the words, and whether they are to be trusted."""
-        begun, sounds = time.time(), self.windows(path)
-        first = next(sounds, None)
+        begun = time.time()
         pieces: list[Piece] = []
-        if first is not None and len(first) < SHORT * RATE:
-            pieces = self.quick(first)
-        if first is not None and (not pieces or sureness(pieces) < AGAIN):
-            pieces = list(self.hear(iter([first, *sounds])))
+        with closing(self.windows(path)) as sounds:
+            first = next(sounds, None)
+            if first is not None and len(first) < SHORT * RATE:
+                pieces = self.quick(first)
+            if first is not None and (not pieces or sureness(pieces) < AGAIN):
+                pieces = list(self.hear(chain((first,), sounds)))
         text, sure = " ".join(words for _, _, words, _ in pieces), sureness(pieces)
         took = round(time.time() - begun, 1)
         return {"text": text, "doubt": bool(text) and sure < DOUBT, "sure": round(sure, 2), "took": took}

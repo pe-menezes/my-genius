@@ -3,15 +3,61 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import signal
 import sys
+from collections.abc import Generator, Iterator
+from contextlib import closing
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
-from computer import review
+from computer import hear, review
 from computer.agent import Ears
 from computer.children import last_error, stop
+
+
+def test_a_partial_voice_note_cannot_bypass_decoder_failure() -> None:
+    code = "import sys; sys.stdout.buffer.write(b'partial'); sys.exit(7)"
+    with pytest.raises(ValueError, match=r"FFmpeg.*exit 7"):
+        next(hear.decoded([sys.executable, "-c", code], 128))
+
+
+def test_verbose_decoder_cannot_block_the_audio_pipe() -> None:
+    code = (
+        "import signal, sys; signal.alarm(5); sys.stderr.write('warning' * 200000); "
+        "sys.stdout.buffer.write(b'abcdefgh')"
+    )
+    assert list(hear.decoded([sys.executable, "-c", code], 3)) == [b"abc", b"def", b"gh"]
+
+
+def test_stopping_during_a_recording_reaps_the_decoder() -> None:
+    code = "import os, signal; signal.alarm(5); os.write(1,os.getpid().to_bytes(8,'big')); signal.pause()"
+    with closing(hear.decoded([sys.executable, "-c", code], 8)) as chunks:
+        child = int.from_bytes(next(chunks), "big")
+    with pytest.raises(ChildProcessError):
+        os.waitpid(child, os.WNOHANG)
+
+
+def test_a_long_recording_is_transcribed_one_window_at_a_time() -> None:
+    heard: list[int] = []
+
+    class Recording(hear.Ears):
+        def __init__(self) -> None:
+            pass  # no model for this test
+
+        def windows(self, path: Path) -> Generator[range]:
+            yield range(hear.SHORT * hear.RATE)
+            assert heard == [hear.SHORT * hear.RATE]
+            yield range(12)
+
+        def hear(self, sounds: Iterator[range]) -> Iterator[hear.Piece]:
+            for sound in sounds:
+                heard.append(len(sound))
+                yield (0, 1, str(len(sound)), 0)
+
+    assert Recording().note(Path("example.ogg"))["text"] == f"{hear.SHORT * hear.RATE} 12"
 
 
 def test_a_child_ignoring_shutdown_cannot_hold_the_next_conversation() -> None:

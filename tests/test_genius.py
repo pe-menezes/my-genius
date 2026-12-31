@@ -838,6 +838,32 @@ def test_a_tap_only_counts_on_its_own_message_even_after_a_restart(tmp_path: Pat
     live(tmp_path, rules, life)
 
 
+def test_a_fast_tap_waits_for_the_message_number(
+    tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def life(house: House) -> None:
+        shown, returned = asyncio.Event(), asyncio.Event()
+        write = house.chat._write
+
+        async def delayed(*args: Any) -> int:
+            number = await write(*args)
+            shown.set()  # visible in the chat before the API answered the sender
+            await returned.wait()
+            return number
+
+        monkeypatch.setattr(house.chat, "_write", delayed)
+        await house.post("mail.test", call("send_message", ANA))
+        await shown.wait()
+        tap = asyncio.create_task(house.tap("yes"))
+        await asyncio.sleep(0)
+        assert not house.world.got and house.store.ask_row(1)["card"] is None
+        returned.set()
+        await tap
+        assert len(house.world.got) == 1 and house.store.ask_row(1)["state"] == "done"
+
+    live(tmp_path, rules, life)
+
+
 def test_a_group_keeps_each_body_with_its_own_item(
     tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -314,7 +314,13 @@ class Telegram:
     async def _tap(self, tap: dict[str, Any], tapped: Tapped) -> None:
         action = re.fullmatch(r"(yes|no):([1-9][0-9]{0,18}):([^:]+)", tap["data"])
         card = tap["message"]["message_id"]
-        known = bool(action and await tapped(int(action[2]), action[3], card, action[1] == "yes"))
+        known = False
+        if action and (number := int(action[2])) < 2**63:
+            # A card can be visible before sendMessage returns its number. Let that send finish first.
+            if self._turn.locked() and (row := self.store.find(number)) and row["card"] is None:
+                async with self._turn:
+                    pass
+            known = await tapped(number, action[3], card, action[1] == "yes")
         with suppress(OSError):  # an old tap has nobody left to answer
             told = {} if known else {"text": self.words["was_unknown"], "show_alert": True}
             await self._call("answerCallbackQuery", {"callback_query_id": tap["id"]} | told)

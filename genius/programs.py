@@ -49,7 +49,9 @@ class Programs:
         return self.shared / "accounts" / connector.name
 
     def forget(self, connector: Connector) -> None:
-        for folder in (self.home(connector), self.copy(connector)):
+        """What the computer reads goes first. What tells that they took it off stays until the end, so that a
+        fall in the middle is finished after."""
+        for folder in (self.copy(connector), self.home(connector)):
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir(mode=0o700 if folder == self.home(connector) else 0o755, parents=True)
 

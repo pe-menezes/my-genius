@@ -6,6 +6,7 @@ lets in only one of itself, and it stays until all the old messages came."""
 import asyncio
 import json
 import os
+import shutil
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
@@ -43,7 +44,7 @@ from pathlib import Path
 home, words, TABLES = Path(sys.argv[2]), sys.argv[3:], """
     + repr(TABLES)
     + """
-said = lambda text: (home / "calls").open("a").write(text + "\\n")
+said = lambda text: home.with_name("calls").open("a").write(text + "\\n")
 def leave(text):
     said(f"{words[0]} {words[1]}: {text}"), sys.exit(text)
 if "download" in words:
@@ -72,7 +73,7 @@ elif words[0] == "auth":
     if revoked.exists():
         leave("WhatsApp session was revoked; run `wacli auth logout`")
     print("Starting authentication…", "warning: sync storage is uncapped", sep="\\n", file=sys.stderr)
-    number = (home / "calls").read_text().count("auth --phone 5")
+    number = home.with_name("calls").read_text().count("auth --phone 5")
     print(f"\\nPairing code for +{words[-1]}: ABCD-000{number}", file=sys.stderr, flush=True)
     while not (home / "typed").exists():
         time.sleep(0.02)
@@ -150,20 +151,20 @@ def test_the_computer_reads_the_messages_and_not_what_opens_the_account(
     async def go() -> None:
         keeping = asyncio.create_task(ours.run(moved, nobody))
         await asyncio.sleep(0.2)
-        assert changed == [] and not (account / "calls").exists()
+        assert changed == [] and not account.with_name("calls").exists()
         joined(account)
         wrote(account, "Seu exame está pronto")
         wrote(account, "", media_type="document", filename="exame.pdf", msg_id="F1")
         keeping.cancel()
         keeping = asyncio.create_task(ours.run(moved, nobody))
         for _ in range(100):
-            if (account / "calls").exists() and (ours.copy(whatsapp) / "messages.db").exists():
+            if account.with_name("calls").exists() and (ours.copy(whatsapp) / "messages.db").exists():
                 break
             await asyncio.sleep(0.05)
         keeping.cancel()
 
     asyncio.run(go())
-    assert "sync --follow --presence-mode quiet" in (account / "calls").read_text()
+    assert "sync --follow --presence-mode quiet" in account.with_name("calls").read_text()
     with sqlite3.connect(ours.copy(whatsapp) / "messages.db") as base:
         find = "SELECT m.who, m.text FROM search s JOIN messages m ON m.n = s.rowid "
         find += "WHERE search MATCH 'esta clinica'"
@@ -193,7 +194,8 @@ def test_a_file_is_only_to_read_and_has_nothing_to_do_with_theirs(tmp_path: Path
     assert [one.read_text() for one in here] == ["F1", "F1"] and here[0].name == "exame.pdf"
     assert all(one.stat().st_mode & 0o044 for one in here)  # who reads it is another user
     assert (
-        "It did not come" in bring("GONE") and "--read-only media download" in (account / "calls").read_text()
+        "It did not come" in bring("GONE")
+        and "--read-only media download" in account.with_name("calls").read_text()
     )
     os.utime(here[0].parent, (0, time.time() - 25 * 3600))  # and it goes by itself, also if nobody read it
     whatsapp.code.share(account, ours.copy(whatsapp), "America/Sao_Paulo")
@@ -286,7 +288,7 @@ class Linking:
         return [path.name for folder in both for path in folder.iterdir()]
 
     def calls(self) -> str:
-        return (self.home / "calls").read_text() if (self.home / "calls").exists() else ""
+        return self.home.with_name("calls").read_text() if self.home.with_name("calls").exists() else ""
 
     async def until(self, what: Callable[[], bool]) -> None:
         async with asyncio.timeout(8):
@@ -409,6 +411,50 @@ def test_taken_off_while_it_was_away_it_is_over_as_soon_as_it_is_back(linking: L
     linking.run(life)
 
 
+def test_another_phone_right_after_begins_with_nothing_of_the_one_before(linking: Linking) -> None:
+    copy = linking.ours.copy(linking.whatsapp)
+    joined(linking.home)
+    wrote(linking.home, "da conta de antes")
+    linking.whatsapp.code.share(linking.home, copy, "America/Sao_Paulo")
+    (copy / "files/one").mkdir(parents=True)
+    (linking.home / "SESSION_REVOKED").write_text("reason=logged out\n")
+
+    async def life() -> None:  # and nobody looked at it in between
+        linking.accounts.pair("whatsapp", "5511888888888")
+        await linking.until(lambda: bool(linking.code()))
+        (linking.home / "typed").touch()
+        await linking.until(lambda: "all came" in linking.calls())
+
+    asyncio.run(life())
+    linking.whatsapp.code.share(linking.home, copy, "America/Sao_Paulo")
+    assert said(copy) == ["antiga"] * 3 and not (copy / "files").exists()
+
+
+def test_a_fall_in_the_middle_of_it_is_finished_after(
+    linking: Linking, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    joined(linking.home)
+    (linking.home / "SESSION_REVOKED").write_text("reason=logged out\n")
+    (linking.ours.copy(linking.whatsapp) / "messages.db").write_text("")
+    take, taken = shutil.rmtree, list[Path]()
+
+    def falls(folder: Path, **how: Any) -> None:
+        if taken:
+            raise RuntimeError("the power went")
+        taken.append(folder)
+        take(folder, **how)
+
+    with monkeypatch.context() as cut:
+        cut.setattr("genius.programs.shutil.rmtree", falls)
+        with pytest.raises(RuntimeError, match="power"):
+            linking.ours.forget(linking.whatsapp)
+
+    async def life() -> None:
+        await linking.until(lambda: linking.here() == [])
+
+    linking.run(life)
+
+
 @pytest.mark.parametrize("why", ["it is busy", "its file is not there", "it waits for the phone"])
 def test_what_cannot_be_told_now_is_not_over(
     linking: Linking, why: str, monkeypatch: pytest.MonkeyPatch
@@ -419,13 +465,15 @@ def test_what_cannot_be_told_now_is_not_over(
         joined(linking.home)
     kept = linking.ours.copy(linking.whatsapp) / "messages.db"
     kept.write_text("")
+    if why == "it waits for the phone":  # what it brought to wait with
+        kept = base
 
     async def life() -> None:
         if why == "it waits for the phone":
             linking.accounts.pair("whatsapp", "5521999999999")
             await linking.until(lambda: bool(linking.code()))
         await asyncio.sleep(0.4)
-        assert kept.exists() and "wacli.db" in linking.here() and linking.told == []
+        assert kept.exists() and linking.told == []
         await linking.until(lambda: not linking.accounts.pairing)
 
     with closing(sqlite3.connect(base if why == "it is busy" else ":memory:", isolation_level=None)) as other:

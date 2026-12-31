@@ -132,11 +132,10 @@ class Accounts:
             await stop(before)
             async with self.programs.alone(connector):
                 with suppress(OSError):
-                    if not self.programs.linked(
-                        connector
-                    ):  # it may still hold one that they took off the phone
-                        with suppress(OSError):
+                    if not self.programs.linked(connector):
+                        with suppress(OSError):  # it may still hold one that they took off the phone
                             await self.programs.command(connector, *connector.link["out"])
+                        self.programs.forget(connector)  # and the next one begins with nothing of it
                     await self.programs.join(connector, *words, hear=heard, joined=joined, wait=PAIRING)
             joined()
 

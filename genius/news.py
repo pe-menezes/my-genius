@@ -14,6 +14,7 @@ import time
 from asyncio import sleep, timeout
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import TypedDict
 
 from genius.clock import told
 from genius.door import Door
@@ -85,23 +86,35 @@ async def look(connector: Connector, door: Door, copy: str = "") -> tuple[list[s
         return [DOWN.format(name=name, why=why)], facts
 
 
+class Unread(TypedDict, total=False):
+    """After confirmation, only the last sequence number remains."""
+
+    n: int
+    since: str
+    times: int
+    next: float
+
+
 def unread(owed: str, since: str, now: float) -> tuple[list[str], str]:
     """What it goes and reads by itself is told until it says that it did. The account may not let it read,
     or the model may go out in the middle. It is always from the first hour: nothing after it was read. The
     number is another when something else came, so that to have read the one before does not close it."""
-    before = json.loads(owed)
-    waits = "since" in before
-    if not since and not (waits and now >= before["next"]):
+    previous: Unread = json.loads(owed)
+    pending = "since" in previous
+    if not since and not (pending and now >= previous["next"]):
         return [], owed
-    times, number = before.get("times", 0), before.get("n", 0) + bool(since)
-    after = {"n": number, "since": before.get("since") or since, "times": times + 1}
-    after["next"] = now + WAIT * 2 ** min(times, LONGER)
-    return [UNREAD.format(**after)] + [BEFORE] * waits, json.dumps(after)
+    times, number = previous.get("times", 0), previous.get("n", 0) + bool(since)
+    reminder: Unread = {"n": number, "since": previous.get("since") or since, "times": times + 1}
+    reminder["next"] = now + WAIT * 2 ** min(times, LONGER)
+    lines = [UNREAD.format(**reminder)]
+    if pending:
+        lines.append(BEFORE)
+    return lines, json.dumps(reminder)
 
 
 def read(store: Store, name: str, number: int | None = None) -> str:
     """It says that it read what waited, by its number, or the account left."""
-    owed = json.loads(store.fact(f"owed {name}") or "{}")
+    owed: Unread = json.loads(store.fact(f"owed {name}") or "{}")
     if "since" not in owed:
         return "Nothing was waiting there."
     if number not in (None, owed["n"]):

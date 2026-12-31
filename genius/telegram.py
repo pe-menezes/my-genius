@@ -165,29 +165,29 @@ class Telegram:
         parts = pieces(text)
         async with self._turn:
             for number, part in enumerate(parts, 1):
-                more: dict[str, Any] = {}
+                options: dict[str, Any] = {}
                 if link.startswith("https://") and number == len(parts):
                     button = {"text": label or self.words["open"], "url": link}
-                    more = {"reply_markup": {"inline_keyboard": [[button]]}}
+                    options = {"reply_markup": {"inline_keyboard": [[button]]}}
                 try:
-                    await self._part(part, more)
+                    await self._part(part, options)
                 except RetryLater:
                     if number > 1:  # replaying the whole answer would repeat the first part
                         raise asyncio.CancelledError from None
                     raise
         await self.told(text)
 
-    async def _part(self, part: str, more: dict[str, Any]) -> None:
+    async def _part(self, part: str, options: dict[str, Any]) -> None:
         try:
-            await self._write(dressed(part), more)
+            await self._write(dressed(part), options)
         except Refused as error:  # better plain than not at all
             LOG.warning("said it plain: %s", error)
-            await self._write(escape(part, quote=False), more)
+            await self._write(escape(part, quote=False), options)
 
-    async def _write(self, html: str, more: dict[str, Any] | None = None) -> int:
+    async def _write(self, html: str, options: dict[str, Any] | None = None) -> int:
         message = {"chat_id": self.owner, "text": html, "parse_mode": "HTML"}
         message["link_preview_options"] = {"is_disabled": True}
-        return int((await self._deliver("sendMessage", message | (more or {})))["message_id"])
+        return int((await self._deliver("sendMessage", message | (options or {})))["message_id"])
 
     async def typing(self) -> None:
         with suppress(OSError):
@@ -233,14 +233,14 @@ class Telegram:
             lines += [f"<blockquote>{escape(text)}</blockquote>"]
         if above:
             lines += ["", escape(self.words["above"].format(parts=len(above)))]
-        before = self.store.find(ask["before"]) if ask["before"] else None
-        if before and before["state"] in ("restored", "doubt"):
+        previous_request = self.store.find(ask["before"]) if ask["before"] else None
+        if previous_request and previous_request["state"] in ("restored", "doubt"):
             lines += ["", escape(self.words["check_first"])]
         elif ask["again"]:
             lines += ["", escape(self.words["again"])]
-        elif before:
-            what = " ".join(f"{before['title']} {before['facts']}".split())[:200]
-            minutes = max(1, int(ask["made"] - before["settled"]) // 60)
+        elif previous_request:
+            what = " ".join(f"{previous_request['title']} {previous_request['facts']}".split())[:200]
+            minutes = max(1, int(ask["made"] - previous_request["settled"]) // 60)
             lines += ["", escape(self.words["already"].format(minutes=minutes, what=what))]
         return "\n".join(lines)
 
@@ -297,10 +297,10 @@ class Telegram:
         updates: list[dict[str, Any]] = await self._call("getUpdates", ask | {"timeout": POLL}, wait=POLL + 8)
         while updates and album(updates[-1]):
             await asyncio.sleep(1)
-            more = await self._call("getUpdates", ask | {"timeout": 0})
-            if len(more) <= len(updates):
+            batch = await self._call("getUpdates", ask | {"timeout": 0})
+            if len(batch) <= len(updates):
                 break
-            updates = more
+            updates = batch
         return updates
 
     async def _update(self, together: list[dict[str, Any]], heard: Heard, tapped: Tapped) -> None:
@@ -469,9 +469,9 @@ class Telegram:
             raise Refused(method, error.code, about if isinstance(about, dict) else {}) from None
         except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
             reason = getattr(error, "reason", error)
-            before = isinstance(
+            failed_before_sending = isinstance(
                 reason, (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError)
             )
-            if not before and method in ("sendMessage", "sendDocument"):
+            if not failed_before_sending and method in ("sendMessage", "sendDocument"):
                 raise Unconfirmed(method) from None
             raise OSError(f"{method}: no connection ({type(reason).__name__})") from None

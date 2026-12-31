@@ -211,8 +211,10 @@ class Page:
         way, about, form = link.get("way"), f"<p>{e(words.get('link', ''))}</p>", ""
         if way == "key":
             form = self._form("/me/key", t["link"], self._field("key", t["key"], "password"), account=name)
-            if there := words.get("page") or link.get("page"):
-                about += f'<p><a href="{e(there)}" target="_blank" rel="noopener">{e(t["make_key"])}</a></p>'
+            if key_page := words.get("page") or link.get("page"):
+                about += (
+                    f'<p><a href="{e(key_page)}" target="_blank" rel="noopener">{e(t["make_key"])}</a></p>'
+                )
         elif way == "sign in":
             form = self._form("/me/sign-in", words.get("go", t["link"]), account=name)
         elif way == "code":

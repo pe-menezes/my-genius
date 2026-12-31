@@ -54,10 +54,10 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> Fin
     if path == "/graphql":
         return await graph(given, read, words)
     if found := re.fullmatch(r"/repos/([^/]+/[^/]+)/pulls/(\d+)/merge", path):
-        one = await read(f"GET {API}/repos/{found[1]}/pulls/{found[2]}", {})
-        about = {"files": one["changed_files"], "more": one["additions"], "less": one["deletions"]}
-        about |= {"head": one["head"]["ref"], "base": one["base"]["ref"]}
-        return request(found[1], one | about, one["head"]["sha"], given.get("sha"), words)
+        pull = await read(f"GET {API}/repos/{found[1]}/pulls/{found[2]}", {})
+        about = {"files": pull["changed_files"], "more": pull["additions"], "less": pull["deletions"]}
+        about |= {"head": pull["head"]["ref"], "base": pull["base"]["ref"]}
+        return request(found[1], pull | about, pull["head"]["sha"], given.get("sha"), words)
     if method == "POST" and (found := re.fullmatch(r"/repos/([^/]+)/([^/]+)/pulls", path)):
         me = await read(f"GET {API}/user", {})
         if found[1].lower() == str(me["login"]).lower():

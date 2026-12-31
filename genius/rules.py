@@ -339,13 +339,22 @@ def addresses(text: str) -> set[str]:
 
 async def pages(read: Read, tool: str, given: dict[str, Any], name: str) -> list[dict[str, Any]]:
     """All that a look finds, and not only its first page."""
-    found, more = list[dict[str, Any]](), dict[str, str]()
+    records: list[dict[str, Any]] = []
+    tokens: set[str] = set()
+    query = given.copy()
     while True:
-        page = await read(tool, given | more)
-        found += page.get(name) or ()
-        if not page.get("nextPageToken"):
-            return found
-        more = {"pageToken": page["nextPageToken"]}
+        page = await read(tool, query)
+        items = page.get(name, [])
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise ValueError(f"invalid {name} page")
+        records.extend(items)
+        token = page.get("nextPageToken")
+        if token is None or token == "":
+            return records
+        if not isinstance(token, str) or token in tokens:
+            raise ValueError("invalid or repeated page token")
+        tokens.add(token)
+        query = given | {"pageToken": token}
 
 
 def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

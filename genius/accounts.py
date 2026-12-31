@@ -51,9 +51,9 @@ class Accounts:
         self._asked: dict[str, SignIn] = {}  # only the latest sign-in for each account
         self.pairing: dict[str, tuple[str, float]] = {}  # the code that the phone has to be told
         self._joining: dict[str, asyncio.Task[None]] = {}
-        for one in rules.connectors:  # linked before, its key opens what its connector says now
-            if (key := keys.named(one.name)) and key.hosts != one.hosts:
-                keys.put(one.name, one.hosts, key.real, key.renew, key.until)
+        for connector in rules.connectors:  # linked before, its key opens what its connector says now
+            if (key := keys.named(connector.name)) and key.hosts != connector.hosts:
+                keys.put(connector.name, connector.hosts, key.real, key.renew, key.until)
 
     def linked(self, connector: Connector) -> bool:
         if connector.program:
@@ -135,7 +135,11 @@ class Accounts:
     def pair(self, name: str, phone: str) -> None:
         """An account that is joined with a code typed on the phone. The program says the code, and stays
         until the phone has it. Asked again, the code before this one is good for nothing."""
-        connector, number, before = self.find(name), re.sub(r"\D", "", phone), self._joining.get(name)
+        connector, number, previous_pairing = (
+            self.find(name),
+            re.sub(r"\D", "", phone),
+            self._joining.get(name),
+        )
         words = tuple(word.format(phone=number) for word in connector.link["line"])
         self.pairing[name] = ("", time.time())
 
@@ -147,7 +151,7 @@ class Accounts:
             self.pairing.pop(name, None)
 
         async def wait() -> None:
-            await stop(before)
+            await stop(previous_pairing)
             async with self.programs.alone(connector):
                 with suppress(OSError):
                     if not self.programs.linked(connector, certain=True):

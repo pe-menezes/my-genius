@@ -80,10 +80,10 @@ async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
         if not {"ids", "from"} <= json.loads(mark).keys():
             raise ValueError("unknown inbox position")
         return [words["looked"]], await begins()
-    wakes, more = False, ""
-    pages: set[str] = set()
+    wakes, page_query = False, ""
+    tokens_seen: set[str] = set()
     while True:
-        asked = f"{PLAIN}history?startHistoryId={mark}&historyTypes=messageAdded&labelId=INBOX{more}"
+        asked = f"{PLAIN}history?startHistoryId={mark}&historyTypes=messageAdded&labelId=INBOX{page_query}"
         try:
             page = await read(asked, {})
         except ReadError as error:
@@ -96,10 +96,10 @@ async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
                     wakes = True
         if not (token := page.get("nextPageToken")):
             break
-        if token in pages:
+        if token in tokens_seen:
             raise ValueError("repeated history page")
-        pages.add(token)
-        more = f"&pageToken={quote(token, safe='')}"
+        tokens_seen.add(token)
+        page_query = f"&pageToken={quote(token, safe='')}"
     latest = position(page)
     if int(latest) < int(mark):
         raise ValueError("history moved backwards")
@@ -124,7 +124,7 @@ async def filter_of(given: dict[str, Any], read: Read, words: Words) -> Finding:
     names: dict[str, str] = {}
     if any(str(label).startswith("Label_") for part in MAY for label in action.get(part, ())):
         labels = (await read("list_labels", {}))["labels"]
-        names = {one["labelId"]: one["name"] for one in labels if one["labelId"].startswith("Label_")}
+        names = {label["labelId"]: label["name"] for label in labels if label["labelId"].startswith("Label_")}
     does = []
     for part, allowed in MAY.items():
         for label in action.get(part, ()):

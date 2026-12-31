@@ -224,13 +224,15 @@ class Sites:
                 continue
             pair, *about = line.split(b":", 1)[1].decode("latin1").split(";")
             name, _, value = pair.strip().partition("=")
-            more = {k.strip().lower(): v.strip() for k, _, v in (one.partition("=") for one in about)}
-            domain = f".{more['domain'].lstrip('.')}" if more.get("domain") else host
+            attributes = {
+                k.strip().lower(): v.strip() for k, _, v in (attribute.partition("=") for attribute in about)
+            }
+            domain = f".{attributes['domain'].lstrip('.')}" if attributes.get("domain") else host
             if site_of(domain) != site:
                 continue
-            path = more.get("path") or "/"
+            path = attributes.get("path") or "/"
             old = self.keys.named(f"site {site} {domain}{path} {name}")
-            gone = not value or more.get("max-age") == "0"
+            gone = not value or attributes.get("max-age") == "0"
             if old and (gone or old.real != value):
                 # The browser can keep its fake, but a yes must not travel with it to a new session.
                 self._reset(site)
@@ -242,7 +244,7 @@ class Sites:
                 value = old.fake if old.real == value else self.keys.put(old.name, old.hosts, value)
             else:
                 cookie = {"name": name, "value": value, "domain": domain, "path": path}
-                value = self._cookie(site, cookie | {"httpOnly": "httponly" in more})
+                value = self._cookie(site, cookie | {"httpOnly": "httponly" in attributes})
             lines[at] = ("Set-Cookie: " + ";".join([f"{name}={value}", *about])).encode("latin1")
         return b"\r\n".join(lines)
 
@@ -303,14 +305,14 @@ class Sites:
             return replace(verdict, act="deny", title=site, facts=HAND_OVER)
         return replace(verdict, act="ask", title=title, facts=facts, text=text, same=same)
 
-    def outcome(self, status: int, got: dict[bytes, bytes], data: bytes) -> Outcome:
+    def outcome(self, status: int, headers: dict[bytes, bytes], data: bytes) -> Outcome:
         """What a site answered to something that went with a yes. It says it to a person, in a page, and a
         page that says no comes as well as one that says yes. So this is never the proof: who asked reads
         it, and looks."""
-        text, kind = data.decode("utf-8", "replace"), got.get(b"content-type", b"")
+        text, kind = data.decode("utf-8", "replace"), headers.get(b"content-type", b"")
         text = words_of(text) if b"html" in kind else text if b"json" in kind or b"text" in kind else ""
         if 300 <= status < 400:
-            text = f"and went on to {got.get(b'location', b'').decode('latin1')}"
+            text = f"and went on to {headers.get(b'location', b'').decode('latin1')}"
         return Outcome("failed" if 400 <= status < 500 else "doubt", f"it answered {status} {text}".strip())
 
     async def _ask(self, about: str) -> str:

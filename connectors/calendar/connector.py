@@ -62,7 +62,7 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> Fin
     if answer := given.get("responseStatus"):
         show["responseStatus"] = fact(words["answer"], words.get(answer, answer))
     if calendar != "primary":
-        names = {one["id"]: one.get("summary", "") for one in mine["all"]}
+        names = {entry["id"]: entry.get("summary", "") for entry in mine["all"]}
         title = names.get(calendar)
         show["calendarId"] = fact(words["calendar"], f"{title} [{calendar}]" if title else calendar)
     if level := given.get("notificationLevel"):
@@ -73,48 +73,54 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> Fin
 async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
     """What appeared, moved or went away in the next two weeks. The mark has how each one was, and since when
     a change is news: with the days, what was set long ago also comes into those two weeks."""
-    here = datetime.now(ZoneInfo(words["here"]))
-    now = here.replace(tzinfo=None, microsecond=0)
-    window = {"startTime": now.isoformat(), "endTime": (now + timedelta(days=14)).isoformat()}
-    look = window | {"timeZone": words["here"], "pageSize": 250}
-    found = {
-        one["id"]: [one.get("updated") or "", told(one, words["here"], words), over(one, words["here"])]
-        for one in await pages(read, "list_events", look, "events")
-        if one.get("status") != "cancelled"
+    zone = words["here"]
+    local_time = datetime.now(ZoneInfo(zone))
+    start = local_time.replace(tzinfo=None, microsecond=0)
+    window = {"startTime": start.isoformat(), "endTime": (start + timedelta(days=14)).isoformat()}
+    query = window | {"timeZone": zone, "pageSize": 250}
+    events = {
+        event["id"]: [event.get("updated") or "", told(event, zone, words), over(event, zone)]
+        for event in await pages(read, "list_events", query, "events")
+        if event.get("status") != "cancelled"
     }
-    since = (here - timedelta(hours=1)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    since = (local_time - timedelta(hours=1)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    checkpoint = json.dumps({"since": since, "events": events})
     last = json.loads(mark) if mark else {}
     if not mark or {"ids", "from"} <= last.keys():  # replace the old format after a complete read
-        return [], json.dumps({"since": since, "events": found})
-    before = last["events"]
-    lines = [
-        f"{'Changed' if one in before else 'New'}: {found[one][1]} [eventId {one}]"
-        for one in found
-        if (before[one][0] != found[one][0] if one in before else found[one][0] >= last["since"])
-    ]
-    for one in before.keys() - found.keys():  # and not because its time went by
-        if datetime.fromisoformat(before[one][2]) > here:
-            lines.append(await left(one, before[one][1], read, words))
-    return lines, json.dumps({"since": since, "events": found})
+        return [], checkpoint
+    previous = last["events"]
+    lines = []
+    for event_id, (updated, summary, _) in events.items():
+        if event_id in previous:
+            if previous[event_id][0] != updated:
+                lines.append(f"Changed: {summary} [eventId {event_id}]")
+        elif updated >= last["since"]:
+            lines.append(f"New: {summary} [eventId {event_id}]")
+    for event_id, (_, summary, ended) in previous.items():
+        if event_id not in events and datetime.fromisoformat(ended) > local_time:
+            lines.append(await left(event_id, summary, read, words))
+    return lines, checkpoint
 
 
-async def left(one: str, was: str, read: Read, words: Words) -> str:
+async def left(event_id: str, previous_summary: str, read: Read, words: Words) -> str:
     """An event that is no longer in those two weeks: they took it away, or it went to another day."""
     try:
-        event = await read("get_event", {"eventId": one})
+        event = await read("get_event", {"eventId": event_id})
     except OSError as error:
         if GONE not in str(error):
             raise
         event = {"status": "cancelled"}
     if event.get("status") == "cancelled":
-        return f"Gone: {was}"
-    return f"Changed: {told(event, words['here'], words)} [eventId {one}]"
+        return f"Gone: {previous_summary}"
+    return f"Changed: {told(event, words['here'], words)} [eventId {event_id}]"
 
 
 async def own(read: Read) -> dict[str, Any]:
     """A matching title is not evidence that a calendar is this person's primary calendar."""
     calendars = (await read("list_calendars", {})).get("calendars") or []
-    main = [one["id"] for one in calendars if one.get("primary") is True and one.get("id")]
+    main = [
+        calendar["id"] for calendar in calendars if calendar.get("primary") is True and calendar.get("id")
+    ]
     return {"id": main[0] if len(main) == 1 else "primary", "all": calendars}
 
 

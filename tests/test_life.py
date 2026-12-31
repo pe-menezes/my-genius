@@ -16,7 +16,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from genius import news
-from genius.clock import Clock, told
+from genius.clock import Clock, spoken, told
+from genius.rules import pages
 from genius.store import Notice, Store
 from tests.test_connectors import MINE, Home, agenda, at_home, event
 from tests.test_genius import WORDS, http, rpc
@@ -35,7 +36,7 @@ def clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Clock:
 
 
 def now() -> float:
-    return time.time() + SHIFT[0]
+    return datetime(2025, 10, 2, 12, 30, tzinfo=UTC).timestamp() + SHIFT[0]
 
 
 def rings(clock: Clock, *, down: bool = False) -> list[str]:
@@ -524,3 +525,48 @@ def test_a_slow_account_does_not_delay_the_next_checks_elsewhere(
         assert not [other for other in asyncio.all_tasks() if other is not asyncio.current_task()]
 
     asyncio.run(life())
+
+
+def test_spoken_time_includes_date_for_same_day_in_another_year(clock: Clock) -> None:
+    words = {"hour": "%H:%M", "day": "%Y-%m-%d %H:%M"}
+    assert spoken(now(), clock.zone, words) == "09:30"
+    assert spoken(now() + 365 * 86400, clock.zone, words) == "2026-10-02 09:30"
+
+
+@pytest.mark.parametrize(
+    "broken", [{"events": {}}, {"events": [False]}, {"nextPageToken": 3}, {"nextPageToken": "loop"}]
+)
+def test_calendar_rejects_incomplete_pagination(broken: dict[str, Any]) -> None:
+    calls = []
+
+    async def read(tool, query):
+        calls.append(query.copy())
+        if len(calls) > 2:
+            pytest.fail("the repeated page was fetched again")
+        return broken
+
+    with pytest.raises(ValueError, match="page"):
+        asyncio.run(pages(read, "list_events", {"pageSize": 250}, "events"))
+    assert calls[0] == {"pageSize": 250}
+
+
+def test_repeated_page_does_not_replace_calendar_position(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        position = json.dumps({"events": {}, "since": "2025-10-02T02:00:00Z"})
+        home.store.keep({"news calendar": position, "looked calendar": "10000"})
+        pages_read = []
+
+        async def repeating(_tool, query):
+            pages_read.append(query)
+            if len(pages_read) > 2:
+                pytest.fail("repeated cursor")
+            return {"events": [], "nextPageToken": "loop"}
+
+        home.door.ask = lambda connector: repeating
+        lines = await looked(home, "calendar")
+        assert len(lines) == 1 and "does not answer" in lines[0]
+        assert len(pages_read) == 2 and pages_read[1]["pageToken"] == "loop"
+        assert home.store.fact("news calendar") == position
+        assert home.store.fact("looked calendar") == "10000"
+
+    at_home(tmp_path, life)

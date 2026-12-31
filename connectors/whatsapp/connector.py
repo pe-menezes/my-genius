@@ -74,8 +74,8 @@ def linked(home: Path) -> bool:
     until they take it off on the phone. The program itself tells it in this way."""
     if not (home / "session.db").exists() or (home / "SESSION_REVOKED").exists():
         return False
-    with closing(sqlite3.connect(f"file:{home / 'session.db'}?mode=ro", uri=True, timeout=0)) as there:
-        return there.execute("SELECT 1 FROM whatsmeow_device LIMIT 1").fetchone() is not None
+    with closing(sqlite3.connect(f"file:{home / 'session.db'}?mode=ro", uri=True, timeout=0)) as session:
+        return session.execute("SELECT 1 FROM whatsmeow_device LIMIT 1").fetchone() is not None
 
 
 def left(home: Path) -> bool:
@@ -89,13 +89,13 @@ async def call(name: str, given: dict[str, Any], run: Any, copy: Path) -> str:
     apart = Path(mkdtemp(dir=copy / "files"))
     words = ("media", "download", "--chat", given["chat"], "--id", given["id"], "--output", str(apart))
     said = await run("--read-only", *words, wait=120)
-    came = [one for one in apart.rglob("*") if one.is_file()]
+    came = [path for path in apart.rglob("*") if path.is_file()]
     if len(came) != 1:
         return f"It did not come, so tell them that. What the program said: {said[-300:] or 'nothing'}"
-    there = came[0].replace(apart / came[0].name)
-    there.chmod(0o644)
+    download = came[0].replace(apart / came[0].name)
+    download.chmod(0o644)
     apart.chmod(0o755)
-    return f"/shared/accounts/{copy.name}/{there.relative_to(copy)}"
+    return f"/shared/accounts/{copy.name}/{download.relative_to(copy)}"
 
 
 def share(home: Path, copy: Path, zone: str) -> None:
@@ -113,22 +113,25 @@ def share(home: Path, copy: Path, zone: str) -> None:
     if writing != base:
         writing.unlink(missing_ok=True)
     account = sqlite3.connect(f"file:{home / 'wacli.db'}?mode=ro", uri=True, timeout=5)
-    with closing(account) as there, closing(sqlite3.connect(writing)) as here, here:
-        here.executescript(SCHEMA)
-        here.execute("BEGIN IMMEDIATE")
-        if "ts" not in {column[1] for column in here.execute("PRAGMA table_info(messages)")}:
+    with closing(account) as source, closing(sqlite3.connect(writing)) as snapshot, snapshot:
+        snapshot.executescript(SCHEMA)
+        snapshot.execute("BEGIN IMMEDIATE")
+        if "ts" not in {column[1] for column in snapshot.execute("PRAGMA table_info(messages)")}:
             # Rebuild this derived copy once from the original timestamps. The old local hours
             # cannot tell us in which zone (or on which side of a clock change) they were written.
-            here.execute("ALTER TABLE messages ADD COLUMN ts INTEGER")
-            here.execute("DELETE FROM messages")
-        here.execute("CREATE INDEX IF NOT EXISTS by_stamp ON messages(ts)")
-        last, limit = here.execute("SELECT coalesce(max(n), 0) FROM messages").fetchone()[0], time() - FRESH
-        rows = there.execute(TAKE, (last, limit))
-        here.execute("DELETE FROM messages WHERE ts > ?", (limit,))
+            snapshot.execute("ALTER TABLE messages ADD COLUMN ts INTEGER")
+            snapshot.execute("DELETE FROM messages")
+        snapshot.execute("CREATE INDEX IF NOT EXISTS by_stamp ON messages(ts)")
+        last_id, recent_since = (
+            snapshot.execute("SELECT coalesce(max(n), 0) FROM messages").fetchone()[0],
+            time() - FRESH,
+        )
+        rows = source.execute(TAKE, (last_id, recent_since))
+        snapshot.execute("DELETE FROM messages WHERE ts > ?", (recent_since,))
         put = "INSERT OR REPLACE INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
-        here.executemany(put, ((*row[:3], stamp(row[3]), *row[4:], row[3]) for row in rows))
-        chats = [(*row[:3], stamp(row[3]), *row[4:]) for row in there.execute(CHATS)]
-        here.executemany("INSERT OR REPLACE INTO chats VALUES(?,?,?,?,?,?)", chats)
+        snapshot.executemany(put, ((*row[:3], stamp(row[3]), *row[4:], row[3]) for row in rows))
+        chats = [(*row[:3], stamp(row[3]), *row[4:]) for row in source.execute(CHATS)]
+        snapshot.executemany("INSERT OR REPLACE INTO chats VALUES(?,?,?,?,?,?)", chats)
     writing.chmod(0o644)
     if writing != base:
         writing.replace(base)
@@ -147,8 +150,8 @@ def came(base: Path, mark: str, now: datetime) -> tuple[list[str], str]:
     """When the account is linked, years of old messages come in for a while, with new numbers and their old
     hours. What is from before the link is news to nobody, whenever it gets here."""
 
-    there = base.with_name("linked")
-    stamp = there.read_text().strip() if there.exists() else ""
+    pairing_file = base.with_name("linked")
+    stamp = pairing_file.read_text().strip() if pairing_file.exists() else ""
     previous = json.loads(mark) if mark else {}
     if isinstance(previous, list):  # the old moving time cutoff is not a safe lower bound
         seen, cutoff = previous
@@ -160,13 +163,13 @@ def came(base: Path, mark: str, now: datetime) -> tuple[list[str], str]:
         linked = linked.replace(tzinfo=now.tzinfo)  # legacy pairing without a UTC offset
     start = previous.get("start", linked.timestamp())
     seen = previous.get("n", 0)
-    with closing(sqlite3.connect(f"file:{base}?mode=ro", uri=True)) as here:
-        if "ts" not in {column[1] for column in here.execute("PRAGMA table_info(messages)")}:
+    with closing(sqlite3.connect(f"file:{base}?mode=ro", uri=True)) as snapshot:
+        if "ts" not in {column[1] for column in snapshot.execute("PRAGMA table_info(messages)")}:
             return [], mark  # share has not upgraded the copy yet
         # A newly arrived row can be hours older than the previous one. Only pairing sets a cutoff.
         find = """SELECT max(n), min(ts) FILTER (WHERE ts > ?), max(ts) FILTER (WHERE ts > ?)
                   FROM messages WHERE n > ?"""
-        top, first, last = here.execute(find, (start, start, seen)).fetchone()
+        top, first, last = snapshot.execute(find, (start, start, seen)).fetchone()
     current = now.timestamp()
     position = {"n": top or seen, "linked": stamp, "start": start}
     if first is None:

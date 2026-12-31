@@ -73,11 +73,15 @@ class Clock:
     def list(self) -> str:
         lines = []
         for row in self.store.alarms():
-            more = [f"repeats {row['rule']}"] * bool(row["rule"])
-            more += [f"insists every {row['insist'] / 60:.0f} min"] * bool(row["insist"])
-            more += ["waiting for them to say it is done"] * bool(row["nag"])
             when = self.told(row["due"] or row["nag"])
-            lines.append(", ".join([f"{row['id']}: {when}", row["mode"], *more, row["text"]]))
+            details = [f"{row['id']}: {when}", row["mode"]]
+            if row["rule"]:
+                details.append(f"repeats {row['rule']}")
+            if row["insist"]:
+                details.append(f"insists every {row['insist'] / 60:.0f} min")
+            if row["nag"]:
+                details.append("waiting for them to say it is done")
+            lines.append(", ".join([*details, row["text"]]))
         return "\n".join(lines) or "Nothing is set."
 
     def done(self, alarm_id: int) -> str:
@@ -97,7 +101,7 @@ class Clock:
             ZoneInfo(zone)
         except ZoneInfoNotFoundError, ValueError:
             raise ValueError(f"{zone} is not a zone, like Europe/Lisbon") from None
-        before, once = self.zone, []
+        old_zone, one_time_alarms = self.zone, []
         self.store.fact("zone", zone)
         for row in self.store.alarms():
             if row["rule"]:
@@ -110,14 +114,15 @@ class Clock:
                 )
             else:
                 at = row["due"] or row["nag"]
-                once.append(
-                    f"{row['id']}: {told(at, before)} in {before}, {told(at, zone)} in {zone}, {row['text']}"
+                one_time_alarms.append(
+                    f"{row['id']}: {told(at, old_zone)} in {old_zone}, "
+                    f"{told(at, zone)} in {zone}, {row['text']}"
                 )
         kept = "\nThese were set once, and still ring at that same moment. Ask them whether it is right:\n"
         return (
             f"Their clock is {zone} now. What repeats keeps its hour there."
-            + kept * bool(once)
-            + "\n".join(once)
+            + kept * bool(one_time_alarms)
+            + "\n".join(one_time_alarms)
         )
 
     async def run(
@@ -181,5 +186,5 @@ def told(at: float, zone: str, shape: str = "%Y-%m-%d %H:%M") -> str:
 
 def spoken(at: float, zone: str, words: dict[str, str]) -> str:
     """The time as the person says it, with the day when it is not today."""
-    today = told(at, zone, "%j") == told(time.time(), zone, "%j")
+    today = told(at, zone, "%Y-%m-%d") == told(time.time(), zone, "%Y-%m-%d")
     return told(at, zone, words["hour" if today else "day"])

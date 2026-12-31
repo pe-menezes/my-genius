@@ -52,9 +52,10 @@ class Clock:
         return f"Set as {made}, for {self.both(first)}." + f" It repeats: {rule}." * bool(rule)
 
     def _next(self, rule: str, start: str, after: float) -> float | None:
-        zone = ZoneInfo(self.zone)
-        wall = datetime.fromtimestamp(after, zone).replace(tzinfo=None)
-        when = rrulestr(rule, dtstart=datetime.fromisoformat(start)).after(wall)
+        first = datetime.fromisoformat(start)
+        zone = first.tzinfo or ZoneInfo(self.zone)  # only migrated intervals have a fixed zone
+        wall = datetime.fromtimestamp(after, zone).replace(tzinfo=first.tzinfo)
+        when = rrulestr(rule, dtstart=first).after(wall)
         return when.replace(tzinfo=zone).timestamp() if when else None
 
     def told(self, at: float, shape: str = "%Y-%m-%d %H:%M") -> str:

@@ -1,0 +1,101 @@
+"""Opening the same file after an upgrade, including the formats used before schema versions."""
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from genius.clock import Clock
+from genius.store import Store
+
+ALARMS = """
+CREATE TABLE alarms(
+  id INTEGER PRIMARY KEY, due REAL NOT NULL, every REAL, mode TEXT NOT NULL, text TEXT NOT NULL,
+  live INTEGER NOT NULL DEFAULT 1);
+INSERT INTO alarms VALUES(2, 1700000100, NULL, 'say', 'call', 1);
+INSERT INTO alarms VALUES(3, 1700000200, 3600, 'wake', 'read', 1);
+INSERT INTO alarms VALUES(9, 1700000000, NULL, 'say', 'cancelled', 0);
+"""
+
+
+def test_an_existing_installation_keeps_its_work_and_account_positions(tmp_path: Path) -> None:
+    path = tmp_path / "db"
+    store = Store(path)
+    store.owe("the reply")
+    store.hear("event", "it arrived", facts={"news whatsapp": "42", "owed whatsapp": '{"n":8}'})
+    store.fact("owner", "the same person")
+    store.db.execute("PRAGMA user_version = 0")
+    store.db.close()
+    for _ in range(2):
+        store = Store(path)
+        assert store.fact("owner") == "the same person"
+        assert store.fact("news whatsapp") == "42" and store.fact("owed whatsapp") == '{"n":8}'
+        assert [row["text"] for row in store.unheard()] == ["it arrived"]
+        assert [row["text"] for row in store.owed()] == ["the reply"]
+        assert store.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        store.db.close()
+
+
+def test_before_the_clock_repeating_alarms_kept_an_elapsed_interval(tmp_path: Path) -> None:
+    path = tmp_path / "db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(ALARMS)
+    for _ in range(2):
+        store = Store(path)
+        assert [(row["id"], row["text"]) for row in store.alarms()] == [(2, "call"), (3, "read")]
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] > 0
+        store.db.close()
+    store = Store(path)
+    clock = Clock(store, {}, "America/Sao_Paulo")
+    for row in store.alarms():
+        clock._rang(row, 1700000200 + 7200)
+    assert [row["due"] for row in store.alarms()] == [1700000200 + 3 * 3600]
+    assert store.alarm(9e9, "say", "new", "", "", 0) > 9
+
+
+def test_early_inputs_and_cards_are_kept_without_reactivating_approvals(tmp_path: Path) -> None:
+    path = tmp_path / "db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+        CREATE TABLE asks(id INTEGER PRIMARY KEY, made REAL NOT NULL, title TEXT NOT NULL,
+          detail TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting',
+          settled REAL, result TEXT);
+        INSERT INTO asks VALUES(4,1,'mail','draft','{}','waiting',NULL,NULL);
+        INSERT INTO asks VALUES(5,1,'mail','sent','{}','yes',2,NULL);
+        CREATE TABLE inputs(id INTEGER PRIMARY KEY, at REAL NOT NULL, origin TEXT NOT NULL,
+          text TEXT NOT NULL, taken INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO inputs VALUES(6,1,'person','hello',0);
+        """)
+    store = Store(path)
+    assert store.ask_row(4)["facts"] == "draft" and not store.settle(4, "yes")
+    assert store.ask_row(5)["state"] == "doubt"
+    assert [row["text"] for row in store.unheard()] == ["hello"]
+    assert store.hear("person", "two", "m2") and store.hear("person", "two", "m2") is None
+    assert store.ask("test", "", "", [], "", "") > 5
+
+
+def test_an_interrupted_migration_leaves_the_old_database_whole(tmp_path: Path) -> None:
+    path = tmp_path / "db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(ALARMS)
+        db.execute("ALTER TABLE alarms RENAME COLUMN every TO unexpected")
+    with pytest.raises(sqlite3.DatabaseError):
+        Store(path)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM alarms").fetchone() == (3,)
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='clock'").fetchone()
+        db.execute("ALTER TABLE alarms RENAME COLUMN unexpected TO every")
+    assert len(Store(path).alarms()) == 2
+
+
+def test_a_newer_database_is_refused_unchanged(tmp_path: Path) -> None:
+    path = tmp_path / "db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("PRAGMA user_version=999; CREATE TABLE later(id);")
+    with pytest.raises(RuntimeError, match="999"):
+        Store(path)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 999
+        assert db.execute("SELECT name FROM sqlite_master").fetchall() == [("later",)]

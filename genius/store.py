@@ -6,45 +6,22 @@ import json
 import secrets
 import sqlite3
 import time
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS asks(
-  id INTEGER PRIMARY KEY, made REAL NOT NULL, mark TEXT NOT NULL, title TEXT NOT NULL, facts TEXT NOT NULL,
-  text TEXT NOT NULL, request TEXT NOT NULL, same TEXT NOT NULL, again INTEGER NOT NULL, card INTEGER,
-  state TEXT NOT NULL DEFAULT 'waiting', settled REAL, before INTEGER, whom TEXT NOT NULL DEFAULT '');
-CREATE TABLE IF NOT EXISTS clock(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, due REAL, mode TEXT NOT NULL, text TEXT NOT NULL,
-  rule TEXT NOT NULL, start TEXT NOT NULL, insist REAL NOT NULL, nag REAL, stop REAL,
-  rung INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS turns(at REAL NOT NULL, origin TEXT NOT NULL, waited REAL, cost REAL);
-CREATE TABLE IF NOT EXISTS door(
-  at REAL NOT NULL, host TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, what TEXT NOT NULL,
-  status INTEGER, keys TEXT NOT NULL DEFAULT '');
-CREATE TABLE IF NOT EXISTS inputs(
-  id INTEGER PRIMARY KEY, at REAL NOT NULL, origin TEXT NOT NULL, text TEXT NOT NULL, came TEXT UNIQUE,
-  taken INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS owed(id INTEGER PRIMARY KEY, text TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS facts(name TEXT PRIMARY KEY, value TEXT NOT NULL);
-"""
+from genius.schema import migrate
 
 
 class Store:
     def __init__(self, path: Path) -> None:
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript(SCHEMA)
-        for new in ("before INTEGER", "whom TEXT NOT NULL DEFAULT ''"):  # one that was made before these
-            with suppress(sqlite3.OperationalError):
-                self.db.execute(f"ALTER TABLE asks ADD COLUMN {new}")
-        clock = self.db.execute("SELECT sql FROM sqlite_master WHERE name='clock'").fetchone()["sql"]
-        if "AUTOINCREMENT" not in clock:  # it gave the number of an alarm that had left to the next one
-            again = f"ALTER TABLE clock RENAME TO was; {SCHEMA} INSERT INTO clock SELECT * FROM was; "
-            self.db.executescript(f"BEGIN IMMEDIATE; {again} DROP TABLE was; COMMIT;")
-        self.db.execute("DROP TABLE IF EXISTS alarms")
+        try:
+            migrate(self.db)
+            self.db.execute("PRAGMA journal_mode=WAL")
+        except Exception:
+            self.db.close()
+            raise
 
     # Requests waiting for the person. What goes out is exactly what was frozen here, and the mark ties a
     # card to it: after a copy of this file is put back, an old card says yes to nothing. One card may hold

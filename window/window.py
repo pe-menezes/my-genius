@@ -12,20 +12,21 @@ import glob
 import json
 import os
 import socket
-import struct
 import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from playwright.sync_api import BrowserContext, sync_playwright
+if TYPE_CHECKING:
+    from playwright.sync_api import BrowserContext
 
 DOOR, PROFILE = Path(os.environ.get("WINDOW_DOOR", "/door")), Path("/profile")
 HAND, SCREEN, OUT = DOOR / "hand.sock", DOOR / "screen.sock", DOOR / "out.sock"
 DISPLAY, X_FOLDER, KEYBOARD, PORT, ASK = ":1", "/tmp/.X11-unix", "/tmp/keyboard.xkb", 18771, 18772
+X_LOCK = Path(f"/tmp/.X{DISPLAY[1:]}-lock")
 BROWSER = "/opt/browsers/chromium-*/chrome-linux*/chrome"
 PATIENCE, LONGEST = 30, 3600  # seconds: to open, and of a whole session
 # A download would die with the window.
@@ -83,44 +84,22 @@ def screen(size: str) -> list[str]:
     return [*command, "-AcceptSetDesktopSize=0", "-AllowOverride="]
 
 
-def exactly(stream: socket.socket, size: int) -> bytes:
-    data = b""
-    while len(data) < size:
-        if not (chunk := stream.recv(size - len(data))):
-            raise OSError("the screen closed")
-        data += chunk
-    return data
-
-
-def holds(name: bytes) -> bool:
-    """Whether the screen has this property: the window manager is there, or a window is."""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as x:
-        x.settimeout(2)
-        try:
-            x.connect(f"{X_FOLDER}/X{DISPLAY[1:]}")
-        except OSError:
-            return False
-        x.sendall(struct.pack("<BxHHHHxx", 0x6C, 11, 0, 0, 0))
-        head = exactly(x, 8)
-        setup = exactly(x, struct.unpack_from("<H", head, 6)[0] * 4)
-        if head[0] != 1:
-            return False
-        vendor, formats = struct.unpack_from("<H", setup, 16)[0], setup[21]
-        (root,) = struct.unpack_from("<I", setup, 32 + (vendor + 3) // 4 * 4 + 8 * formats)
-        padded = name + bytes(-len(name) % 4)
-        x.sendall(struct.pack("<BBHHxx", 16, 1, 2 + len(padded) // 4, len(name)) + padded)
-        reply = exactly(x, 32)
-        (atom,) = struct.unpack_from("<I", reply, 8)
-        if reply[0] != 1 or atom == 0:
-            return False
-        x.sendall(struct.pack("<BBHIIIII", 20, 0, 6, root, atom, 0, 0, 1))
-        kind, _, length = struct.unpack_from("<III", exactly(x, 32), 8)
-        return bool(kind) and int(length) == 1
+def holds(name: str) -> bool:
+    """Matchbox publishes its window and the windows it manages on the root window."""
+    result = subprocess.run(
+        ["xprop", "-display", DISPLAY, "-root", "-notype", "-f", name, "32x", name],
+        timeout=2,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    return result.returncode == 0 and b"0x" in result.stdout
 
 
 @contextmanager
 def asking() -> Iterator[BrowserContext]:
     """The browser that is open, for a moment."""
+    from playwright.sync_api import sync_playwright
+
     with sync_playwright() as play:
         yield play.chromium.connect_over_cdp(f"http://127.0.0.1:{ASK}").contexts[0]
 
@@ -159,48 +138,56 @@ class Window:
         self.turn = threading.RLock()
 
     def state(self) -> str:
-        if self.running and (time.time() > self.until or any(one.poll() is not None for one in self.running)):
-            self.end()  # the last tab was closed, nobody came, or it was too long
-        return "open" if self.running else "closed"
+        with self.turn:
+            if self.running and (
+                time.monotonic() > self.until or any(one.poll() is not None for one in self.running)
+            ):
+                self.end()
+            return "open" if self.running else "closed"
 
     def open(self, url: str, size: str, zone: str, state: dict[str, Any], language: str) -> None:
         with self.turn:
             self.end()
-            os.makedirs(X_FOLDER, exist_ok=True)
-            for old in (SCREEN, Path(f"{X_FOLDER}/X{DISPLAY[1:]}"), Path(f"/tmp/.X{DISPLAY[1:]}-lock")):
-                old.unlink(missing_ok=True)
-            env = os.environ | {"DISPLAY": DISPLAY, "TZ": zone, "LANGUAGE": language.replace("-", "_")}
-            self._start(screen(size), env)
-            self._until(lambda: SCREEN.exists() and Path(f"{X_FOLDER}/X{DISPLAY[1:]}").exists())
-            Path(KEYBOARD).write_text(keymap(), encoding="ascii")
-            nowhere = subprocess.DEVNULL
-            keys = ["xkbcomp", "-w", "0", KEYBOARD, DISPLAY]
-            subprocess.run(keys, env=env, check=True, timeout=20, stdout=nowhere, stderr=nowhere)
-            self._start(["matchbox-window-manager", "-use_titlebar", "no"], env)
-            self._until(lambda: holds(b"_NET_SUPPORTING_WM_CHECK"))
-            kept = PROFILE / "Default/Preferences"
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            before = json.loads(kept.read_text()) if kept.exists() else {}
-            kept.write_text(json.dumps(before | PREFERENCES))
-            for lock in PROFILE.glob("Singleton*"):  # of a window that fell
-                lock.unlink(missing_ok=True)
-            going_on = bool(state.get("cookies") or state.get("origins"))
-            self._start([chromium(), *OPTIONS, f"--lang={language}", "about:blank" if going_on else url], env)
-            self._until(lambda: holds(b"_NET_CLIENT_LIST"))
-            if going_on:
-                with asking() as context:
-                    put(context, state, url)
-            self.until = time.time() + LONGEST
+            try:
+                os.makedirs(X_FOLDER, exist_ok=True)
+                for old in (SCREEN, Path(f"{X_FOLDER}/X{DISPLAY[1:]}"), X_LOCK):
+                    old.unlink(missing_ok=True)
+                env = os.environ | {"DISPLAY": DISPLAY, "TZ": zone, "LANGUAGE": language.replace("-", "_")}
+                self._start(screen(size), env)
+                self._until(lambda: SCREEN.exists() and Path(f"{X_FOLDER}/X{DISPLAY[1:]}").exists())
+                Path(KEYBOARD).write_text(keymap(), encoding="ascii")
+                nowhere = subprocess.DEVNULL
+                keys = ["xkbcomp", "-w", "0", KEYBOARD, DISPLAY]
+                subprocess.run(keys, env=env, check=True, timeout=20, stdout=nowhere, stderr=nowhere)
+                self._start(["matchbox-window-manager", "-use_titlebar", "no"], env)
+                self._until(lambda: holds("_NET_SUPPORTING_WM_CHECK"))
+                kept = PROFILE / "Default/Preferences"
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                before = json.loads(kept.read_text()) if kept.exists() else {}
+                kept.write_text(json.dumps(before | PREFERENCES))
+                for lock in PROFILE.glob("Singleton*"):  # of a window that fell
+                    lock.unlink(missing_ok=True)
+                going_on = bool(state.get("cookies") or state.get("origins"))
+                self._start(
+                    [chromium(), *OPTIONS, f"--lang={language}", "about:blank" if going_on else url], env
+                )
+                self._until(lambda: holds("_NET_CLIENT_LIST"))
+                if going_on:
+                    with asking() as context:
+                        put(context, state, url)
+                self.until = time.monotonic() + LONGEST
+            except BaseException:
+                self.end()
+                raise
 
     def _start(self, command: list[str], env: dict[str, str]) -> None:
         nowhere = subprocess.DEVNULL
         self.running.append(subprocess.Popen(command, env=env, stdin=nowhere, stdout=nowhere, stderr=nowhere))
 
     def _until(self, ready: Callable[[], bool]) -> None:
-        end = time.time() + PATIENCE
+        end = time.monotonic() + PATIENCE
         while not ready():
-            if time.time() > end or any(one.poll() is not None for one in self.running):
-                self.end()
+            if time.monotonic() > end or any(one.poll() is not None for one in self.running):
                 raise OSError("the window did not open")
             time.sleep(0.02)
 
@@ -250,6 +237,7 @@ def way_out() -> None:
             far.connect(str(OUT))
         except OSError:
             near.close()
+            far.close()
             continue
         for pair in ((near, far), (far, near)):
             threading.Thread(target=pour, args=pair, daemon=True).start()
@@ -281,9 +269,14 @@ def main() -> None:
     door.bind(str(HAND))
     HAND.chmod(0o666)
     door.listen()
+    door.settimeout(5)
     print("the window is ready", flush=True)
     while True:
-        asking, _ = door.accept()
+        try:
+            asking, _ = door.accept()
+        except TimeoutError:
+            window.state()  # cap a session even when the service disappears
+            continue
 
         def serve(asking: socket.socket = asking) -> None:
             with asking, asking.makefile("rwb") as line, suppress(OSError, ValueError):

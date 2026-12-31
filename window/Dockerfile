@@ -3,7 +3,7 @@
 FROM python:3.14-slim
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-      libatomic1 matchbox-window-manager tigervnc-standalone-server x11-xkb-utils \
+      libatomic1 matchbox-window-manager tigervnc-standalone-server x11-xkb-utils x11-utils \
     && pip install --no-cache-dir playwright==1.65.0 && playwright install --with-deps --no-shell chromium \
     && rm -rf /var/lib/apt/lists/*
 COPY window/window.py /opt/window/window.py

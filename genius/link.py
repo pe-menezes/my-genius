@@ -173,6 +173,9 @@ class Link:
             self.store.heard(int(message["id"]), message.get("at"), turn)
         elif kind == "resume":
             self.store.fact("active turn", turn)
+        elif kind == "abandon":
+            if self.store.fact("active turn") == turn:
+                self.store.fact("active turn", "")
         elif kind == "text":
             self.store.owe(str(message["text"]), receipt)
         elif kind == "turn":

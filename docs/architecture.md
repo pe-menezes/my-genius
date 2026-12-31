@@ -58,8 +58,8 @@ what may run at the same time.
 - **Messages survive a fall.** The service saves each message before acknowledging it in the chat and keeps it
   until the harness takes it in. If the computer falls, it comes back, resumes the same conversation, gets what
   it missed and finishes what it was doing, looking first at what may be done already. If it falls again in
-  the middle of the same thing, it stops and says so. An answer is written down too, and insists until the chat
-  takes it, also after a fall of the service. What was asked is answered only when its own turn ends well and
+  the middle of the same thing, it stops and says so. The computer keeps its answer until the service takes
+  responsibility for it. What was asked is answered only when its own turn ends well and
   what it wrote got there: a notice that the model is out, or a reminder that rings meanwhile, answers nothing.
 - **When the model is out.** The harness tries again by itself. After a few seconds the person is told, once
   and in their language, that the message is kept, and the turn goes on when the model is back.
@@ -82,8 +82,10 @@ what may run at the same time.
 ### Where the conversation runs
 
 `computer/claude.py` owns the Claude Code command and translates its stream, including acknowledgements,
-tool notifications and limits. `computer/agent.py` hands it inputs, holds on to the ones it has not yet
-accepted and decides when to reopen the session. There is one harness. A second one can tell us which
+tool notifications and limits. `computer/agent.py` hands it inputs and holds on to the ones it has not yet
+accepted. `computer/conversation.py` decides who is waiting and when a new session may begin. It tracks
+in-flight and completed background work by the turn each job belongs to. When a paused turn is abandoned,
+the next input gets a different turn even across a restart. There is one harness. A second one can tell us which
 parts of this protocol actually generalize.
 
 `computer/delivery.py` saves replies and their turn together on disk. `computer/service.py` replays them

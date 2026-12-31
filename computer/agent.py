@@ -12,7 +12,7 @@ import os
 import re
 import sys
 import time
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -20,6 +20,7 @@ from uuid import uuid4
 HERE, HOME = Path(__file__).resolve().parent, Path.home()
 sys.path.insert(0, str(HERE.parent))
 from computer.claude import Claude  # noqa: E402
+from computer.conversation import Conversation, Phase, Renewal  # noqa: E402
 from computer.delivery import Delivery  # noqa: E402
 from computer.service import LIMIT, Service, way  # noqa: E402
 from computer.talks import Talks  # noqa: E402
@@ -51,94 +52,6 @@ PAUSE, LONG = (
     float(os.environ.get("GENIUS_PAUSE", "30")),
     600,
 )  # before trying again, the first and the longest
-
-
-class Speech:
-    """What of its writing reaches the person: what it says before it touches anything, and the last
-    of the turn. What it writes between two tools is a note to itself. A turn they are not waiting
-    for is silent, and there it speaks with the `say` tool."""
-
-    def __init__(self, falls: int | None = None) -> None:
-        self.asked = falls is not None
-        self.falls = falls or 0
-        self.begun = False  # it has used a tool in this turn
-        self.held: list[str] = []
-        # The turn each job started in. An empty string means no person was waiting.
-        self.jobs: dict[str, str] = {}
-        self.ended: dict[str, str] = {}
-        self.resumed: set[str] = set()
-
-    @property
-    def background(self) -> set[str]:
-        return (self.resumed | set(self.jobs.values()) | set(self.ended.values())) - {""}
-
-    def took(self, origin: str) -> None:
-        if origin != "event":
-            self.asked, self.falls = True, 0
-
-    def fell(self) -> bool:
-        """Whether to start again what was cut. What falls twice would only fall again."""
-        self.falls += 1
-        if self.falls > 1:
-            self.forget()
-            return False
-        return True
-
-    def hear(self, event: dict[str, Any], turn: str = "current") -> list[str]:
-        """Learn from one event of the harness, and answer what goes to the person now."""
-        kind, out = event["type"], []
-        if kind == "text":
-            if event["text"].strip().strip(".") == "NOTHING":
-                pass
-            elif self.asked and not self.begun:
-                out = [event["text"]]
-            else:
-                self.held.append(event["text"])
-        elif kind == "tool":
-            self.begun = True
-            self.held.clear()
-        elif kind == "chores":  # it had answered, and what comes now is between it and its memory
-            out, self.held = (self.held if self.asked else []), []
-            self.asked, self.begun = False, True
-        elif kind == "job":
-            self.jobs[event["job"]] = turn if self.asked else ""
-        elif kind == "job_ended":
-            waits = self.jobs.pop(event["job"], turn)
-            if not event.get("front"):
-                self.ended[event["job"]] = waits
-        elif kind == "job_told":
-            if parent := self.ended.pop(event["job"], turn):
-                self.resumed.add(parent)
-                self.asked = True
-        elif kind == "idle":
-            if event["own"]:  # nobody wrote: work that ended opened this turn, and who asked for it waits
-                self.asked = not self.ended or any(self.ended.values()) or self.asked
-                self.resumed.update(parent for parent in self.ended.values() if parent)
-                self.ended.clear()
-            out = self.held if self.asked else []
-            self.held, self.begun, self.asked = [], False, False
-        elif kind == "out" and event.get("over"):  # the model was cut, and they still wait
-            self.held, self.begun = [], False
-        elif kind == "closed":  # what ran in the background fell with it
-            self.resumed = self.background
-            self.asked = self.asked or bool(self.resumed)
-            self.held, self.begun = [], False
-            self.jobs.clear()
-            self.ended.clear()
-        return out
-
-    def forget(self) -> None:
-        self.resumed.clear()
-        self.asked = False
-        self.jobs.clear()
-        self.ended.clear()
-
-    @property
-    def waiting(self) -> int | None:
-        """A restart owes them a continuation for foreground and background work."""
-        if self.asked or any(self.jobs.values()) or any(self.ended.values()):
-            return self.falls
-        return None
 
 
 class Ears:
@@ -183,8 +96,15 @@ class Ears:
         while True:
             await asyncio.sleep(60)
             idle = not self.turn.locked() and time.time() - self.used > after
-            if idle and self.run and self.run.returncode is None:
+            if idle:
+                async with self.turn:
+                    await self.close()
+
+    async def close(self) -> None:
+        if self.run and self.run.returncode is None:
+            with suppress(ProcessLookupError):
                 self.run.terminate()
+            await self.run.wait()
 
 
 class Agent:
@@ -192,27 +112,25 @@ class Agent:
         self.harness = Claude(STATE, SHARED, FOLDER, ENGINE)
         STATE.mkdir(exist_ok=True)
         self.delivery = Delivery(STATE / "waiting")
-        self.speech, self.ears = Speech(self.delivery.falls), Ears()
-        self.speech.resumed.update(self.delivery.background)
+        self.conversation, self.ears = Conversation(self.delivery.falls), Ears()
+        self.conversation.resumed.update(self.delivery.background)
         self.talks = Talks(FOLDER, SHARED / "names.json", ENGINE)
-        self.hearing: set[asyncio.Task[None]] = set()
         self.late: dict[str, list[str]] = {}  # each voice note being heard, and what went ahead of it
-        self.next = ""  # why it closes as soon as this turn is over: asked, forgot, night, or only to reopen
         self.rang: list[dict[str, Any]] = []  # what the clock told them, that the harness does not know
         self.since: float | None = None  # when they wrote what they still wait for
         self.waited: float | None = None
-        self.turning = self.renewing = False  # a turn is going on, or this conversation is being closed
-        self.stale = 0  # how many times in a row the memory did not let a conversation go on
         self.service = Service(SHARED, self.delivery)
         self.ready = asyncio.Event()
         self.offered: dict[str, str] = {}  # not yet acknowledged by the harness
         self.marks: dict[str, dict[str, Any]] = {}  # handed over, and not taken in yet
-        self.outs, self.wrote, self.noticed = 0, 0.0, 0.0  # the model is out: tries, their words, our word
+        self.delay, self.wrote, self.noticed = PAUSE, 0.0, 0.0
         self.again: asyncio.Task[None] | None = None
 
     def checkpoint(self) -> None:
-        self.delivery.falls = self.speech.waiting
-        self.delivery.background = sorted(self.speech.background) if self.delivery.falls is not None else []
+        self.delivery.falls = self.conversation.waiting
+        self.delivery.background = (
+            sorted(self.conversation.background) if self.delivery.falls is not None else []
+        )
         self.delivery.save()
 
     async def send(self, message: dict[str, Any]) -> None:
@@ -227,7 +145,7 @@ class Agent:
 
     @property
     def waits(self) -> bool:
-        return self.speech.asked or self.unheard
+        return self.conversation.asked or self.unheard
 
     async def show(self) -> None:
         """Let them see that it is working, but for when the model is out and they were told so."""
@@ -239,35 +157,47 @@ class Agent:
             self.noticed = time.time()
             trouble = {"type": "trouble", "why": event["why"], "until": event["until"], "asked": True}
             await self.send(trouble)
-        if event.get("over"):
-            self.outs += 1
-            self.again = asyncio.create_task(self._try_again(min(PAUSE * 2 ** (self.outs - 1), LONG)))
+        if event.get("over") and self.conversation.phase == Phase.PAUSED:
+            if self.again:
+                self.again.cancel()
+            self.again = asyncio.create_task(self._try_again(self.delay))
+            self.delay = min(2 * self.delay, LONG)
 
     async def _try_again(self, pause: float) -> None:
         await asyncio.sleep(pause)
-        await self.harness.tell(str(uuid4()), OUT)
+        if self.conversation.phase == Phase.PAUSED:
+            self.conversation.phase = Phase.WORKING
+            await self.harness.tell(str(uuid4()), OUT)
 
     def is_back(self) -> None:
-        self.outs, self.noticed = 0, 0.0
+        self.delay, self.noticed = PAUSE, 0.0
         if self.again:
             self.again.cancel()
             self.again = None
 
+    def abandon(self) -> None:
+        self.is_back()
+        self.conversation.forget()
+        self.delivery.abandon()
+        self.since = self.waited = None
+        self.checkpoint()
+
     async def begin_again(self) -> None:
-        """A new conversation. It goes on from where they left off, unless they asked for a clean one."""
-        why, self.next, self.renewing = self.next, "", True
+        """Only one task can claim the change. Reopening keeps the same session and turn."""
+        if not self.ready.is_set() or not (why := self.conversation.closing()):
+            return
         self.ready.clear()
-        if why == "reopen":
+        if why == Renewal.REOPEN:
+            self.is_back()
             await self.harness.close()
             return
-        self.speech.forget()  # nothing is cut in the middle: that turn was over
-        self.delivery.taken = []
-        self.checkpoint()
-        if why == "forgot":  # what the clock said may be about that
+        self.abandon()
+        if why == Renewal.FORGOT:
             rang, self.rang = self.rang, []
             await self._heard_clock(rang)
-        seed = ASKED if why == "asked" else BEFORE.format(last=self.talks.last())
-        await self.harness.renew(seed, burn=why == "forgot")
+        seed = ASKED if why == Renewal.ASKED else BEFORE.format(last=self.talks.last())
+        await self.harness.renew(seed, burn=why == Renewal.FORGOT)
+        await self.service.flush()
 
     async def _heard_clock(self, rang: list[dict[str, Any]]) -> None:
         for message in rang:
@@ -295,86 +225,90 @@ class Agent:
         self.offered[mark] = text
         await self.harness.tell(mark, text)
 
+    async def _open(self) -> None:
+        if self.harness.needs_seed and (last := self.talks.last()):
+            self.harness.seed_with(BEFORE.format(last=last))
+        await self.harness.open()
+        self.conversation.phase = Phase.IDLE
+        for mark, text in list(self.offered.items()):
+            await self._offer(mark, text)
+        if self.conversation.asked and not self.offered:
+            if self.conversation.fell():
+                self.checkpoint()
+                await self.harness.tell(str(uuid4()), FELL)
+            else:
+                self.abandon()
+                await self.send({"type": "trouble", "why": "fell", "asked": True})
+        self.ready.set()
+
+    def _took(self, mark: str) -> None:
+        self.offered.pop(mark, None)
+        if message := self.marks.pop(mark, None):
+            for bell in message.get("rang", []):
+                self.delivery.add({"type": "took", "id": bell["id"], "at": bell["at"]})
+            self.conversation.took(message["origin"])
+            if message["night"]:
+                self.conversation.request(Renewal.NIGHT)
+            self.delivery.taken.append(message["id"])
+            self.delivery.add({"type": "took", "id": message["id"], "at": message["at"]})
+
+    async def _event(self, event: dict[str, Any]) -> None:
+        """Commit a single event, including the last text and the turn it finishes, before sending."""
+        kind = event["type"]
+        if kind == "took":
+            self._took(event["mark"])
+        elif kind == "job_told":
+            self.delivery.add({"type": "resume"})
+        elif kind in ("text", "tool", "idle", "closed"):
+            self.is_back()
+        if kind == "idle" or (kind == "tool" and event["name"].endswith("send_file")):
+            lend(FILES)
+
+        asked = self.conversation.asked
+        for text in self.conversation.hear(event, self.delivery.turn):
+            if self.since and asked:
+                self.waited, self.since = time.time() - self.since, None
+            self.delivery.add({"type": "text", "text": text})
+        if kind == "idle":
+            self.delivery.finish(event, asked, self.waited, self.conversation.resumed)
+            self.conversation.resumed.clear()
+            self.waited = self.since = None
+        if kind in ("took", "text", "chores", "idle", "closed", "job", "job_told", "job_ended"):
+            self.checkpoint()
+            await self.service.flush()
+
+        if kind == "job" and self.unheard:
+            await self.harness.loosen()
+        elif kind == "out":
+            await self.is_out(event)
+        elif kind == "trouble":
+            await self.send(event | {"asked": asked})
+        elif kind == "stale" and self.conversation.stale == 3:
+            await self.send({"type": "trouble", "why": "fell", "asked": self.waits})
+        await self.show()
+        if kind in ("idle", "stale", "out"):
+            await self.begin_again()
+
     async def speak(self) -> None:
-        """Pass on what the harness says, and open it again if it falls."""
+        """Open a new process immediately after a requested change. Back off after a crash."""
         falls = 0
         while True:
-            begins = not self.harness.session.exists() and not self.harness.seed.exists()
-            if begins and (last := self.talks.last()):  # it lost the conversation, and the memory did not
-                self.harness.seed.write_text(BEFORE.format(last=last), encoding="utf-8")
-            await self.harness.open()
-            for mark, text in list(self.offered.items()):  # it fell before taking these in
-                await self._offer(mark, text)
-            self.renewing = self.turning = False
-            if self.speech.asked and not self.offered:
-                if self.speech.fell():
-                    self.checkpoint()
-                    await self.harness.tell(str(uuid4()), FELL)
-                else:
-                    await self.send({"type": "trouble", "why": "fell", "asked": True})
-            self.ready.set()
+            await self._open()
             async for event in self.harness.events():
-                kind = event["type"]
-                if kind in ("took", "text", "tool", "job_told", "idle", "stale"):
-                    self.turning = kind not in ("idle", "stale")
-                if kind == "idle" or (kind == "tool" and event["name"].endswith("send_file")):
-                    lend(FILES)
-                if kind == "tool" and event["name"].endswith("memory_forget"):
-                    self.next = "forgot"
-                elif kind == "stale":
-                    self.next, self.stale = "forgot", self.stale + 1
-                elif kind == "idle":
-                    self.stale = 0
-                if kind == "took":
-                    self.offered.pop(event["mark"], None)
-                    message = self.marks.pop(event["mark"], None)
-                    if message:
-                        for bell in message.get("rang", []):
-                            self.delivery.add({"type": "took", "id": bell["id"], "at": bell["at"]})
-                        self.speech.took(message["origin"])
-                        self.next = self.next or ("night" if message["night"] else "")
-                        self.delivery.taken.append(message["id"])
-                        await self.send({"type": "took", "id": message["id"], "at": message["at"]})
-                elif kind in ("text", "tool"):
-                    self.is_back()
-                elif kind == "job" and self.unheard:
-                    await self.harness.loosen()
-                elif kind == "out":
-                    await self.is_out(event)
-                elif kind == "trouble":
-                    await self.send(event | {"asked": self.speech.asked})
-                asked = self.speech.asked
-                if kind == "job_told":
-                    self.delivery.add({"type": "resume"})
-                for text in self.speech.hear(event, self.delivery.turn):
-                    if self.since and asked:
-                        self.waited, self.since = time.time() - self.since, None
-                    self.delivery.add({"type": "text", "text": text})
-                if kind == "idle":
-                    self.delivery.finish(event, asked, self.waited, self.speech.resumed)
-                    self.speech.resumed.clear()
-                    self.waited = None
-                # The final text and the end of the turn replace the obligation to resume together.
-                if kind in ("text", "chores", "idle", "closed", "job", "job_told", "job_ended"):
-                    self.checkpoint()
-                    await self.service.flush()
-                await self.show()
-                quiet = kind == "stale" or (kind == "idle" and not self.speech.jobs)
-                if quiet and self.next and self.stale < 3:
-                    await self.begin_again()
-                if kind == "closed":
-                    self.ready.clear()
-                    if self.renewing:
-                        break
-                    falls += 1
+                if event["type"] != "closed":
+                    falls = 0
+                    await self._event(event)
+                    continue
+                self.ready.clear()
+                await self._event(event)
+                if self.conversation.phase != Phase.CLOSING:
+                    falls = min(falls + 1, 6)
                     if falls == 2:
                         await self.send(
                             {"type": "trouble", "text": f"closed: {event['text']}", "asked": True}
                         )
-                    break
-                falls = 0
-            if not self.renewing:
-                await asyncio.sleep(min(2**falls, 60))
+                    await asyncio.sleep(min(2**falls, 60))
+                break
 
     async def hand(self, message: dict[str, Any]) -> None:
         """Something for the harness: their words, their tap on a card, or an event of the service."""
@@ -428,7 +362,7 @@ class Agent:
         sent = f", and sent before {passed}" if passed else ""
         return f"{before}(🎤 {name}, {how}{sent}) {words}".strip()
 
-    async def listen(self) -> None:
+    async def listen(self, tasks: asyncio.TaskGroup) -> None:
         async for message in self.service.messages():
             if message["type"] == "input":
                 if message["origin"] == "said":  # it did reach them, and this is how the memory knows
@@ -438,33 +372,37 @@ class Agent:
                     self.rang.append(message)
                 elif message["origin"] == "person" and (voice := VOICE.search(message["text"])):
                     self.hold(message["text"][: voice.start()], voice[1], message["at"])
-                    self.hearing.add(hearing := asyncio.create_task(self.hand(message)))
-                    hearing.add_done_callback(self.hearing.discard)
+                    tasks.create_task(self.hand(message))
                 else:
                     await self.hand(message)
             elif message["type"] == "stop":
                 self.ahead("/stop")
-                await self.harness.stop()
-                if self.again:  # nothing is running, and it would start again by itself
-                    self.speech.forget()
-                    self.checkpoint()
-                    self.is_back()
+                if self.conversation.phase == Phase.PAUSED:
+                    self.abandon()
+                    self.conversation.phase = Phase.IDLE
+                    await self.service.flush()
+                    await self.show()
+                else:
+                    await self.harness.stop()
             elif message["type"] in ("fresh", "reopen"):
-                why = "asked" if message["type"] == "fresh" else "reopen"
-                self.next = why if self.next in ("", "reopen") else self.next
-                if self.again:  # the model is out, and that turn has no end to wait for
-                    self.turning = False
-                if not self.turning and not self.renewing:
-                    self.is_back()
-                    await self.begin_again()
+                self.conversation.request(Renewal.ASKED if message["type"] == "fresh" else Renewal.REOPEN)
+                await self.ready.wait()
+                await self.begin_again()
 
     async def main(self) -> None:
-        for port, name in WAYS.items():
-            await asyncio.start_server(way(SHARED / "run" / name), "127.0.0.1", port, limit=LIMIT)
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(self.speak())
-            tasks.create_task(self.ears.rest())
-            await self.listen()
+        async with AsyncExitStack() as stack:
+            for port, name in WAYS.items():
+                server = await asyncio.start_server(
+                    way(SHARED / "run" / name), "127.0.0.1", port, limit=LIMIT
+                )
+                await stack.enter_async_context(server)
+            stack.push_async_callback(self.ears.close)
+            stack.push_async_callback(self.harness.close)
+            stack.callback(self.is_back)
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(self.speak())
+                tasks.create_task(self.ears.rest())
+                await self.listen(tasks)
 
 
 def lend(folder: Path) -> None:

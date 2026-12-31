@@ -50,6 +50,13 @@ class Delivery:
         )
         self.turn, self.taken = uuid4().hex, []
 
+    def abandon(self) -> None:
+        """An interrupted turn can never be completed by an unrelated answer."""
+        if self.taken or self.background:
+            self.add({"type": "abandon"})
+        self.turn, self.taken, self.background = uuid4().hex, [], []
+        self.falls = None
+
     def acknowledge(self, receipt: str) -> dict[str, Any] | None:
         for index, message in enumerate(self.pending):
             if message["receipt"] == receipt:

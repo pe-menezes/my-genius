@@ -10,6 +10,7 @@ import sys
 import time
 import tomllib
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 
 from computer import agent as computer
+from computer.delivery import Delivery
 from computer.talks import Talks
 from genius import telegram
 from genius.clock import Clock
@@ -200,9 +202,10 @@ class Desk:
             finally:
                 work.cancel()
                 server.close()
+                with suppress(asyncio.CancelledError):
+                    await asyncio.wait_for(work, 5)
                 for run in (agent.harness.run, agent.ears.run):
-                    if run and run.returncode is None:
-                        run.kill()
+                    assert run is None or run.returncode is not None
 
         asyncio.run(go())
 
@@ -990,3 +993,47 @@ def test_what_is_said_on_the_laptop_is_in_the_memory_at_once(tmp_path: Path) -> 
     comes("Stop", last_assistant_message="Nome bom para um gato.")
     comes("UserPromptSubmit", prompt="esquece o nome do gato do vizinho")
     assert all(words in note() for words in ("estante", "Mingau", "esquece o nome"))
+
+
+@pytest.mark.parametrize("reason", ["stop", "fresh", "fell twice"])
+def test_a_new_answer_cannot_cover_an_interrupted_turn(
+    short: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    monkeypatch.setattr(computer, "PAUSE", 60.0)
+    desk = Desk(short, monkeypatch)
+
+    async def first() -> None:
+        await desk.link.tell("answer", "no account")
+        await desk.until(WORDS["account"])
+        if reason == "fresh":
+            await desk.link.fresh()
+        elif reason == "stop":
+            await desk.link.stop()
+
+    async def later() -> None:
+        if reason == "fell twice":
+            await desk.until(WORDS["fell"])
+        await desk.link.tell("person", "new question", "2")
+        await desk.until("new question")
+        for _ in range(100):
+            rows = desk.store.db.execute(
+                "SELECT taken,turn FROM inputs WHERE origin IN ('answer','person') ORDER BY id"
+            ).fetchall()
+            if len(rows) == 2 and rows[1]["taken"] == 2:
+                break
+            await asyncio.sleep(0.01)
+        assert [row["taken"] for row in rows] == [1, 2]
+        assert rows[0]["turn"] != rows[1]["turn"]
+
+    async def life() -> None:
+        await first()
+        await later()
+
+    if reason == "fell twice":
+        desk.run(first)
+        delivery = Delivery(short / ".genius/waiting")
+        delivery.falls = 1  # already tried resuming once
+        delivery.save()
+        desk.run(later)
+    else:
+        desk.run(life)

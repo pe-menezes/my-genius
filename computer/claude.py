@@ -36,6 +36,13 @@ class Claude:
         self.closing = False  # this conversation is over, and the next one will take what comes
         self.spent = 0.0  # what this process of it says that it cost so far
 
+    @property
+    def needs_seed(self) -> bool:
+        return not self.session.exists() and not self.seed.exists()
+
+    def seed_with(self, seed: str) -> None:
+        self.seed.write_text(seed, encoding="utf-8")
+
     def _command(self, settings: dict[str, str]) -> list[str]:
         command = ["claude", "--print", "--verbose"]
         command += ["--input-format", "stream-json", "--output-format", "stream-json"]
@@ -164,14 +171,15 @@ class Claude:
         """What it only reads when it opens is new. The conversation goes on in the next process."""
         self.closing = True
         if self.run and self.run.returncode is None:
-            self.run.terminate()
+            with suppress(ProcessLookupError):
+                self.run.terminate()
             await self.run.wait()
 
     async def renew(self, seed: str, *, burn: bool) -> None:
         """Close this conversation, and begin the next one with these words. Burned, nothing stays of the
         ones before: what they asked to forget may be in the middle of any of them."""
         self.session.unlink(missing_ok=True)
-        self.seed.write_text(seed, encoding="utf-8")
+        self.seed_with(seed)
         await self.close()
         self.session.unlink(missing_ok=True)
         for kept in ("projects", "file-history") if burn else ():

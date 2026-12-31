@@ -17,7 +17,8 @@ from typing import Any
 
 import pytest
 
-from computer.agent import Agent, Speech
+from computer.agent import Agent
+from computer.conversation import Conversation
 from genius import telegram
 from genius.ca import Authority
 from genius.door import Door
@@ -269,12 +270,12 @@ TOOL, IDLE, WOKE = (
 )
 
 
-def heard(speech: Speech, *events: dict[str, Any]) -> list[str]:
+def heard(speech: Conversation, *events: dict[str, Any]) -> list[str]:
     return [words for event in events for words in speech.hear(event)]
 
 
 def test_what_it_writes_between_two_tools_stays_with_it(tmp_path: Path) -> None:
-    speech = Speech()
+    speech = Conversation()
     speech.took("person")
     turn = [text("Já faço."), TOOL, text("shorten the title"), TOOL, text("Pronto."), IDLE]
     assert heard(speech, *turn) == ["Já faço.", "Pronto."]
@@ -290,7 +291,7 @@ def test_what_it_writes_between_two_tools_stays_with_it(tmp_path: Path) -> None:
 def test_work_that_ends_in_the_background_still_answers(
     tmp_path: Path, origin: str, reaches: list[str]
 ) -> None:
-    speech = Speech()
+    speech = Conversation()
     speech.took(origin)  # it ends when nothing else is going on
     heard(speech, TOOL, job("job"), IDLE)
     assert heard(speech, job("job_ended"), text("Terminou."), WOKE) == reaches
@@ -308,29 +309,29 @@ def test_work_that_ends_in_the_background_still_answers(
 def test_a_restart_does_not_forget_who_waits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("computer.agent.STATE", tmp_path)
     agent = Agent()
-    agent.speech.took("person")
+    agent.conversation.took("person")
     agent.checkpoint()
-    assert Agent().speech.asked
-    heard(agent.speech, TOOL, job("job"), text("Te aviso."), IDLE)
+    assert Agent().conversation.asked
+    heard(agent.conversation, TOOL, job("job"), text("Te aviso."), IDLE)
     agent.checkpoint()
-    assert Agent().speech.asked  # the turn is over, and the work they wait for is not
-    heard(agent.speech, job("job_ended"), text("Terminou."), WOKE)
+    assert Agent().conversation.asked  # the turn is over, and the work they wait for is not
+    heard(agent.conversation, job("job_ended"), text("Terminou."), WOKE)
     agent.checkpoint()
-    assert not Agent().speech.asked
+    assert not Agent().conversation.asked
 
 
 def test_what_falls_twice_is_not_started_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("computer.agent.STATE", tmp_path)
     agent = Agent()
-    agent.speech.took("person")
+    agent.conversation.took("person")
     agent.checkpoint()
     back = Agent()
-    assert back.speech.fell()
+    assert back.conversation.fell()
     back.checkpoint()
     again = Agent()
-    assert not again.speech.fell()
+    assert not again.conversation.fell()
     again.checkpoint()
-    assert not Agent().speech.asked
+    assert not Agent().conversation.asked
 
 
 def test_the_model_goes_out_and_comes_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -356,15 +357,16 @@ def test_the_model_goes_out_and_comes_back(tmp_path: Path, monkeypatch: pytest.M
         agent.marks["1"] = {"type": "took", "id": 1, "origin": "person"}
         await agent.show()
         for event in (out, out, out | {"over": True}, out | {"over": True}):  # still their first message
+            agent.conversation.hear(event)
             await agent.is_out(event)
-            agent.speech.hear(event)
+            await asyncio.sleep(0)
             await agent.show()
-        agent.speech.took("person")
+        agent.conversation.took("person")
         await asyncio.sleep(0)
         assert [m.get("why") or m["type"] for m in sent] == ["busy", "out", "idle"]
         assert given == ["again in 30", "again in 60"]
         agent.is_back()
-        assert heard(agent.speech, text("Voltei. São 56."), IDLE) == ["Voltei. São 56."]
+        assert heard(agent.conversation, text("Voltei. São 56."), IDLE) == ["Voltei. São 56."]
 
     asyncio.run(go())
 

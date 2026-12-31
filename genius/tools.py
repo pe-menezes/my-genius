@@ -15,7 +15,7 @@ from genius import news
 from genius.accounts import Accounts
 from genius.approvals import Approvals
 from genius.clock import Clock
-from genius.http import answer, fields, read_body, read_head
+from genius.http import Refused, answer, read_body, read_head
 from genius.link import Link
 from genius.programs import Programs
 from genius.settings import Settings
@@ -166,12 +166,14 @@ class Tools:
             if not head.startswith(b"POST "):
                 writer.write(answer(405, "post only"))
                 return
-            message = json.loads(await read_body(reader, fields(head)))
+            message = json.loads(await read_body(reader, head))
             if "id" not in message:
                 writer.write(answer(202, ""))
                 return
             reply = {"jsonrpc": "2.0", "id": message["id"]} | await self._reply(message)
             writer.write(answer(200, json.dumps(reply, ensure_ascii=False), "application/json"))
+        except Refused as refused:
+            writer.write(answer(refused.status, refused.text))
         except (ValueError, ConnectionError, asyncio.IncompleteReadError) as error:
             LOG.info("call dropped: %s", type(error).__name__)
         finally:

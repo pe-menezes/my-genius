@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import io
 import ipaddress
 import json
 import logging
 import sqlite3
 import ssl
+import zlib
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -26,7 +28,18 @@ from urllib.parse import urlsplit
 
 from genius.approvals import DAY, DOUBT, RELINKED, Approvals, Asked, Mark, Show, Told, notice, request_name
 from genius.ca import Authority
-from genius.http import HEAD, Refused, answer, bare, fields, read_body, read_head, without
+from genius.http import (
+    BODY,
+    HEAD,
+    Refused,
+    answer,
+    bare,
+    fields,
+    read_body,
+    read_head,
+    response_head,
+    without,
+)
 from genius.keys import Key, Keys, Leak
 from genius.rules import (
     LOOKS,
@@ -43,7 +56,7 @@ from genius.rules import (
 )
 from genius.sites import Sites, site_of
 from genius.store import Store
-from genius.wall import copy, opening
+from genius.wall import copy, either, opening
 
 LOG = logging.getLogger("door")
 OURS = {b"proxy-connection", b"proxy-authorization", b"connection", b"keep-alive", b"expect"}
@@ -96,6 +109,18 @@ class Answer:
     data: bytes
     means: Outcome
     entry: int
+
+
+def decompress(data: bytes) -> bytes:
+    """Apply the same limit to encoded and decoded responses that we must inspect."""
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as compressed:
+            expanded = compressed.read(BODY + 1)
+    except OSError, EOFError, zlib.error:
+        raise ConnectionError("invalid compressed response") from None
+    if len(expanded) > BODY:
+        raise ConnectionError("decoded response too big")
+    return expanded
 
 
 class Door:
@@ -184,7 +209,7 @@ class Door:
         finally:
             with suppress(OSError, ssl.SSLError, RuntimeError):
                 await writer.drain()
-                writer.close()
+            writer.close()
 
     async def _request(
         self,
@@ -200,7 +225,7 @@ class Door:
         if given.get(b"expect", b"").lower() == b"100-continue":
             writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
             await writer.drain()
-        body = await read_body(reader, given)
+        body = await read_body(reader, head)
         verdict = self.rules.judge(host, method, path, body)
         asked: Asked = {"scheme": scheme, "host": host, "port": port, "head": head.decode("latin1")}
         asked["body"] = verdict.body.decode("latin1")
@@ -411,16 +436,10 @@ class Door:
         data, site = b"", asked.get("site", "")
         try:
             async with asyncio.timeout(SLOW):
-                top = await read_head(up)
-                if top is None:
-                    raise ConnectionError("closed without an answer")
-                response_headers, status = fields(top), int(top.split(b" ", 2)[1])
-                sized = (
-                    b"chunked" in response_headers.get(b"transfer-encoding", b"").lower()
-                    or b"content-length" in response_headers
-                )
+                top, status = await response_head(up)
+                response_headers = fields(top)
                 if not bare(method, status):
-                    data = await read_body(up, response_headers) if sized else await up.read()
+                    data = await read_body(up, top, response_to=method)
         except Refused as no:
             raise ConnectionError(no.text) from None
         finally:
@@ -428,7 +447,8 @@ class Door:
         if not self._current(asked):  # already sent, so it is too late to say that nothing happened
             raise ConnectionError(RELINKED)
         if b"gzip" in response_headers.get(b"content-encoding", b""):  # nobody asked for it
-            data, top = gzip.decompress(data), b"\r\n".join([*without(top, {b"content-encoding"}), b"", b""])
+            data = decompress(data)
+            top = b"\r\n".join([*without(top, {b"content-encoding"}), b"", b""])
         if site:
             top, data = self.sites.hide(site, host, path, top, data)
         else:
@@ -536,21 +556,18 @@ class Door:
         upgrade = given.get(b"upgrade", b"").lower() == b"websocket"
         up, out, entry = await self._open(asked, head, body, "looked" if read else "passed", upgrade=upgrade)
         try:
-            top = await read_head(up)
-            if top is None:
-                raise Refused(502, f"{host} closed without an answer")
+            top, status = await response_head(up)
             if not self._current(asked):
                 raise ConnectionError(RELINKED)
-            status = int(top.split(b" ", 2)[1])
             # There is no interpreted result for a stream.
             self.store.result(entry, status, "failed" if 400 <= status < 500 else "doubt")
             keep = without(self.sites.jar(site, host, top) if site else top, {b"connection", b"alt-svc"})
             keep.append(b"Connection: Upgrade" if status == 101 else b"Connection: close")
             writer.write(self.keys.hide(b"\r\n".join(keep)) + b"\r\n\r\n")
             await writer.drain()
-            back = asyncio.create_task(copy(reader, out)) if status == 101 else None
-            await copy(up, writer)  # as it comes, so the model's words stream
-            if back:
-                back.cancel()
+            if status == 101:
+                await either(copy(reader, out), copy(up, writer))
+            else:
+                await copy(up, writer)  # as it comes, so the model's words stream
         finally:
             out.close()

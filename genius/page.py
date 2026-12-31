@@ -27,8 +27,8 @@ from genius.clock import Clock
 from genius.http import Refused, answer, fields, read_body, read_head
 from genius.rules import Connector
 from genius.sites import site_of
-from genius.wall import opening
-from genius.window import Pipe, Window, either
+from genius.wall import either, opening
+from genius.window import Pipe, Window
 
 LOG = logging.getLogger("page")
 STATIC = Path(__file__).parent / "static"
@@ -64,10 +64,12 @@ class Page:
         """Only for the user that the front runs as, when it is another one."""
 
         async def client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            if user is None or caller(writer) == user:
-                with suppress(ConnectionError, ValueError, asyncio.IncompleteReadError):
-                    await self._client(reader, writer)
-            writer.close()
+            try:
+                if user is None or caller(writer) == user:
+                    with suppress(ConnectionError, ValueError, asyncio.IncompleteReadError):
+                        await self._client(reader, writer)
+            finally:
+                writer.close()
 
         return await opening(path, client, 256 * 1024)
 
@@ -88,7 +90,7 @@ class Page:
         try:
             if method == "POST" and not ours:
                 raise Refused(403, "not from here")
-            body = (await read_body(reader, given)).decode() if method == "POST" else ""
+            body = (await read_body(reader, head)).decode() if method == "POST" else ""
             form = {name: values[0] for name, values in parse_qs(body or url.query).items()}
             writer.write(await self._reply(method, url.path, form))
         except Refused as no:

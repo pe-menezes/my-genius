@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+import h11
+
 HEAD, BODY = 256 * 1024, 200 * 1024 * 1024
 
 
@@ -18,6 +20,8 @@ async def read_head(reader: asyncio.StreamReader) -> bytes | None:
         return await reader.readuntil(b"\r\n\r\n")
     except asyncio.IncompleteReadError, ConnectionError:
         return None
+    except asyncio.LimitOverrunError:
+        raise ConnectionError("HTTP headers too large") from None
 
 
 def fields(head: bytes) -> dict[bytes, bytes]:
@@ -25,22 +29,51 @@ def fields(head: bytes) -> dict[bytes, bytes]:
     return {name.strip().lower(): value.strip() for name, _, value in pairs}
 
 
-async def read_body(reader: asyncio.StreamReader, head: dict[bytes, bytes]) -> bytes:
-    if b"chunked" in head.get(b"transfer-encoding", b"").lower():
-        parts, total = [], 0
-        while size := int((await reader.readline()).split(b";")[0], 16):
-            total += size
-            if total > BODY:
-                raise Refused(413, "too big")
-            parts.append(await reader.readexactly(size))
-            await reader.readexactly(2)
-        while await reader.readline() not in (b"\r\n", b"\n", b""):
-            pass
-        return b"".join(parts)
-    size = int(head.get(b"content-length", b"0"))
-    if size > BODY:
-        raise Refused(413, "too big")
-    return await reader.readexactly(size) if size else b""
+async def response_head(reader: asyncio.StreamReader) -> tuple[bytes, int]:
+    """Skip interim replies. An upgrade switches protocols and is final for HTTP."""
+    while head := await read_head(reader):
+        try:
+            status = int(head.split(b" ", 2)[1])
+        except ValueError, IndexError:
+            raise ConnectionError("invalid HTTP status") from None
+        if status == 101 or status >= 200:
+            return head, status
+    raise ConnectionError("closed without a final answer")
+
+
+async def read_body(reader: asyncio.StreamReader, head: bytes, *, response_to: str = "") -> bytes:
+    """Read one bounded HTTP/1 message. Each socket serves one request, or becomes a tunnel.
+
+    The policy and credential checks still need the original headers, including repeated cookies.
+    h11 handles message lengths, transfer coding, trailers and unexpected EOF.
+    """
+    parser = h11.Connection(h11.CLIENT if response_to else h11.SERVER, max_incomplete_event_size=HEAD)
+    try:
+        if response_to:
+            # Supply request context to the parser. These bytes never go on the wire.
+            parser.send(h11.Request(method=response_to, target="/", headers=[("Host", "upstream")]))
+            parser.send(h11.EndOfMessage())
+        parser.receive_data(head)
+        message = parser.next_event()
+        if not isinstance(message, (h11.Request, h11.Response)):
+            raise Refused(400, "expected HTTP message")
+        if int(dict(message.headers).get(b"content-length", b"0")) > BODY:
+            raise Refused(413, "too big")
+        body = bytearray()
+        while True:
+            event = parser.next_event()
+            if event is h11.NEED_DATA:
+                parser.receive_data(await reader.read(64 * 1024))
+            elif isinstance(event, h11.Data):
+                if len(body) + len(event.data) > BODY:
+                    raise Refused(413, "too big")
+                body.extend(event.data)
+            elif isinstance(event, h11.EndOfMessage):
+                return bytes(body)
+            else:
+                raise Refused(400, "incomplete HTTP message")
+    except h11.ProtocolError:
+        raise Refused(400, "invalid HTTP message") from None
 
 
 def without(head: bytes, names: set[bytes]) -> list[bytes]:

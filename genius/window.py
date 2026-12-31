@@ -21,7 +21,7 @@ from genius.door import DIAL, outside
 from genius.http import Refused, answer, read_head
 from genius.sites import Sites, site_of
 from genius.store import Notice
-from genius.wall import copy, opening
+from genius.wall import copy, either, opening
 
 LOG = logging.getLogger("window")
 WIDE, HIGH = (500, 1920), (400, 1920)  # what a screen may measure
@@ -144,14 +144,3 @@ async def dial(host: str) -> Pipe:
         except OSError as error:
             last = error
     raise Refused(502, f"could not reach {host}") from last
-
-
-async def either(one: Awaitable[None], other: Awaitable[None]) -> None:
-    """Both ways of a talk, until one of them ends."""
-    tasks = [asyncio.ensure_future(one), asyncio.ensure_future(other)]
-    try:
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)

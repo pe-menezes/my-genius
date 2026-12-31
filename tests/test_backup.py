@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from genius.http import answer, fields, read_body, read_head
+from genius.http import answer, read_body, read_head
 from genius.keys import Keys
 from genius.rules import Rules
 from genius.store import Store
@@ -328,7 +328,7 @@ def test_the_service_and_computer_talk_after_recovery(home: Path, short: Path, l
             top = await read_head(reader)
             assert top
             method = top.split()[1].split(b"/")[-1]
-            body = json.loads(await read_body(reader, fields(top)))
+            body = json.loads(await read_body(reader, top))
             result: Any = True
             if method == b"getUpdates":
                 await asyncio.sleep(0.04)

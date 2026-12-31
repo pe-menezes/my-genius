@@ -55,6 +55,8 @@ def gmail(desk: Desk) -> None:
         ([rpc(OTHER)], "asked"),
         ([rpc(ASKED), rpc(REFUSED)], "failed"),
         ([rpc(ASKED), b""], "doubt"),
+        ([b"HTTP/1.1 103 Early Hints\r\n\r\n" + rpc(SENT)], "done"),
+        ([rpc(SENT)[:-1]], "doubt"),
     ],
 )
 def test_a_free_action_needs_confirmation_from_the_account(

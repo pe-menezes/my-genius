@@ -24,3 +24,14 @@ async def copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> No
     while data := await reader.read(64 * 1024):
         writer.write(data)
         await writer.drain()
+
+
+async def either(one: Awaitable[None], other: Awaitable[None]) -> None:
+    """Both ways of a talk, until one of them ends."""
+    tasks = [asyncio.ensure_future(one), asyncio.ensure_future(other)]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

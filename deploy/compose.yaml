@@ -7,10 +7,16 @@ services:
     restart: always
     environment: [TELEGRAM_TOKEN, TELEGRAM_API, GENIUS_REVIEW=/review, GENIUS_WINDOW=/window]
     volumes: ["data:/data", "shared:/shared", "files:/shared/${FILES}", "review:/review", "window:/window"]
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /shared/run/link.sock && test -S /review/door.sock && test -S /window/out.sock"]
+      interval: 5s
+      start_period: 10s
+      timeout: 3s
+      retries: 12
   computer: &alone
     build: {context: .., dockerfile: computer/Dockerfile}
     restart: always
-    depends_on: [genius]
+    depends_on: {genius: {condition: service_healthy}}
     environment: [TZ, CLAUDE_CODE_OAUTH_TOKEN]
     volumes: ["home:/home/sol", "shared:/shared", "files:/home/sol/${FILES}"]
     init: true # what the engine leaves running behind a turn is handed to it, and it buries the dead

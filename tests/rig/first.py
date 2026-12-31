@@ -35,9 +35,20 @@ def exchange(number, text, expected):
 person = tomllib.loads(Path("/data/person.toml").read_text())
 assert person["language"] == "en" and person["zone"] == "UTC" and person["files"] == "Files"
 assert person["code"] == sys.argv[1]
-exchange(1, person["code"], "You're connected")
-exchange(2, "Hello from a clean install", "Hello! This is our first conversation.")
+if status(Path("/data"))["last_restore"]:
+    assert status(Path("/data"))["paired"]
+    exchange(3, "Hello from a clean install", "Hello! This is our first conversation.")
+else:
+    exchange(1, person["code"], "You're connected")
+    exchange(2, "Hello from a clean install", "Hello! This is our first conversation.")
 assert call("/_seen")["model_keys"]
 summary = status(Path("/data"))
 assert summary["paired"] and not summary["waiting_for_approval"] and not summary["accounts_down"]
-print("ok   fresh install, private pairing and first reply in English")
+print(
+    "ok   "
+    + (
+        "restored chat answered"
+        if summary["last_restore"]
+        else "fresh install, private pairing and first reply in English"
+    )
+)

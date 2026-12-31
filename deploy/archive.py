@@ -138,11 +138,32 @@ def pack(data: Path, shared: Path, work: Path) -> None:
     for item in ("keys.json", "person.toml"):
         if (staged / item).read_bytes() != (data / item).read_bytes():
             raise ValueError("account settings changed during backup, retry")
+    computer = os.getenv("GENIUS_COMPUTER_HOME")
+    if computer:
+        if files == ".computer":
+            raise ValueError("the shared folder conflicts with local notes")
+        layout["local_notes"] = True
     (stage / "manifest.json").write_text(json.dumps(layout))
     with tarfile.open(work / "copy.tar", "w") as archive:
         archive.add(stage, arcname=".")
+        if computer:
+            home = Path(computer)
+            archive.add(home / "Genius", arcname=".computer/Genius", filter=note)
+            state = home / ".genius"
+            if state.is_symlink():
+                raise ValueError("unexpected link to computer state")
+            if (state / "waiting").exists():
+                archive.add(state / "waiting", arcname=".computer/waiting", filter=shared_file)
         for name in [files, "sites"]:
             archive.add(shared / name, arcname=name, filter=shared_file)
+
+
+def note(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    """Keep the working notes separate from the hub. Never activate a saved plugin or Git checkout."""
+    parts = Path(member.name).parts
+    if len(parts) > 2 and parts[2] in {".git", ".claude"}:
+        return None
+    return shared_file(member)
 
 
 def shared_file(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
@@ -181,6 +202,8 @@ def unpack(work: Path) -> Path:
     if manifest and manifest["format"] != FORMAT:
         raise ValueError("unknown backup format")
     files = folder(manifest["files"] if manifest else tomllib.loads(config.read_text())["files"])
+    if manifest.get("local_notes") and not (stage / ".computer/Genius").is_dir():
+        raise ValueError("missing working notes")
     if not json.loads((data / "keys.json").read_text()):
         raise ValueError("the copy has no keys")
     for base in data.rglob("*.db"):
@@ -213,6 +236,10 @@ def backup(person: str, recipient: str, folder: Path) -> None:
         pack(data, shared, work)
         unpack(work)
         subprocess.run(["age", "-r", recipient, "-o", part, work / "copy.tar"], check=True)
+        if os.getuid() == 0 and os.getenv("GENIUS_COMPUTER_HOME"):
+            # Keep a Docker bind mount readable by the operator who owns the private directory.
+            owner = folder.stat()
+            os.chown(part, owner.st_uid, owner.st_gid)
         os.link(part, target)  # publish only the complete ciphertext, never overwrite an earlier copy
     pattern = re.compile(rf"{person}-[0-9]{{8}}T[0-9]{{6}}Z\.tar\.age")
     copies = sorted(item for item in folder.iterdir() if pattern.fullmatch(item.name) and item.is_file())

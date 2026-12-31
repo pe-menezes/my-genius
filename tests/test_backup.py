@@ -409,3 +409,36 @@ def test_an_unknown_future_database_is_not_reported_as_restorable(home: Path) ->
 def test_a_link_outside_the_shared_folder_is_not_followed(home: Path) -> None:
     (home / "shared/Sol/link").symlink_to(home / "keys/keys.json")
     assert copied(home).returncode != 0 and not list((home / "copies").iterdir())
+
+
+def test_local_only_notes_and_unsent_work_are_recoverable_without_replaying(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key, recipient = aged(home)
+    computer = home / "computer"
+    monkeypatch.setenv("GENIUS_COMPUTER_HOME", str(computer))
+    (computer / "Genius/Talks").mkdir(parents=True)
+    (computer / "Genius/Talks/today.md").write_text("A local memory")
+    (computer / ".genius").mkdir()
+    (computer / ".genius/waiting").write_text("one message to check")
+    for folder in [".git", ".claude"]:
+        (computer / "Genius" / folder).mkdir()
+        (computer / "Genius" / folder / "hook").write_text("do not restore")
+    made = copied(home, recipient)
+    assert made.returncode == 0, made.stderr
+    (archive,) = (home / "copies").iterdir()
+    computer.rename(home / "unavailable")
+    target = home / "new"
+    done = restore(archive, key, target)
+    assert done.returncode == 0, done.stderr
+    local = target / ".computer"
+    assert (local / "Genius/Talks/today.md").read_text() == "A local memory"
+    assert (local / "waiting").read_text() == "one message to check"
+    assert not (local / "Genius/.git").exists() and not (local / "Genius/.claude").exists()
+    assert not (target / "shared/waiting").exists()
+
+
+def test_a_missing_notes_directory_fails_the_backup(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GENIUS_COMPUTER_HOME", str(home / "missing"))
+    assert copied(home).returncode != 0
+    assert not (home / "keys/copied").exists() and not list((home / "copies").iterdir())

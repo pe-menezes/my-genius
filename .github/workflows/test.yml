@@ -31,5 +31,10 @@ jobs:
       - run: docker build -q -f genius/Dockerfile -t my-genius-service .
       - run: docker build -q -f computer/Dockerfile -t my-genius-computer .
       - run: bash tests/rig/up.sh
-      - name: Install from scratch and complete the first conversation on an isolated network
-        run: python3 tests/rig/install.py
+      - name: Install, talk, restore and talk again on an isolated network
+        run: |
+          if ! command -v age-keygen || ! command -v age; then
+            sudo apt-get update -qq
+            sudo apt-get install -y age
+          fi
+          python3 tests/rig/install.py --recover

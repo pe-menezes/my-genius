@@ -1,0 +1,6 @@
+# A one-off command using the service tools. Never start this overlay as the live service.
+services:
+  genius:
+    network_mode: none
+    environment: [FILES]
+    volumes: ["home:/computer"]

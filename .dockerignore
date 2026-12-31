@@ -2,6 +2,7 @@
 **
 !pyproject.toml
 !uv.lock
+!deploy/archive.py
 !genius/*.py
 !genius/words/*.toml
 !genius/hooks/pre-receive

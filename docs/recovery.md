@@ -10,14 +10,15 @@ providers. Opening an archive does not start any process.
 | State | What comes back |
 | --- | --- |
 | Service | The private data directory, including configuration, keys, account programs and their SQLite databases, reminders, delivery receipts, the request log and pending inputs. |
-| Memory | The bare Git hub, including its default branch and private refs such as `refs/memoria/chave`. Only work pushed to the hub is in this snapshot. |
+| Memory | The bare Git hub, including its default branch and private refs such as `refs/memoria/chave`. This part covers work pushed to the hub. |
+| Local notes | With the Compose helper or `GENIUS_COMPUTER_HOME`, the working notes and local delivery checkpoint are sealed separately. |
 | Files | The shared documents folder, site state and the voice recordings still referenced by unread messages. Outgoing attachments in progress are in SQLite. |
 | Environment | The service's private `env` file when present. For Compose, pass `GENIUS_ENV` pointing to the project environment file when sealing. Keep a separate recovery copy of any external configuration. |
-| Outside the archive | The computer's home, its local-only conversations, pending local socket writes, installed software, the browser profile, cached account copies, model weights and external providers. Rebuild the software from the matching source revision. |
+| Outside the archive | The rest of the computer's home, CLI sessions, installed software, browser profile, model weights and external providers. Without the home option, local-only notes and unacknowledged socket writes are outside the archive too. Rebuild the software from the matching source revision. |
 
 Each SQLite backup includes committed WAL transactions. Git and regular files have separate snapshot times.
 For a planned move, finish pending work, synchronize every memory client and stop writers first. A nightly
-online copy is a recovery point, not a distributed transaction. Protect old archives like live credentials.
+online copy records several points in time. Protect old archives like live credentials.
 They may contain information a person later chose to forget. Keep the private age identity separately.
 
 ## Seal a copy
@@ -51,6 +52,49 @@ installation. Move an encrypted copy off the host. Test decryption on a separate
 The timer uses `/etc/my-genius/backup-PERSON.env` with `RECIPIENT` and `FOLDER`. Prepare
 `$FOLDER/$PERSON` first. Check the timer and its journal. The in-product age warning depends on a
 previous successful copy and cannot detect a first run that never happened.
+
+## Compose volumes
+
+The default installation stores working notes in the computer's home. This includes the case where
+there is no separate memory engine. The Compose command includes those notes and keeps the original Git
+hub separately. It requires a **stopped project** so the notes, local delivery checkpoint and service
+queues stay still. Use a private destination writable by the Docker host. Keep it outside the checkout.
+
+From the repository root, replace `example` with the original project name. With `DEST` and `RECIPIENT`
+set as above, run
+
+```sh
+unset TELEGRAM_TOKEN CLAUDE_CODE_OAUTH_TOKEN TELEGRAM_API TZ FILES
+docker compose -p example --env-file deploy/example.env -f deploy/compose.yaml stop
+bash deploy/volumes.sh backup example "$DEST" "$RECIPIENT"
+```
+
+The one-off job has no network. It uses the installed service image and mounts the home only for
+the transfer. A host that manages the same volumes itself can set `GENIUS_COMPUTER_HOME` to a stopped
+computer's home alongside `KEYS`, `SHARED` and `GENIUS_ENV`. The home must contain `Genius/`.
+After a routine backup, restart the original project with `docker compose -p example --env-file
+deploy/example.env -f deploy/compose.yaml start`. For a move, keep it stopped.
+
+After the restore command below succeeds, inspect the result privately. Choose a **new** project name
+and load the recovered files into empty volumes.
+
+```sh
+bash deploy/volumes.sh load recovered "$NEW"
+```
+
+The command copies the recovered Compose environment to `deploy/recovered.env`, sets file ownership,
+prints the service status and exits with the assistant offline. It refuses an existing configuration
+or existing project volumes. The original volumes remain available for rollback. A failed load may
+leave a partial project. Inspect it, keep it offline and use a new name for another attempt.
+
+The working copy is in `.computer/Genius/` when supplied. Its top-level Git and Claude configuration
+are excluded. The loader restores notes into a clean home. A saved `.computer/waiting` is for manual
+reconciliation only. Activating it would risk replaying a reply already accepted after the snapshot.
+For an engine-managed folder, reconcile local edits and the recovered hub before enabling sync.
+Older archives can lack this entire directory.
+
+When ready, start the chosen copy using the [operations guide](operations.md). Never start two copies
+with the same credentials.
 
 ## Restore into a new directory
 
@@ -88,7 +132,7 @@ inventory for comparison. A missing audio file or missing hub requires another c
 - Old buttons lose their authority. A recorded approval without a final result requires checking the
   original account. No request is automatically executed to discover its outcome.
 - Unread inputs remain queued. For earlier requests taken by a computer without a confirmed answer,
-  the service queues a reconciliation notice. It cannot recover a reply that existed only in a lost home.
+  the service queues a reconciliation notice. A reply lost with the computer is recoverable only if it was captured with its working notes.
 - An outgoing reply in the snapshot may already have reached the person. The service warns instead
   of sending it again. The sealed copy retains its contents for private recovery.
 - Timed work can be overdue. Check the clock and compare the log to the external accounts before

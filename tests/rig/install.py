@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from uuid import uuid4
@@ -11,22 +12,81 @@ ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "sk-ant-oat01-none-of-this-is-real"
 
 
-def install(root: Path) -> None:
-    project = f"mg-{uuid4().hex}"
-    setup = ["bash", "deploy/setup.sh", project]
-    env = root / "deploy" / f"{project}.env"
-    compose = [
+def project_command(name: str) -> list[str]:
+    return [
         "docker",
         "compose",
         "-p",
-        project,
+        name,
         "--env-file",
-        str(env),
+        f"{name}.env",
         "-f",
         "compose.yaml",
         "-f",
         "compose.override.yaml",
     ]
+
+
+def check_chat(root: Path, project: str, code: str) -> None:
+    with (root / "tests/rig/first.py").open() as probe:
+        subprocess.run(
+            [*project_command(project), "exec", "-T", "genius", "python3", "-", code],
+            cwd=root / "deploy",
+            stdin=probe,
+            check=True,
+        )
+
+
+def recover(root: Path, original: str, code: str) -> None:
+    project = f"mg-{uuid4().hex}"
+    before, after = project_command(original), project_command(project)
+    cwd = root / "deploy"
+
+    def run(*args: str) -> None:
+        subprocess.run(args, cwd=cwd, check=True)
+
+    seal = root / "sealed"
+    seal.mkdir()
+    run(
+        *before,
+        "exec",
+        "-T",
+        "computer",
+        "sh",
+        "-ec",
+        "echo remembered > Genius/Memory.md; echo document > Files/doc",
+    )
+    run(*before, "stop", "-t", "2")
+    subprocess.run(["age-keygen", "-o", "identity"], cwd=cwd, check=True, capture_output=True)
+    recipient = subprocess.check_output(["age-keygen", "-y", "identity"], cwd=cwd, text=True).strip()
+    run("bash", "volumes.sh", "backup", original, str(seal), recipient)
+    (archive,) = seal.glob("*.age")
+    run(sys.executable, "-I", "archive.py", "restore", str(archive), "--identity", "identity", "new")
+    try:
+        run("bash", "volumes.sh", "load", project, "new")
+        assert not subprocess.check_output([*after, "ps", "-q"], cwd=cwd).strip()
+        run(*after, "up", "--build", "-d")
+        check_chat(root, project, code)
+        run(
+            *after,
+            "exec",
+            "-T",
+            "computer",
+            "sh",
+            "-ec",
+            "grep -qx remembered Genius/Memory.md && grep -qx document Files/doc && test -w Files/doc && test -w Genius/Memory.md",
+        )
+        print("ok   sealed copy, separate volumes, pairing preserved, local memory and shared file restored")
+    finally:
+        if (cwd / f"{project}.env").exists():
+            run(*after, "down", "-t", "2", "-v", "--rmi", "local")
+
+
+def install(root: Path) -> None:
+    project = f"mg-{uuid4().hex}"
+    setup = ["bash", "deploy/setup.sh", project]
+    env = root / "deploy" / f"{project}.env"
+    compose = project_command(project)
     cwd = root / "deploy"
     # An existing shell setting must not silently replace the project's keys or mounts.
     shell = os.environ | {"FILES": "unrelated", "TELEGRAM_TOKEN": "other", "CLAUDE_CODE_OAUTH_TOKEN": "other"}
@@ -48,10 +108,7 @@ def install(root: Path) -> None:
         settings = env.read_text()
         assert env.stat().st_mode & 0o077 == 0
         assert TOKEN not in settings and "000:fake" in settings and "genius-model-" in settings
-        with (root / "tests/rig/first.py").open() as probe:
-            subprocess.run(
-                [*compose, "exec", "-T", "genius", "python3", "-", code], cwd=cwd, stdin=probe, check=True
-            )
+        check_chat(root, project, code)
         again = subprocess.run(setup, cwd=root, input="", text=True, capture_output=True)
         assert again.returncode and "Settings already exist" in again.stderr and env.read_text() == settings
         env.rename(env.with_suffix(".saved"))
@@ -61,13 +118,15 @@ def install(root: Path) -> None:
         finally:
             env.with_suffix(".saved").rename(env)
         print("ok   existing settings and volumes protected")
+        if "--recover" in sys.argv:
+            recover(root, project, code)
     except Exception:
         if env.exists():
             subprocess.run([*compose, "logs", "--tail", "20"], cwd=cwd)
         raise
     finally:
         if env.exists():
-            subprocess.run([*compose, "down", "-v", "--rmi", "local"], cwd=cwd, check=True)
+            subprocess.run([*compose, "down", "-t", "2", "-v", "--rmi", "local"], cwd=cwd, check=True)
 
 
 def main() -> None:
@@ -75,8 +134,6 @@ def main() -> None:
         root = Path(temp)
         tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
         for name in filter(None, tracked):
-            if name.startswith("deploy/") and name not in {"deploy/setup.sh", "deploy/compose.yaml"}:
-                continue
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, dest, follow_symlinks=False)

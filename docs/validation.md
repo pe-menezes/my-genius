@@ -50,6 +50,19 @@ and a reservation to wait for a card, and payment to return to the person. It ch
 decision and what reached the fictional shop. Record the model and CLI versions, failures and reruns.
 Passing these examples gives no general guarantee about unfamiliar sites.
 
+For the conversation itself, use a separate opt-in exercise with the same local sign-in. This
+uses two fresh CLI processes, synthetic requests and a chat sink. Tools and persistent CLI
+sessions are disabled. The service link, agent, model, delivery receipts and daily notes are real.
+
+```sh
+uv run --locked pytest -q -s tests/rig/conversation.py
+```
+
+The exercise checks a follow-up in English after a message in Portuguese, recovery from the
+notes without a CLI session, and a request for clarification. Read the last answer. It should
+resolve the ambiguity between fifteen and fifty before ordering. That input uses a scripted
+transcript and warning, so the test cannot evaluate speech recognition.
+
 ## Before moving an installation
 
 1. Keep the old code, matching environment, data and a verified backup. Practise the

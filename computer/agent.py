@@ -67,7 +67,7 @@ class Ears:
         self.used = 0.0
 
     async def hear(self, name: str) -> tuple[str, str]:
-        """The words of a voice note, and what the assistant should know about them."""
+        """The words of a voice note and any uncertainty that needs to stay with them."""
         try:
             async with self.turn:
                 try:
@@ -82,8 +82,8 @@ class Ears:
         if why := said.get("error"):
             return "", f"a voice note that could not be heard: {why}"
         if not (words := str(said.get("text", ""))):
-            return "", "a voice note where nobody speaks"
-        return words, f"by voice{', and hard to hear, so some of it may be wrong' * bool(said.get('doubt'))}"
+            return "", "a voice note where no speech could be recognized"
+        return words, "hard to hear, so some of it may be wrong" if said.get("doubt") else ""
 
     async def _ask(self, path: Path) -> dict[str, Any]:
         if self.run is None or self.run.returncode is not None:
@@ -363,8 +363,12 @@ class Agent:
 
     async def _heard(self, before: str, name: str, at: float) -> str:
         """The words of a voice note, where they belong."""
-        words, how = await self.ears.hear(name)
-        self.talks.fill(f"🎤 {name}", words or how, at)
+        words, warning = await self.ears.hear(name)
+        kept = f"({warning}) {words}" if words and warning else words or warning
+        self.talks.fill(f"🎤 {name}", kept, at)
+        how = "by voice" if words else warning
+        if words and warning:
+            how += f", and {warning}"
         passed = " and ".join(self.late.pop(name))
         sent = f", and sent before {passed}" if passed else ""
         return f"{before}(🎤 {name}, {how}{sent}) {words}".strip()

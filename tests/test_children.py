@@ -9,6 +9,7 @@ import sys
 from collections.abc import Generator, Iterator
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -55,9 +56,38 @@ def test_a_long_recording_is_transcribed_one_window_at_a_time() -> None:
         def hear(self, sounds: Iterator[range]) -> Iterator[hear.Piece]:
             for sound in sounds:
                 heard.append(len(sound))
-                yield (0, 1, str(len(sound)), 0)
+                yield hear.Piece(0, 1, str(len(sound)), 0)
 
     assert Recording().note(Path("example.ogg"))["text"] == f"{hear.SHORT * hear.RATE} 12"
+
+
+@pytest.mark.parametrize(("score", "ratio"), [(-0.32, 7.64), (-0.84, 1.18)])
+def test_a_second_listen_does_not_erase_the_first_warning(score: float, ratio: float) -> None:
+    class Recording(hear.Ears):
+        def __init__(self) -> None:
+            pass
+
+        def windows(self, path: Path) -> Generator[range]:
+            yield range(12)
+
+        def quick(self, sound: range) -> list[hear.Piece]:
+            options = SimpleNamespace(compression_ratio_threshold=2.4)
+            info = SimpleNamespace(transcription_options=options)
+            part = SimpleNamespace(start=0, end=1, text="first", avg_logprob=score, compression_ratio=ratio)
+            return list(hear.transcription(iter([part]), info))
+
+        def hear(self, sounds: Iterator[range]) -> Iterator[hear.Piece]:
+            yield hear.Piece(0, 1, "second", -0.56)
+
+    result = Recording().note(Path("example.ogg"))
+    assert result["text"] == "second" and result["doubt"]
+
+
+def test_no_recognized_words_cannot_establish_that_nobody_spoke(monkeypatch: pytest.MonkeyPatch) -> None:
+    voice = Ears()
+    monkeypatch.setattr(voice, "_ask", AsyncMock(return_value={"text": ""}))
+    text, warning = asyncio.run(voice.hear("noise.ogg"))
+    assert not text and "no speech could be recognized" in warning
 
 
 def test_a_child_ignoring_shutdown_cannot_hold_the_next_conversation() -> None:

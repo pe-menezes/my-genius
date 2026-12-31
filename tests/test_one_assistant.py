@@ -316,6 +316,7 @@ def test_a_voice_note_is_heard_and_what_comes_next_does_not_wait(
         await asyncio.sleep(0.1)
         kept = computer.Agent().talks.last()
         assert "Them: 🎤 1.oga: marca com o Tavinho" in kept and "Them: que horas são?" in kept
+        assert "🎤 2.oga: (hard to hear, so some of it may be wrong) xis" in kept
         assert desk.store.unheard() == []
 
     desk.run(life)

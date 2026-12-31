@@ -17,7 +17,7 @@ from collections.abc import Generator, Iterator
 from contextlib import closing
 from itertools import chain
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 MODEL = Path(os.environ.get("GENIUS_EARS", "/models/faster-whisper-large-v3-turbo"))
 MEMORY = Path(os.environ.get("GENIUS_FOLDER", str(Path.home() / "Genius")))
@@ -27,7 +27,21 @@ SHORT, LEAST, FRAMES = 28, 10, 100  # seconds of a short note, the least to look
 AGAIN, DOUBT = -0.35, -0.7  # how sure it has to be of its words, not to hear again and not to be guessing
 FFMPEG = "ffmpeg -v error -i {} -vn -ac 1 -ar 16000 -f s16le -"
 
-Piece = tuple[float, float, str, float]  # from when to when, the words, and how sure it is of them
+
+class Piece(NamedTuple):
+    start: float
+    end: float
+    text: str
+    score: float
+    repetitive: bool = False
+
+
+def transcription(found: Iterator[Any], info: Any, start: float = 0) -> Iterator[Piece]:
+    """Whisper can be confident about a loop. Keep its repetition check on both listening paths."""
+    limit = info.transcription_options.compression_ratio_threshold
+    for p in found:
+        repeated = limit is not None and p.compression_ratio > limit
+        yield Piece(start + p.start, start + p.end, p.text.strip(), p.avg_logprob, repeated)
 
 
 def decoded(command: list[str], size: int) -> Generator[bytes]:
@@ -92,9 +106,8 @@ class Ears:
         start, known = 0.0, names(MEMORY) or None
         for sound in sounds:
             how = {"language": self.language, "beam_size": 1, "hotwords": known}
-            found, _ = self.many.transcribe(sound, batch_size=4, vad_filter=True, **how)
-            for piece in found:
-                yield start + piece.start, start + piece.end, piece.text.strip(), piece.avg_logprob
+            found, info = self.many.transcribe(sound, batch_size=4, vad_filter=True, **how)
+            yield from transcription(found, info, start)
             start += len(sound) / RATE
 
     def quick(self, sound: Any) -> list[Piece]:
@@ -115,29 +128,35 @@ class Ears:
         try:
             how = {"language": self.language, "beam_size": 1, "hotwords": names(MEMORY) or None}
             once = {"temperature": 0.0, "without_timestamps": True, "condition_on_previous_text": False}
-            found, _ = self.model.transcribe(sound, **how, **once)
-            return [(p.start, p.end, p.text.strip(), p.avg_logprob) for p in found]
+            found, info = self.model.transcribe(sound, **how, **once)
+            return list(transcription(found, info))
         finally:
             transcribe.pad_or_trim = whole
 
     def note(self, path: Path) -> dict[str, Any]:
         """A voice note, for whoever is waiting for it: the words, and whether they are to be trusted."""
         begun = time.time()
-        pieces: list[Piece] = []
+        quick: list[Piece] = []
         with closing(self.windows(path)) as sounds:
             first = next(sounds, None)
             if first is not None and len(first) < SHORT * RATE:
-                pieces = self.quick(first)
-            if first is not None and (not pieces or sureness(pieces) < AGAIN):
+                quick = self.quick(first)
+            pieces = quick
+            if first is not None and (not quick or unsure(quick, AGAIN)):
                 pieces = list(self.hear(chain((first,), sounds)))
-        text, sure = " ".join(words for _, _, words, _ in pieces), sureness(pieces)
+        text = " ".join(p.text for p in pieces)
+        doubt = bool(text) and (unsure(quick, DOUBT) or unsure(pieces, DOUBT))
         took = round(time.time() - begun, 1)
-        return {"text": text, "doubt": bool(text) and sure < DOUBT, "sure": round(sure, 2), "took": took}
+        return {"text": text, "doubt": doubt, "sure": round(sureness(pieces), 2), "took": took}
 
 
 def sureness(pieces: list[Piece]) -> float:
-    weight = sum(len(words) for _, _, words, _ in pieces) or 1
-    return sum(len(words) * sure for _, _, words, sure in pieces) / weight
+    weight = sum(len(p.text) for p in pieces) or 1
+    return sum(len(p.text) * p.score for p in pieces) / weight
+
+
+def unsure(pieces: list[Piece], threshold: float) -> bool:
+    return any(p.repetitive for p in pieces) or sureness(pieces) < threshold
 
 
 def serve(language: str) -> None:
@@ -169,8 +188,9 @@ def main() -> None:
         parser.error("which file?")
     os.nice(10)  # someone may be talking to the assistant meanwhile
     ears = Ears(given.language)
-    for start, end, words, _ in ears.hear(ears.windows(given.file)):
-        print(f"[{clock(start)} - {clock(end)}] {words}" if given.times else words, flush=True)
+    for piece in ears.hear(ears.windows(given.file)):
+        at = f"[{clock(piece.start)} - {clock(piece.end)}] " if given.times else ""
+        print(at + piece.text, flush=True)
 
 
 if __name__ == "__main__":

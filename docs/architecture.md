@@ -141,7 +141,10 @@ archives, Git history and external providers have their own lifetimes. Editing a
 erasure across all of them.
 
 [Voice transcription](../computer/hear.py) needs local model weights. The computer can transcribe
-audio while later text reaches the harness. A doubtful transcription is marked as such. The text
+audio while later text reaches the harness. A decoder failure rejects the note. Whisper's
+repetition signal or low confidence can trigger a second pass. A warning from either pass
+stays with the transcript in the conversation and the notes. Clear-sounding mistakes remain
+possible. No recognized words could also mean that speech was lost in noise. The text
 can reach the model provider like any other input. The shared documents folder is mounted in both
 containers. The file tool resolves the requested path inside that folder.
 

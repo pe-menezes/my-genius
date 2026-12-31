@@ -8,7 +8,8 @@ import urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-BASE, number, failed = "http://127.0.0.1:19000", 0, 0
+BASE, GENIUS, COMPUTER = sys.argv[1:]
+number, failed = 0, 0
 
 
 def call(path, body=None):
@@ -78,7 +79,9 @@ def mark():
 
 
 def shell(*command):
-    return subprocess.run(["docker", *command], capture_output=True, text=True, timeout=60).stdout.strip()
+    return subprocess.run(
+        ["docker", *command], stdout=subprocess.PIPE, check=True, text=True, timeout=60
+    ).stdout.strip()
 
 
 write("oi", who=99)
@@ -88,9 +91,9 @@ write("let-me-in", who=99)
 start = time.time()
 write("oi")
 check("answers in the chat", said("Oi, Caio.", 60), f"{time.time() - start:.1f}s")
-start = time.time()
+at, start = mark(), time.time()
 write("oi de novo")
-check("same session, second answer", said("Oi, Caio.", 30, 1), f"{time.time() - start:.1f}s")
+check("same session, second answer", said("Oi, Caio.", 30, at), f"{time.time() - start:.1f}s")
 
 at = mark()
 write("trabalha nisso")
@@ -154,10 +157,10 @@ check("a yes after that sends nothing", len(went()) == 2)
 at = mark()
 write("manda na queda")
 card = said("Mandar este e-mail?", 20, at)
-shell("kill", "mg-computer")
+shell("kill", COMPUTER)
 tap("yes", card)
 check("it goes even if the computer falls in between", ended(card, "está feito"))
-shell("start", "mg-computer")
+shell("start", COMPUTER)
 check("and the assistant learns it when it is back", said("O e-mail foi.", 40, at) and len(went()) == 3)
 
 at = mark()
@@ -184,7 +187,7 @@ check("what they send is in the folder", said("contrato.pdf", 30, at) or said("S
 sent = until(lambda m: m["method"] == "sendDocument", 10, at)
 check("and a file made there gets to the chat", bool(sent) and "proposta.txt" in str(sent.get("raw")))
 
-ENGINE = shell("exec", "mg-computer", "sh", "-c", "ls /opt/memory/scripts/juntar.py 2>/dev/null")
+ENGINE = shell("exec", COMPUTER, "sh", "-c", "if test -f /opt/memory/scripts/juntar.py; then echo yes; fi")
 if ENGINE:
     at = mark()
     write("anota Bia tem alergia a latex")
@@ -195,7 +198,7 @@ if ENGINE:
 
     def hub(what):
         return shell(
-            "exec", "mg-genius", "sh", "-c", f"cd /data/memory.git && git grep -c {what} notas -- | wc -l"
+            "exec", GENIUS, "sh", "-c", f"cd /data/memory.git && git grep -c {what} notas -- | wc -l"
         )
 
     check("what it learns gets to where the laptop takes it", hub("latex") not in ("", "0"), hub("latex"))
@@ -221,7 +224,7 @@ check("the clock sends the reminder", said("Leva o pudim.", 25, at))
 at = mark()
 shell(
     "exec",
-    "mg-genius",
+    GENIUS,
     "python3",
     "-c",
     "import sqlite3,time;d=sqlite3.connect('/data/genius.db');d.execute(\"INSERT INTO clock(due,mode,text,rule,start,insist) VALUES(?,'wake','chegou e-mail do voo','','',0)\",(time.time(),));d.commit()",
@@ -233,28 +236,28 @@ write("oi", who=99)
 time.sleep(4)
 check("a stranger gets nothing", mark() == at)
 
-before = shell("exec", "mg-computer", "cat", "/home/sol/.genius/claude")
-shell("restart", "-t", "2", "mg-computer")
+before = shell("exec", COMPUTER, "cat", "/home/sol/.genius/claude")
+shell("restart", "-t", "2", COMPUTER)
 at = mark()
 start = time.time()
 write("oi")
 check("comes back after a restart", said("Oi, Caio.", 60, at), f"{time.time() - start:.1f}s")
 check(
     "and to the same conversation",
-    before and before == shell("exec", "mg-computer", "cat", "/home/sol/.genius/claude"),
+    before and before == shell("exec", COMPUTER, "cat", "/home/sol/.genius/claude"),
 )
 seen = call("/_seen")
 check(
     "the model and the mail got the real keys",
-    all(seen["model_keys"]) and all(seen["mail_keys"]),
+    all(seen[key] and all(seen[key]) for key in ("model_keys", "mail_keys")),
     f"{len(seen['model_keys'])} and {len(seen['mail_keys'])} calls",
 )
 found = shell(
     "exec",
-    "mg-computer",
+    COMPUTER,
     "sh",
     "-c",
-    "grep -rl 'REAL-M' /home/sol /shared /etc/genius 2>/dev/null; env | grep REAL-M",
+    "grep -rl 'REAL-M' /home/sol /shared /etc/genius 2>/dev/null; env | grep REAL-M || true",
 )
 check("no real key anywhere in the computer", found == "", found)
 print("failed:", failed)

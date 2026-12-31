@@ -27,14 +27,16 @@ and the record. What is proven and what is not is written, line by line, at the 
 ## Try it
 
 ```bash
-uv sync && uv run pytest -q
+uv sync && uv run pytest -q -rs
 ```
 
 ```bash
-docker build -f genius/Dockerfile -t my-genius-service . && docker build -f computer/Dockerfile -t my-genius-computer . && bash tests/rig/up.sh /tmp/rig && python3 tests/rig/drive.py
+docker build -f genius/Dockerfile -t my-genius-service . && docker build -f computer/Dockerfile -t my-genius-computer . && bash tests/rig/up.sh
 ```
 
 The second one runs the real harness in the real images against a fake world: a scripted model, a mail
-account and a Telegram. It needs no key.
+account and a Telegram. Each run has its own temporary containers, volumes and port. It needs no key.
+To include the memory engine, point `GENIUS_MEMORY` for pytest or `ENGINE` for the rig at its source
+directory. Both use fresh notes. The model and the voice in the rig are scripted.
 
 No key, address or name of anyone belongs in this repository. They live in the volume of each person.

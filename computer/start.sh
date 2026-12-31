@@ -33,7 +33,8 @@ sed -e "s|~/FILES|~/$files|" -e "s|TALKS/|$talks/|" -e "s|FORGOT|$forgot|" \
 engine=${GENIUS_MEMORY:-/opt/memory}/scripts/juntar.py
 if [ -f "$engine" ]; then
   [ -f "$memory/.claude/memoria-config.json" ] || cp /opt/computer/memory.json "$memory/.claude/memoria-config.json"
-  chmod -R go-w "$memory/.claude"
+  # Even an unchanged chmod touches ctime. The memory engine uses it to recognize this folder.
+  find "$memory/.claude" ! -type l -perm /022 -exec chmod go-w {} +
   until python3 "$engine" passada --pasta "$memory" | grep -vq nao_ligada; do
     python3 "$engine" ligar --pasta "$memory" --hub notes@genius:notes && break
     sleep 5

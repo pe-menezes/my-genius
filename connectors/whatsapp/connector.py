@@ -132,10 +132,13 @@ async def news(read: Read, mark: str, words: dict[str, str]) -> tuple[list[str],
 def came(base: Path, mark: str, now: datetime) -> tuple[list[str], str]:
     """When the account is linked, years of old messages come in for a while, with new numbers and their old
     hours. What is from before the link is news to nobody, whenever it gets here."""
-    clock = lambda ago: f"{now - timedelta(seconds=ago):%Y-%m-%d %H:%M:%S}"  # noqa: E731
+
+    def clock(ago: int) -> str:
+        return f"{now - timedelta(seconds=ago):%Y-%m-%d %H:%M:%S}"
+
     there = base.with_name("linked")
     linked = there.read_text().strip() if there.exists() else clock(0)
-    seen, since = json.loads(mark) if mark else [0, linked]
+    seen, since = json.loads(mark) if mark else (0, linked)
     if there.exists() and linked > since:  # it was linked again, and the numbers began again too
         seen, since = 0, linked
     with closing(sqlite3.connect(f"file:{base}?mode=ro", uri=True)) as here:

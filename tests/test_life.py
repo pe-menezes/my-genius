@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -310,16 +311,24 @@ def test_the_calendar_wakes_it_when_somebody_changes_something(tmp_path: Path) -
     at_home(tmp_path, life)
 
 
-def test_an_event_is_gone_only_when_the_calendar_says_so(tmp_path: Path) -> None:
+def test_an_event_is_gone_only_when_the_calendar_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async def life(home: Home) -> None:
+        # An event that already ended is rightly silent. Look while January 7 is still ahead.
+        calendar = next(c for c in home.door.rules.connectors if c.name == "calendar")
+        clock = Mock(wraps=datetime)
+        clock.now.return_value = datetime(2027, 1, 4, 12, tzinfo=ZoneInfo(HOME))
+        monkeypatch.setattr(calendar.code, "datetime", clock)
+
         def day(number: int, **more: Any) -> dict[str, Any]:
-            return event(id=f"e{number}", summary=f"Dia {number}", updated=ago(90)) | more
+            return event(id=f"e{number}", summary=f"Dia {number}", updated="2027-01-01T12:00:00Z") | more
 
         many = [day(number) for number in range(260)]
         home.world.has = {"list_events": paged("events", many, 250)}
         assert await looked(home, "calendar") == []
         old = day(300)  # it was set long ago, and with the days it came into these two weeks
-        new = day(301, updated=ago(0))
+        new = day(301, updated="2027-01-04T15:00:00Z")
         home.world.has = {"list_events": paged("events", [old, new, *many], 250)}
         (line,) = await looked(home, "calendar")
         assert line.startswith("New: Dia 301")  # and the one that went to the second page is still there

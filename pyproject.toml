@@ -6,7 +6,7 @@ requires-python = ">=3.14"
 dependencies = ["cryptography>=50", "python-dateutil>=2.9"]
 
 [dependency-groups]
-dev = ["mypy>=1.19", "pytest>=9", "ruff>=0.14"]
+dev = ["mypy>=1.19", "playwright==1.65.0", "pytest>=9", "ruff>=0.14"]
 
 [tool.ruff]
 line-length = 110
@@ -24,7 +24,8 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.mypy]
 strict = true
-files = ["genius", "computer", "front"]
+explicit_package_bases = true
+files = ["genius", "computer", "front", "connectors", "window"]
 
 [[tool.mypy.overrides]]
 module = "dateutil.*"

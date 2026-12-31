@@ -14,7 +14,6 @@ import os
 import socket
 import struct
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -61,7 +60,7 @@ SIGNS = (
     *(0xDF, 0xFF, 0xBA, 0xAA, 0xB0, 0xA7, 0xBF, 0xA1, 0xAB, 0xBB, 0xB2, 0xB3, 0xA3, 0xA5),
     *(0xA9, 0xAE, 0xB7, 0xB1, 0xD7, 0xF7, 0xB9, 0xBD, 0xBC, 0xBE, 0xB4, 0xA8, 0xA2, 0xB5),
 )
-NAMED = ("EuroSign", "leftdoublequotemark", "rightdoublequotemark", "leftsinglequotemark")
+NAMED: tuple[str, ...] = ("EuroSign", "leftdoublequotemark", "rightdoublequotemark", "leftsinglequotemark")
 NAMED += ("rightsinglequotemark", "endash", "emdash", "ellipsis", "enfilledcircbullet", "trademark")
 
 
@@ -117,7 +116,7 @@ def holds(name: bytes) -> bool:
             return False
         x.sendall(struct.pack("<BBHIIIII", 20, 0, 6, root, atom, 0, 0, 1))
         kind, _, length = struct.unpack_from("<III", exactly(x, 32), 8)
-        return kind != 0 and length == 1
+        return bool(kind) and int(length) == 1
 
 
 @contextmanager
@@ -289,4 +288,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

@@ -30,8 +30,8 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
     if "eventId" in given:
         event = await read("get_event", {"eventId": given["eventId"], "calendarId": calendar})
     guests = [mail(guest) for name in PEOPLE for guest in given.get(name) or ()]
-    there = [*(event.get("attendees") or ()), event.get("organizer") or {"self": True}]
-    guests += [mail(guest) for guest in there if not guest.get("self")]
+    participants = [*(event.get("attendees") or ()), event.get("organizer") or {"self": True}]
+    guests += [mail(guest) for guest in participants if not guest.get("self")]
     changes, here = tool in ("create_event", "update_event"), words["here"]
     mine: dict[str, Any] = {"id": "primary", "all": []}
     if guests or calendar != "primary" or not changes:

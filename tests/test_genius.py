@@ -433,9 +433,9 @@ class House:
     def __init__(self, tmp_path: Path, rules: Rules) -> None:
         self.told: list[str] = []
         self.there: list[bool] = []
-        (tmp_path / "ca").mkdir()
+        (tmp_path / "ca").mkdir(exist_ok=True)
         self.world, self.tmp = World(), tmp_path
-        self.keys, self.store = Keys(tmp_path / "keys.json"), Store(tmp_path / "db")
+        self.keys, self.store = Keys(tmp_path / "keys.json"), Store(tmp_path / "genius.db")
         self.fake = self.keys.put("mail", ("mail.test", ".googleapis.com", ".github.com"), "REAL")
         self.chat = Chat(self.store, tmp_path)
 
@@ -461,8 +461,10 @@ class House:
         return "America/Sao_Paulo"
 
     async def tap(self, said: str, card: int = -1, who: int = 42) -> None:
-        data = self.chat.cards()[card]["reply_markup"]["inline_keyboard"][0][said == "no"]["callback_data"]
-        tap = {"id": "1", "from": {"id": who}, "data": data, "message": {"message_id": 1}}
+        message = self.chat.cards()[card]
+        number = next(i for i, (_, sent) in enumerate(self.chat.sent, 1) if sent is message)
+        data = message["reply_markup"]["inline_keyboard"][0][said == "no"]["callback_data"]
+        tap = {"id": "1", "from": {"id": who}, "data": data, "message": {"message_id": number}}
         await self.chat._update([{"update_id": 1, "callback_query": tap}], self.nobody, self.door.decide)
         await self.quiet()
 
@@ -776,3 +778,38 @@ def test_a_message_that_comes_again_after_a_fall_counts_once(tmp_path: Path) -> 
     asyncio.run(go())
     assert "Vê isso?" in said[0][0] and "file is too big" in said[0][0]
     assert len(said) == 2 and len(store.unheard()) == 1
+
+
+@pytest.mark.parametrize("said", ["yes", "no"])
+def test_a_tap_at_the_deadline_expires_even_before_the_sweep(
+    tmp_path: Path, rules: Rules, monkeypatch: pytest.MonkeyPatch, said: str
+) -> None:
+    async def life(house: House) -> None:
+        await house.ask()
+        made = house.store.ask_row(1)["made"]
+        monkeypatch.setattr("time.time", lambda: made + 86400)
+        await house.tap(said)
+        await house.tap("yes")
+        await house.door.expire()
+        assert not house.world.got and house.store.ask_row(1)["state"] == "expired"
+        assert len(house.told) == 1 and "Nobody answered" in house.told[0]
+        assert not house.there[0]
+
+    live(tmp_path, rules, life)
+
+
+def test_a_tap_only_counts_on_its_own_message_even_after_a_restart(tmp_path: Path, rules: Rules) -> None:
+    async def life(house: House) -> None:
+        await house.ask()
+        row = house.store.ask_row(1)
+        assert not await house.door.decide(1, row["mark"], row["card"] + 1, True)
+        assert house.store.ask_row(1)["card"] == row["card"]
+        house.store.db.close()
+        after = House(tmp_path, rules)
+        after.world, after.chat.sent = house.world, house.chat.sent.copy()
+        await after.open()
+        await after.door.recover()
+        await asyncio.gather(after.tap("yes"), after.tap("yes"))
+        assert len(after.world.got) == 1 and after.store.ask_row(1)["state"] == "done"
+
+    live(tmp_path, rules, life)

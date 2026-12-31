@@ -120,9 +120,10 @@ something done.
   copy and shows up in the open, someone the text of the e-mail merely mentions, a place that we do not know, or
   a question about something else become a card of their own, that says so. For what reaches nobody, like the
   trash, the question may name whoever wrote those e-mails.
-- **It dies when it should.** They can give up on it by just saying so (`withdraw`), and a day without an answer
-  is a no. The same thing asked twice is one card. Each card carries a mark of its own request, so an old one
-  approves nothing after a backup is put back. A fall right after the yes is told as a doubt, and never resent.
+- **It dies when it should.** They can give up on it by just saying so (`withdraw`). At the tap, one SQLite
+  update checks the message number, the mark of this request, the waiting state and the 24-hour deadline.
+  The periodic sweep is only for cards nobody touches. A fall right after the yes is reported as uncertain
+  on the next start. The door never retries the send.
 
 There is one road for all of it, in `genius/door.py`. What an answer means is in `genius/rules.py`, what
 belongs to one account is in its `connector.toml`, and `genius/telegram.py` only draws.
@@ -206,6 +207,34 @@ it ends the turn with nothing said.
 What reaches the person without a model, like a reminder, is told to it with the next thing they say, so that
 "done" is understood. What it should say and what it should let go is taught in `computer/HOUSE.md`, in the
 words that one would use with a person, and what each person likes goes to their memory.
+
+### Approvals when restoring a copy
+
+The mark on a card survives an ordinary restart. It would also survive a database copy. To keep an old
+tap from working again, `deploy/backup.sh` runs `genius/restore.py` on the **staged database** before
+sealing it. Only the live service can still accept a tap. Opening a database from before this change
+also retires its old cards once, on upgrade.
+
+For a restore, open the archive in a **new private directory**. Run the same step there, even for older
+copies. It is safe to repeat on a staged database. For example, from the checkout, with the recovery key
+and archive paths in `KEY` and `ARCHIVE`:
+
+```sh
+umask 077
+work=$(mktemp -d)
+age -d -i "$KEY" -o "$work/copy.tar" "$ARCHIVE"
+tar -C "$work" -xf "$work/copy.tar"
+python3 -I genius/restore.py "$work/my-genius/genius.db"
+```
+
+Keep the service stopped while installing the restored files. Use a clean destination including the
+database side files. Keep the previous installation separate until verified. A manual SQLite copy also
+needs the preparation step. The service cannot distinguish an unprepared byte-for-byte rollback from
+an ordinary restart. Never run the preparation command against the live database.
+
+On the next start, before handling taps, the service reports the cards that were pending at the time
+of the copy. It cannot know what happened afterwards. The assistant has to check the account before
+proposing a new action. A recorded yes with no result also needs checking. Neither case sends anything.
 
 ## The clock
 

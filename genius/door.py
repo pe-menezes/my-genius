@@ -86,6 +86,9 @@ SAID = {  # how a request ended, for the assistant
     "expired": "Nobody answered {about} in a day, so it was not done. If that account keeps drafts, put it "
     "there as one, and tell them where it is. This is what was on the card:\n{text}",
     "unseen": "The person never saw {about} ({text}), so it was not done.",
+    "restored": "The old card for {about} is no longer valid after a restore or upgrade. It may already "
+    "have gone out. Check the account before proposing anything again. Do not repeat it automatically. "
+    "Tell the person what you can verify. This is what was on the card:\n{text}",
 }
 
 Asked = dict[str, Any]  # one request, frozen: scheme, host, port, head, body, and what they saw of it
@@ -162,8 +165,6 @@ class Door:
     def _current(self, asked: Asked) -> bool:
         if "account" in asked:
             return self.keys.link(asked["account"]) == asked.get("link")
-        if "seen" in asked:  # a card from before sign-ins were recorded
-            return not any(on(asked["host"], c.hosts) for c in self.rules.connectors)
         return True
 
     def _retire(self) -> None:
@@ -421,13 +422,21 @@ class Door:
 
     async def decide(self, ask_id: int, mark: str, card: int, yes: bool) -> bool:
         """The tap. It is good once, and only for the request that was on that card."""
-        row = self.store.find(ask_id)
-        if row is None or not secrets.compare_digest(row["mark"].encode(), mark.encode()):
-            return False
-        self.store.shown(ask_id, card)
-        if not self.store.settle(ask_id, "yes" if yes else "no"):
-            self._go(self.mark(self.store.ask_row(ask_id)))  # too late, and the card says why
-        elif yes:
+        row = self.store.decide(ask_id, mark, card, yes, DAY)
+        if row is None:
+            row = self.store.find(ask_id)
+            if (
+                row is None
+                or row["card"] != card
+                or not mark
+                or not secrets.compare_digest(row["mark"].encode(), mark.encode())
+            ):
+                return False
+            if row["state"] != "yes":  # otherwise the real outcome is on the way
+                self._go(self.mark(row))
+        elif row["state"] == "expired":
+            self._go(self._end(ask_id, "expired", self._contents(row)))
+        elif row["state"] == "yes":
             self._go(self._do(ask_id))
         else:
             self._go(self._end(ask_id, "no"))
@@ -444,15 +453,22 @@ class Door:
         self.store.let_go(ask_id)
         return f"Request {ask_id} is withdrawn, and it will not be done."
 
+    @staticmethod
+    def _contents(row: sqlite3.Row) -> str:
+        return f"{row['facts']}\n\n{row['text']}".strip()
+
     async def expire(self, older_than: float = DAY) -> None:
         for row in self.store.expire(older_than):
-            await self._end(row["id"], "expired", f"{row['facts']}\n\n{row['text']}".strip())
+            await self._end(row["id"], "expired", self._contents(row))
 
     async def recover(self) -> None:
         """What a fall of this process cut in the middle."""
         self._retire()
         for row in self.store.cut():
-            await self._end(row["id"], "doubt" if row["state"] == "yes" else "unseen", FELL)
+            if row["state"] == "restored":
+                await self._end(row["id"], "restored", self._contents(row))
+            else:
+                await self._end(row["id"], "doubt" if row["state"] == "yes" else "unseen", FELL)
 
     async def _do(self, ask_id: int) -> None:
         row = self.store.ask_row(ask_id)
@@ -500,8 +516,13 @@ class Door:
     async def _end(self, ask_id: int, how: str, text: str = "") -> None:
         """Write down how it ended, mark the card and tell the assistant."""
         there = self.store.ask_row(ask_id)["state"] in ("yes", "no") and text != FELL
-        self.store.settle(ask_id, how, only_from=("yes", "waiting"))
+        if how not in ("expired", "no") and not self.store.settle(
+            ask_id, how, only_from=("yes", "waiting", "restored")
+        ):
+            return
         row = self.store.ask_row(ask_id)
+        if how == "doubt" and text == FELL:
+            text += "\n" + self._contents(row)
         self._go(self.mark(row))
         await self.told(SAID[how].format(about=f"request {ask_id} ({row['title']})", text=text), there)
         self.store.let_go(ask_id)

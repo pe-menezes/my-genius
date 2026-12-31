@@ -3,7 +3,7 @@
 # other half of the key opens it. What the computer can make again, like the programs it installed, stays out.
 #   backup.sh PERSON RECIPIENT FOLDER    writes FOLDER/PERSON-<when>.tar.age and says its name
 # Any part missing and there is no copy at all, and it says so. A half one would only be found out on the day
-# that it is needed. To put it back: age -d -i KEY FILE | tar -x, and each part goes where the paths below say.
+# that it is needed. For the restore procedure see docs/architecture.md.
 set -euo pipefail
 umask 077
 person=$1 recipient=$2 folder=$3
@@ -21,6 +21,8 @@ tar -C "$keys" --exclude='*.db' --exclude='*.db-*' --exclude='*.sock' -cf - . | 
 with sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True) as old, sqlite3.connect(sys.argv[2]) as new:
     old.backup(new)' "$keys/$base" "$work/in/my-genius/$base"
 done
+# Only the staged copy. A tap might still arrive in the live service after this instant.
+python3 -I "$(dirname "$0")/../genius/restore.py" "$work/in/my-genius/genius.db"
 hub=$(of 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("hub", ""))' "$keys/person.toml")
 [ -z "$hub" ] || git -c safe.directory='*' -C "$hub" bundle create -q "$work/in/memory.bundle" --all
 files=$(of 'import json, sys; print(json.load(open(sys.argv[1]))["files"])' "$shared/names.json")

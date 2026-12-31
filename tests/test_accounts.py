@@ -203,7 +203,7 @@ def test_starting_again_after_the_key_changed_on_disk(
         disk = Keys(desk.keys.path)
         disk.put("gmail", desk.accounts.find("gmail").hosts, "other")
         desk.store.db.close()
-        desk.store = Store(tmp_path / "db")
+        desk.store = Store(tmp_path / "genius.db")
         desk.door = Door(
             old.authority,
             disk,

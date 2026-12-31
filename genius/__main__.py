@@ -149,6 +149,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
             store.tidy(KEPT)
             await asyncio.sleep(60)
 
+    await door.recover()  # account for interrupted work before any new taps or requests
     doors = [
         await door.serve(run / "door.sock"),
         await link.serve(run / "link.sock"),
@@ -168,7 +169,6 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
     async with asyncio.TaskGroup() as group:
         for server in doors:
             group.create_task(server.serve_forever())
-        group.create_task(door.recover())
         group.create_task(link.settle())
         group.create_task(chat.listen(heard, door.decide))
         group.create_task(typing())

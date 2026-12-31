@@ -23,13 +23,12 @@ class Store:
             self.db.close()
             raise
 
-    # Requests waiting for the person. What goes out is exactly what was frozen here, and the mark ties a
-    # card to it: after a copy of this file is put back, an old card says yes to nothing. One card may hold
-    # many requests, and `same` then has a word for each.
+    # A mark binds a Telegram card to a request, even when a number is reused. Restoring a copy of
+    # the very same request is different. restore.invalidate removes its authority in the copy.
     def ask(
         self, title: str, facts: str, text: str, request: list[dict[str, Any]], same: str, whom: str = ""
     ) -> int:
-        given = (time.time(), secrets.token_hex(4), title, facts, text, json.dumps(request), same, whom)
+        given = (time.time(), secrets.token_hex(16), title, facts, text, json.dumps(request), same, whom)
         made = (
             "INSERT INTO asks(made,mark,title,facts,text,request,same,whom,again) VALUES(?,?,?,?,?,?,?,?,0)"
         )
@@ -45,8 +44,8 @@ class Store:
         self.db.execute("UPDATE asks SET before=?, again=? WHERE id=?", (before, again, ask_id))
 
     def gone(self) -> list[sqlite3.Row]:
-        """What was done with a yes, the latest first."""
-        find = "SELECT * FROM asks WHERE state IN ('done','part','doubt') ORDER BY settled DESC"
+        """What was or may have been done, the latest first."""
+        find = "SELECT * FROM asks WHERE state IN ('done','part','doubt','restored') ORDER BY settled DESC"
         return self.db.execute(find).fetchall()
 
     def let_go(self, ask_id: int) -> None:
@@ -72,7 +71,18 @@ class Store:
         return row["id"] if row else None
 
     def shown(self, ask_id: int, card: int) -> None:
-        self.db.execute("UPDATE asks SET card=? WHERE id=?", (card, ask_id))
+        self.db.execute("UPDATE asks SET card=? WHERE id=? AND card IS NULL", (card, ask_id))
+
+    def decide(self, ask_id: int, mark: str, card: int, yes: bool, lifetime: float) -> sqlite3.Row | None:
+        """The tap, the card, the deadline and the claim on the request are one decision."""
+        now = time.time()
+        claim = """
+            UPDATE asks SET state=CASE WHEN made+?<=? THEN 'expired' ELSE ? END, settled=?
+            WHERE id=? AND state='waiting' AND mark<>'' AND mark=? AND card=? RETURNING *
+        """
+        given = (lifetime, now, "yes" if yes else "no", now, ask_id, mark, card)
+        row: sqlite3.Row | None = self.db.execute(claim, given).fetchone()
+        return row
 
     def settle(self, ask_id: int, state: str, *, only_from: tuple[str, ...] = ("waiting",)) -> bool:
         """Move a request once. A second tap, or a tap after it expired, changes nothing."""
@@ -83,13 +93,14 @@ class Store:
         return done.rowcount == 1
 
     def expire(self, older_than: float) -> list[sqlite3.Row]:
-        old = "SELECT * FROM asks WHERE state='waiting' AND made<?"
-        rows = self.db.execute(old, (time.time() - older_than,)).fetchall()
-        return [row for row in rows if self.settle(row["id"], "expired")]
+        now = time.time()
+        old = "UPDATE asks SET state='expired', settled=? WHERE state='waiting' AND made+?<=? RETURNING *"
+        return self.db.execute(old, (now, older_than, now)).fetchall()
 
     def cut(self) -> list[sqlite3.Row]:
-        """What was in the middle: a yes with no answer yet, or a request whose card never got there."""
-        half = "SELECT * FROM asks WHERE state='yes' OR (state='waiting' AND card IS NULL)"
+        """A yes without a result, a card never delivered, or one with no reliable outcome after restore."""
+        half = """SELECT * FROM asks WHERE state='yes' OR (state='waiting' AND card IS NULL)
+                  OR (state='restored' AND settled IS NULL) ORDER BY id"""
         return self.db.execute(half).fetchall()
 
     # Alarms. `say` sends the text as it is, `wake` hands it to the assistant. One that ended leaves nothing,

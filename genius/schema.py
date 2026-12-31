@@ -3,7 +3,9 @@
 import sqlite3
 from datetime import UTC, datetime
 
-VERSION = 1
+from genius.restore import invalidate
+
+VERSION = 2
 
 CLOCK = """CREATE TABLE IF NOT EXISTS clock(
   id INTEGER PRIMARY KEY AUTOINCREMENT, due REAL, mode TEXT NOT NULL, text TEXT NOT NULL,
@@ -38,6 +40,10 @@ def migrate(db: sqlite3.Connection) -> None:
         if version == 0:
             _unversioned(db)
             db.execute("PRAGMA user_version = 1")
+        if version < 2:
+            # Earlier installations and their backups have no proof of which link a card belonged to.
+            invalidate(db)
+            db.execute("PRAGMA user_version = 2")
 
 
 def _unversioned(db: sqlite3.Connection) -> None:

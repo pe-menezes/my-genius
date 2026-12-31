@@ -99,3 +99,24 @@ def test_a_newer_database_is_refused_unchanged(tmp_path: Path) -> None:
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 999
         assert db.execute("SELECT name FROM sqlite_master").fetchall() == [("later",)]
+
+
+def test_old_cards_need_review_once_and_the_next_restart_keeps_new_cards(tmp_path: Path) -> None:
+    path = tmp_path / "db"
+    store = Store(path)
+    number = store.ask("first", "to", "text", [{"body": "old"}], "one")
+    store.shown(number, 13)
+    mark = store.ask_row(number)["mark"]
+    store.db.execute("PRAGMA user_version=1")
+    store.db.close()
+    store = Store(path)
+    assert not store.waiting()
+    assert store.decide(number, mark, 13, True, 86400) is None
+    (old,) = store.cut()
+    assert old["state"] == "restored" and old["facts"] == "to" and old["text"] == "text"
+    assert old["request"] == "[]" and not old["mark"]
+    other = store.ask("next", "to", "words", [{"body": "new"}], "two")
+    store.shown(other, 14)
+    store.db.close()
+    store = Store(path)
+    assert [row["id"] for row in store.waiting()] == [other]

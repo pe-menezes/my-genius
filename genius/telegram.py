@@ -206,9 +206,12 @@ class Telegram:
             lines += [f"<blockquote>{escape(text)}</blockquote>"]
         if above:
             lines += ["", escape(self.words["above"].format(parts=len(above)))]
-        if ask["again"]:
+        before = self.store.find(ask["before"]) if ask["before"] else None
+        if before and before["state"] in ("restored", "doubt"):
+            lines += ["", escape(self.words["check_first"])]
+        elif ask["again"]:
             lines += ["", escape(self.words["again"])]
-        elif before := self.store.find(ask["before"] or 0):
+        elif before:
             what = " ".join(f"{before['title']} {before['facts']}".split())[:200]
             minutes = max(1, int(ask["made"] - before["settled"]) // 60)
             lines += ["", escape(self.words["already"].format(minutes=minutes, what=what))]
@@ -299,9 +302,9 @@ class Telegram:
         return f"(answering {whose} “{words[:600]}”)" if words else ""
 
     async def _tap(self, tap: dict[str, Any], tapped: Tapped) -> None:
-        said, ask_id, mark = [*tap["data"].split(":"), "", ""][:3]
+        action = re.fullmatch(r"(yes|no):([1-9][0-9]{0,18}):([^:]+)", tap["data"])
         card = tap["message"]["message_id"]
-        known = ask_id.isdigit() and await tapped(int(ask_id), mark, card, said == "yes")
+        known = bool(action and await tapped(int(action[2]), action[3], card, action[1] == "yes"))
         with suppress(OSError):  # an old tap has nobody left to answer
             told = {} if known else {"text": self.words["was_unknown"], "show_alert": True}
             await self._call("answerCallbackQuery", {"callback_query_id": tap["id"]} | told)

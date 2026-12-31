@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 import shutil
@@ -24,6 +25,7 @@ from genius.rules import Connector, Rules
 
 CODE = re.compile(r"\b[A-Z0-9]{4}-?[A-Z0-9]{4}\b")
 PAIRING = 180  # seconds that a code for the phone is good for
+LOG = logging.getLogger("accounts")
 
 
 class Accounts:
@@ -42,7 +44,7 @@ class Accounts:
         self.data, self.shared, self.page, self.changed = data, shared, page, changed
         self._asked: dict[str, tuple[str, float]] = {}  # which account a sign in that began is for
         self.pairing: dict[str, tuple[str, float]] = {}  # the code that the phone has to be told
-        self._going: set[asyncio.Task[None]] = set()
+        self._joining: dict[str, asyncio.Task[None]] = {}
 
     def linked(self, connector: Connector) -> bool:
         if connector.program:
@@ -114,29 +116,43 @@ class Accounts:
 
     def pair(self, name: str, phone: str) -> None:
         """An account that is joined with a code typed on the phone. The program says the code, and stays
-        until the phone has it."""
-        connector, number = self.find(name), re.sub(r"\D", "", phone)
+        until the phone has it. Asked again, the code before this one is good for nothing."""
+        connector, number, before = self.find(name), re.sub(r"\D", "", phone), self._joining.get(name)
+        words = tuple(word.format(phone=number) for word in connector.link["line"])
         self.pairing[name] = ("", time.time())
 
-        async def wait() -> None:
-            words = tuple(word.format(phone=number) for word in connector.link["line"])
-            with suppress(OSError):
-                await self.programs.command(connector, *words, wait=PAIRING, hear=heard)
-            self.pairing.pop(name, None)
-
         def heard(line: str) -> None:
-            if found := CODE.search(line):
+            if (found := CODE.search(line)) and name in self.pairing:
                 self.pairing[name] = (found[0], time.time())
 
-        self._going.add(task := asyncio.create_task(wait()))
-        task.add_done_callback(self._going.discard)
+        def joined() -> None:
+            self.pairing.pop(name, None)
+
+        async def wait() -> None:
+            await stop(before)
+            async with self.programs.alone(connector):
+                with suppress(OSError):
+                    if not self.programs.linked(
+                        connector
+                    ):  # it may still hold one that they took off the phone
+                        with suppress(OSError):
+                            await self.programs.command(connector, *connector.link["out"])
+                    await self.programs.join(connector, *words, hear=heard, joined=joined, wait=PAIRING)
+            joined()
+
+        self._joining[name] = asyncio.create_task(wait())
 
     async def unlink(self, name: str) -> None:
         connector = self.find(name)
         if connector.program:
-            with suppress(OSError):
-                await self.programs.command(connector, *connector.link.get("out", ("auth", "logout")))
-            self.programs.forget(connector)
+            await stop(self._joining.pop(name, None))
+            self.pairing.pop(name, None)
+            async with self.programs.alone(connector):
+                try:
+                    await self.programs.command(connector, *connector.link["out"])
+                except OSError as error:  # the phone still shows it, and they can take it off there
+                    LOG.warning("%s: %s", name, error)
+                self.programs.forget(connector)
         else:
             self.keys.drop(name)
         await self.changed()
@@ -164,3 +180,9 @@ class Accounts:
         (self.shared / "git-credentials").write_text(git, encoding="utf-8")
         (self.shared / "env.json").write_text(json.dumps(env), encoding="utf-8")
         (self.shared / "mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+
+
+async def stop(going: asyncio.Task[None] | None) -> None:
+    if going and not going.done():
+        going.cancel()
+        await asyncio.wait([going])

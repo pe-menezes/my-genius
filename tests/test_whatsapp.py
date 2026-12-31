@@ -1,16 +1,20 @@
-"""WhatsApp: what gets to the assistant's computer, what is news, and that nothing there opens the account.
-The messages are made up, in the tables that wacli keeps."""
+"""WhatsApp: how a phone is joined, what gets to the assistant's computer, what is news, and that nothing
+there opens the account. The messages are made up, in the tables that wacli keeps. The program here does what
+wacli 0.31.0 was seen to do on a server: its files come before the phone, it says the code where errors go, it
+lets in only one of itself, and it stays until all the old messages came."""
 
 import asyncio
 import json
 import sqlite3
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from genius import news
+from genius.accounts import Accounts
 from genius.programs import Programs
 from genius.rules import Rules
 from tests.test_connectors import Home, at_home
@@ -28,14 +32,54 @@ INSERT INTO chats(jid, kind, name, last_message_ts, muted_until) VALUES
 INSERT INTO contacts VALUES('5521@s.whatsapp.net','5521','Clinica','Clínica Vida');
 """
 WACLI = """#!/usr/bin/env python3
-import sys, time
+import fcntl, signal, sqlite3, sys, time
 from pathlib import Path
-home = Path(sys.argv[2])
-(home / "calls").open("a").write(" ".join(sys.argv[3:]) + "\\n")
-if "download" in sys.argv and "GONE" not in sys.argv:
-    (Path(sys.argv[-1]) / "exame.pdf").write_text(sys.argv[sys.argv.index("--id") + 1])
-if "sync" in sys.argv:
-    time.sleep(5)
+home, words = Path(sys.argv[2]), sys.argv[3:]
+said = lambda text: (home / "calls").open("a").write(text + "\\n")
+def leave(text):
+    said(f"{words[0]} {words[1]}: {text}"), sys.exit(text)
+if "download" in words:
+    said(" ".join(words))
+    if "GONE" not in words:
+        (Path(words[-1]) / "exame.pdf").write_text(words[words.index("--id") + 1])
+    sys.exit()
+lock = (home / "LOCK").open("w")
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    leave("store is locked (another wacli is running?)")
+said(" ".join(words))
+signal.signal(signal.SIGTERM, lambda *_: leave("asked to leave"))
+session = sqlite3.connect(home / "session.db", isolation_level=None)
+session.execute("CREATE TABLE IF NOT EXISTS whatsmeow_device(jid)")
+device = lambda: session.execute("SELECT jid FROM whatsmeow_device").fetchone()
+revoked = home / "SESSION_REVOKED"
+if words[:2] == ["auth", "logout"]:
+    if not device() and not revoked.exists():
+        leave("not authenticated; run `wacli auth`")
+    session.execute("DELETE FROM whatsmeow_device")
+    revoked.unlink(missing_ok=True)
+    leave("Logged out.") if (home / "offline").exists() else said("Logged out.")
+elif words[0] == "auth":
+    if revoked.exists():
+        leave("WhatsApp session was revoked; run `wacli auth logout`")
+    print("Starting authentication…", "warning: sync storage is uncapped", sep="\\n", file=sys.stderr)
+    number = (home / "calls").read_text().count("auth --phone 5")
+    print(f"\\nPairing code for +{words[-1]}: ABCD-000{number}", file=sys.stderr, flush=True)
+    while not (home / "typed").exists():
+        time.sleep(0.02)
+    session.execute("INSERT INTO whatsmeow_device VALUES('5521')")
+    base = sqlite3.connect(home / "wacli.db", isolation_level=None)
+    for number in range(3):
+        time.sleep(0.4)
+        old = ("5521@s.whatsapp.net", f"OLD{number}", "5521@s.whatsapp.net", time.time() - 9e6, 0, "antiga")
+        into = "messages(chat_jid, msg_id, sender_jid, ts, from_me, text)"
+        base.execute(f"INSERT INTO {into} VALUES(?,?,?,?,?,?)", old)
+    said("all came")
+elif not device():
+    leave("not authenticated; run `wacli auth`")
+else:
+    time.sleep(60)
 """
 
 
@@ -50,6 +94,12 @@ def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     with sqlite3.connect(home / "wacli.db") as base:
         base.executescript(TABLES)
     return home
+
+
+def joined(home: Path) -> None:
+    with sqlite3.connect(home / "session.db") as base:
+        base.execute("CREATE TABLE IF NOT EXISTS whatsmeow_device(jid)")
+        base.execute("INSERT INTO whatsmeow_device VALUES('KEYS')")
 
 
 def wrote(home: Path, text: str, chat: str = "5521@s.whatsapp.net", **more: Any) -> None:
@@ -88,7 +138,7 @@ def test_the_computer_reads_the_messages_and_not_what_opens_the_account(
         keeping = asyncio.create_task(ours.run(moved))
         await asyncio.sleep(0.2)
         assert changed == [] and not (account / "calls").exists()
-        (account / "session.db").write_text("KEYS")  # they paired the phone
+        joined(account)
         wrote(account, "Seu exame está pronto")
         wrote(account, "", media_type="document", filename="exame.pdf", msg_id="F1")
         keeping.cancel()
@@ -158,7 +208,124 @@ def test_it_wakes_only_for_what_is_to_them_and_they_did_not_see(tmp_path: Path, 
         wrote(account, "e aí?")
         wrote(account, "pode ser", from_me=1)
         assert await looked() == []  # they answered, so they saw it
-        assert json.loads(home.store.fact("news whatsapp") or "0") == 7
+        assert json.loads(home.store.fact("news whatsapp") or "")[0] == 7
+        for month in range(1, 4):  # it was just linked, and what is old keeps coming
+            wrote(account, "do ano passado", ts=int(time.time()) - month * 30 * 24 * 3600)
+        wrote(account, "e hoje?")
+        (line,) = await looked()
+        assert "e hoje?" in line and "do ano passado" not in line
 
     (tmp_path / "home").mkdir()
     at_home(tmp_path / "home", life)
+
+
+class Linking:
+    """The page of the accounts and what keeps the program open, with a phone in the hand of the test."""
+
+    def __init__(self, tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("genius.programs.AGAIN", 0.05)
+        self.home, self.ours, self.changes = home, programs(tmp_path), 0
+        self.whatsapp = next(c for c in self.ours.connectors if c.name == "whatsapp")
+        rules, nobody = Rules.load(ROOT / "connectors"), cast(Any, None)
+        folder = tmp_path / "shared"
+        self.accounts = Accounts(rules, nobody, self.ours, nobody, tmp_path, folder, "", self.changed)
+
+    async def changed(self) -> None:
+        self.changes += 1
+
+    def calls(self) -> str:
+        return (self.home / "calls").read_text() if (self.home / "calls").exists() else ""
+
+    async def until(self, what: Callable[[], bool]) -> None:
+        async with asyncio.timeout(8):
+            while not what():
+                await asyncio.sleep(0.02)
+
+    def code(self) -> str:
+        return self.accounts.pairing.get("whatsapp", ("",))[0]
+
+    def run(self, life: Callable[[], Awaitable[None]]) -> None:
+        async def go() -> None:
+            keeping = asyncio.create_task(self.ours.run(self.changed))
+            await life()
+            keeping.cancel()
+            async with self.ours.alone(self.whatsapp):  # and what stays open leaves
+                pass
+
+        asyncio.run(go())
+
+
+@pytest.fixture
+def linking(tmp_path: Path, account: Path, monkeypatch: pytest.MonkeyPatch) -> Linking:
+    return Linking(tmp_path, account, monkeypatch)
+
+
+def test_the_phone_gets_its_code_and_what_was_there_before_comes_whole(linking: Linking) -> None:
+    async def life() -> None:
+        linking.accounts.pair("whatsapp", "+55 21 99999-9999")
+        await linking.until(lambda: linking.code() == "ABCD-0001")
+        await asyncio.sleep(0.2)  # its files are there, and it is not linked yet
+        assert (linking.home / "session.db").exists() and not linking.ours.linked(linking.whatsapp)
+        assert linking.changes == 0 and "sync" not in linking.calls()
+        (linking.home / "typed").touch()
+        await linking.until(lambda: linking.ours.linked(linking.whatsapp) and not linking.accounts.pairing)
+        await linking.until(lambda: "sync --follow" in linking.calls())
+        said = linking.calls()
+        assert "all came" in said and "locked" not in said and linking.changes == 1
+
+    linking.run(life)
+    assert "--phone 5521999999999" in linking.calls()
+
+
+def test_a_second_code_takes_the_place_of_the_first(linking: Linking) -> None:
+    async def life() -> None:
+        for number in (1, 2):
+            linking.accounts.pair("whatsapp", "5521999999999")
+            await linking.until(lambda number=number: linking.code() == f"ABCD-000{number}")
+        assert "auth --phone: asked to leave" in linking.calls() and "locked" not in linking.calls()
+        (linking.home / "typed").touch()
+        await linking.until(lambda: "all came" in linking.calls())
+
+    linking.run(life)
+
+
+def test_nobody_waits_forever_for_a_phone(linking: Linking, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("genius.accounts.PAIRING", 0.5)
+
+    async def life() -> None:
+        linking.accounts.pair("whatsapp", "5521999999999")
+        await linking.until(lambda: bool(linking.code()))
+        await linking.until(lambda: not linking.accounts.pairing)
+        assert "auth --phone: asked to leave" in linking.calls() and not linking.ours.linked(linking.whatsapp)
+
+    linking.run(life)
+
+
+def test_unlinked_here_it_leaves_the_phone_too(linking: Linking) -> None:
+    joined(linking.home)
+    said = list[str]()
+
+    async def life() -> None:
+        await linking.until(lambda: "sync --follow" in linking.calls())
+        forget = linking.ours.forget
+        linking.ours.forget = lambda one: (said.append(linking.calls()), forget(one))[1]  # type: ignore[method-assign]
+        await linking.accounts.unlink("whatsapp")
+        await asyncio.sleep(0.2)
+        assert not linking.ours.linked(linking.whatsapp) and list(linking.home.iterdir()) == []
+
+    linking.run(life)
+    assert "Logged out." in said[0] and "locked" not in said[0]
+
+
+def test_taken_off_the_phone_it_is_not_linked_and_can_be_again(linking: Linking) -> None:
+    joined(linking.home)
+    (linking.home / "SESSION_REVOKED").write_text("reason=logged out\n")
+
+    async def life() -> None:
+        assert not linking.ours.linked(linking.whatsapp)
+        (linking.home / "typed").touch()
+        linking.accounts.pair("whatsapp", "5521999999999")
+        await linking.until(lambda: linking.ours.linked(linking.whatsapp))
+
+    linking.run(life)
+    assert "revoked" not in linking.calls()

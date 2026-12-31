@@ -157,7 +157,9 @@ about any account. Take the folder away and the account is gone, with all that c
 - **An account that only speaks through a program** (WhatsApp, `genius/programs.py`) has it running in the
   service, beside the keys, because what it keeps opens the account. The computer gets a copy of what there is
   to read, with a search, and there is no way to send. To write to somebody, the text goes ready to the phone of
-  the person, and who sends it is them.
+  the person, and who sends it is them. The phone is joined with a code on the page. The program lets only one of
+  itself into the account, so linking, unlinking and listening take turns, and the months of messages that come
+  after the code are neither cut nor told as news.
 - **The brake is never the connector's.** It says what each action is, the service decides. A connector that
   could release itself would be a way around the person.
 - **A connector of one person lives outside**, in the repository of the program it speaks to, and is only
@@ -368,7 +370,8 @@ silence on events, and the same conversation after a restart.
 - **What depends on a model seeing what something is.** The reviewer tells what acts for the person from what does
   not, and outside of the sites with a sign in it only sees what has a name or an address. When nobody asked for
   anything, that the assistant only looks and files, and proposes the rest, is what it was told, and no wall.
-- **WhatsApp and GitHub with a real account.** What reads them was tried on made-up ones.
+- **WhatsApp and GitHub with a real account.** What reads them was tried on made-up ones. Of WhatsApp, the real
+  program was also seen on a server up to the code that a phone would take.
 - **The front with somebody at the other side of Cloudflare.** Its keys were fetched, and the tokens were made up.
 - **The harness with every permission.** So far it runs with a list of allowed tools.
 - **A real voice.** The ones it heard were made by a program.

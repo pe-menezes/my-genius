@@ -50,7 +50,8 @@ SELECT jid, name, kind, last_message_ts, muted_until <> 0, archived FROM chats W
 """
 NEW = """
 SELECT m.*, c.kind FROM messages m JOIN chats c ON c.id = m.chat
-WHERE m.n > ? AND c.kind = 'dm' AND NOT c.archived AND NOT c.muted ORDER BY m.n
+WHERE m.n > ? AND m.at > datetime(?, '-10 minutes') AND c.kind = 'dm' AND NOT c.archived AND NOT c.muted
+ORDER BY m.n
 """
 FRESH = 2 * 24 * 3600  # seconds in which a message may still be changed or taken back
 TOOLS = [
@@ -68,7 +69,12 @@ TOOLS = [
 
 
 def linked(home: Path) -> bool:
-    return (home / "session.db").exists() and (home / "wacli.db").exists()
+    """Its files are there from the moment that it asks for a code. It is linked when a phone took it, and
+    until they take it off on the phone. The program itself tells it in this way."""
+    if not (home / "session.db").exists() or (home / "SESSION_REVOKED").exists():
+        return False
+    with closing(sqlite3.connect(f"file:{home / 'session.db'}?mode=ro", uri=True, timeout=1)) as there:
+        return there.execute("SELECT 1 FROM whatsmeow_device LIMIT 1").fetchone() is not None
 
 
 async def call(name: str, given: dict[str, Any], run: Any, files: Path) -> str:
@@ -111,14 +117,16 @@ def share(home: Path, copy: Path, zone: str) -> None:
 
 async def news(read: Read, mark: str, words: dict[str, str]) -> tuple[list[str], str]:
     """What somebody wrote to them and they did not answer yet. The groups are for the rounds: most of what
-    is said there is not to them."""
+    is said there is not to them. When it is linked, months of old messages come in for a while. They get a
+    new number and keep their hour, and are news to nobody."""
     base = Path(words["copy"]) / "messages.db"
     if not base.exists():
         return [], mark
+    before = json.loads(mark) if mark.startswith("[") else [0, None]
     with closing(sqlite3.connect(f"file:{base}?mode=ro", uri=True)) as here:
         here.row_factory = sqlite3.Row
-        last = here.execute("SELECT coalesce(max(n), 0) FROM messages").fetchone()[0]
-        new = here.execute(NEW, (json.loads(mark),)).fetchall() if mark else []
+        now = list(here.execute("SELECT coalesce(max(n), 0), max(at) FROM messages").fetchone())
+        new = here.execute(NEW, before).fetchall() if before[1] else []
     lines = []
     for chat in dict.fromkeys(row["chat"] for row in new):
         said = [row for row in new if row["chat"] == chat]
@@ -126,7 +134,7 @@ async def news(read: Read, mark: str, words: dict[str, str]) -> tuple[list[str],
         if said := said[mine + 1 :]:  # what they answered, they saw
             what = " / ".join(told(row, words) for row in said[-6:])
             lines.append(f"{said[-1]['chat_name']}, {said[-1]['at'][11:16]}: {what} [chat {chat}]")
-    return lines, json.dumps(last)
+    return lines, json.dumps(now)
 
 
 def told(row: sqlite3.Row, words: dict[str, str]) -> str:

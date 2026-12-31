@@ -153,8 +153,10 @@ class Page:
         kept = "Cache-Control: private, max-age=3600\r\n"
         return answer(200, path.read_text(encoding="utf-8"), f"{KINDS[path.suffix]}; charset=utf-8", kept)
 
-    def _html(self, title: str, body: str, *, script: bool = False, kind: str = "") -> bytes:
+    def _html(self, title: str, body: str, *, script: bool = False, kind: str = "", again: str = "") -> bytes:
+        """`again` is where it goes by itself in a moment, when something is still coming."""
         code = f'<script type="module" src="/me/static/browser.js"></script>{LOADED}' if script else ""
+        code += f'<meta http-equiv="refresh" content="3;url={e(again)}">' if again else ""
         page = (
             f'<!doctype html><html lang="{self.lang}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
@@ -182,6 +184,10 @@ class Page:
 
     def _accounts(self, said: str) -> bytes:
         t, sites = self.t, self.window.sites
+        coming = bool(self.accounts.pairing)
+        if said == "pairing" and not coming:  # the phone took the code, or it is too late for it
+            by_code = [c for c in self.accounts.rules.connectors if c.link.get("way") == "code"]
+            said = "linked" if any(self.accounts.linked(c) for c in by_code) else "unpaired"
         notice = f'<p class="said" role="status">{e(t[f"said_{said}"])}</p>' if f"said_{said}" in t else ""
         cards = "".join(self._account(connector) for connector in self.accounts.rules.connectors)
         lines = "".join(
@@ -194,7 +200,8 @@ class Page:
         inside = f"{notice}<section>{cards}</section><h2>{e(t['sites'])}</h2><p>{e(t['about_sites'])}</p>"
         inside += f'<ul class="rows">{lines}</ul><details><summary>{e(t["add_login"])}</summary>'
         inside += f"<p>{e(t['about_login'])}</p>{self._form('/me/login', t['keep'], asked)}</details>"
-        return self._html(t["accounts"], self._body("/me", t["accounts"], t["about_accounts"], inside))
+        body = self._body("/me", t["accounts"], t["about_accounts"], inside)
+        return self._html(t["accounts"], body, again="/me?said=pairing" if coming else "")
 
     def _account(self, connector: Connector) -> str:
         """One account: how it is, and the one thing to do about it."""

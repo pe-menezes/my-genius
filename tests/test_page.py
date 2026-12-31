@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import sqlite3
 import tempfile
 import time
 import tomllib
@@ -87,6 +88,26 @@ def test_a_key_stays_only_when_it_opens_the_account(tmp_path: Path) -> None:
         assert "ghp_right" not in await desk.see("/me")
         assert "said=unlinked" in await desk.see("/me/unlink", "account=github")
         assert desk.keys.named("github") is None
+
+    at_the_desk(tmp_path, life)
+
+
+def test_the_code_for_the_phone_comes_by_itself_and_the_page_says_how_it_ended(tmp_path: Path) -> None:
+    async def life(desk: Desk) -> None:
+        coming, whatsapp = desk.accounts.pairing, desk.accounts.find("whatsapp")
+        assert "refresh" not in await desk.see("/me")
+        coming["whatsapp"] = ("", 0.0)
+        assert 'content="3;url=/me?said=pairing"' in (seen := await desk.see("/me?said=pairing"))
+        assert WORDS["pages"]["code_comes"] in seen
+        coming["whatsapp"] = ("ABCD-EFGH", 0.0)
+        assert "ABCD-EFGH" in await desk.see("/me?said=pairing")
+        coming.clear()
+        assert WORDS["pages"]["said_unpaired"] in (seen := await desk.see("/me?said=pairing"))
+        assert "refresh" not in seen
+        with sqlite3.connect(desk.accounts.programs.home(whatsapp) / "session.db") as base:
+            base.execute("CREATE TABLE whatsmeow_device(jid)")
+            base.execute("INSERT INTO whatsmeow_device VALUES('5521')")
+        assert WORDS["pages"]["said_linked"] in await desk.see("/me?said=pairing")
 
     at_the_desk(tmp_path, life)
 

@@ -10,15 +10,16 @@ import asyncio
 import logging
 import os
 import shutil
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from collections import defaultdict
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 from genius.rules import Connector
 
 LOG = logging.getLogger("programs")
-AGAIN, STEP = 30, 60  # seconds before it is opened again, and between two copies of what there is to read
+AGAIN, LEAVE = 30, 10  # seconds between two looks at each program, and that it has to close by itself
 
 
 class Programs:
@@ -27,6 +28,9 @@ class Programs:
     ) -> None:
         self.connectors = [c for c in connectors if c.program]
         self.data, self.shared, self.files, self.zone = data, shared, files, zone
+        self._kept: dict[str, asyncio.subprocess.Process] = {}  # the one of each that stays open
+        self._turn: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._known: dict[str, bool] = {}
         for connector in self.connectors:
             self.home(connector).mkdir(mode=0o700, parents=True, exist_ok=True)
             self.copy(connector).mkdir(parents=True, exist_ok=True)
@@ -44,21 +48,58 @@ class Programs:
             folder.mkdir(mode=0o700 if folder == self.home(connector) else 0o755, parents=True)
 
     def linked(self, connector: Connector) -> bool:
-        return bool(connector.code.linked(self.home(connector)))
+        """As it was the last time, while its files cannot be read."""
+        with suppress(Exception):
+            self._known[connector.name] = bool(connector.code.linked(self.home(connector)))
+        return self._known.get(connector.name, False)
 
-    async def command(
-        self, connector: Connector, *words: str, wait: float = 60, hear: Callable[[str], None] | None = None
-    ) -> str:
-        """One thing that the program does and ends. What it says meanwhile may be of use."""
+    @asynccontextmanager
+    async def alone(self, connector: Connector) -> AsyncIterator[None]:
+        """The program lets only one of itself into the account. The one that stays open leaves, and comes
+        back after this."""
+        async with self._turn[connector.name]:
+            await end(self._kept.pop(connector.name, None))
+            yield
+
+    async def join(
+        self,
+        connector: Connector,
+        *words: str,
+        hear: Callable[[str], None],
+        joined: Callable[[], None],
+        wait: float,
+    ) -> None:
+        """Link the account. The program says a code, the phone takes it, and then what was there before
+        comes. Nobody waits forever for the phone, and what comes is not cut: the program ends by itself."""
+        run = await self._open(connector, words, together=True)
+
+        async def listen() -> None:
+            while run.stdout and (line := await run.stdout.readline()):
+                hear(line.decode("utf-8", "replace"))
+
+        listening = asyncio.create_task(listen())
+        try:
+            async with asyncio.timeout(wait):
+                while run.returncode is None and not self.linked(connector):
+                    await asyncio.sleep(0.2)
+            joined()
+            await run.wait()
+        except TimeoutError:
+            LOG.warning("%s: no phone took the code", connector.name)
+        finally:
+            await end(run)
+            await listening
+
+    async def command(self, connector: Connector, *words: str, wait: float = 60) -> str:
+        """One thing that the program does and ends."""
         run = await self._open(connector, words)
         try:
             async with asyncio.timeout(wait):
-                while hear and run.stdout and (line := await run.stdout.readline()):
-                    hear(line.decode("utf-8", "replace"))
                 out, errors = await run.communicate()
         except TimeoutError:
-            run.kill()
             raise OSError(f"{connector.name} did not answer in {wait:.0f} s") from None
+        finally:
+            await end(run)
         if run.returncode:
             raise OSError(
                 errors.decode("utf-8", "replace").strip()[-300:] or f"it ended with {run.returncode}"
@@ -66,13 +107,21 @@ class Programs:
         return out.decode("utf-8", "replace")
 
     async def _open(
-        self, connector: Connector, words: tuple[str, ...], heard: int = asyncio.subprocess.PIPE
+        self,
+        connector: Connector,
+        words: tuple[str, ...],
+        heard: int = asyncio.subprocess.PIPE,
+        together: bool = False,
     ) -> asyncio.subprocess.Process:
+        """`together` is for what the program says to a person, that may come out by any of its two ways."""
         line = [connector.program[0], *connector.program[1:], *words]
         line = [word.format(home=self.home(connector)) for word in line]
         env = {"PATH": os.environ["PATH"], "HOME": str(self.home(connector)), "LANG": "C.UTF-8"}
         nowhere = asyncio.subprocess.DEVNULL
-        return await asyncio.create_subprocess_exec(*line, stdin=nowhere, stdout=heard, stderr=heard, env=env)
+        errors = asyncio.subprocess.STDOUT if together else heard
+        return await asyncio.create_subprocess_exec(
+            *line, stdin=nowhere, stdout=heard, stderr=errors, env=env
+        )
 
     def tools(self) -> list[dict[str, Any]]:
         return [tool for c in self.connectors if self.linked(c) for tool in getattr(c.code, "TOOLS", ())]
@@ -87,21 +136,16 @@ class Programs:
 
     async def run(self, changed: Callable[[], Awaitable[None]]) -> None:
         """Keep each program that is linked open, and copy what there is to read."""
-        running: dict[str, asyncio.subprocess.Process] = {}
         known = {c.name: self.linked(c) for c in self.connectors}
         while True:
             for connector in self.connectors:
-                if (linked := self.linked(connector)) != known[connector.name]:
-                    known[connector.name] = linked
+                name = connector.name
+                if (linked := self.linked(connector)) != known[name]:
+                    known[name] = linked
                     await changed()
-                process = running.get(connector.name)
-                if linked and (process is None or process.returncode is not None):
-                    if process is not None:
-                        LOG.warning("%s ended with %s", connector.name, process.returncode)
-                    with suppress(OSError):
-                        running[connector.name] = await self._open(
-                            connector, connector.stays, asyncio.subprocess.DEVNULL
-                        )
+                if linked and not self._turn[name].locked():
+                    async with self._turn[name]:
+                        await self._keep(connector)
                 if linked:
                     home, copy = self.home(connector), self.copy(connector)
                     try:
@@ -109,3 +153,27 @@ class Programs:
                     except Exception as error:  # a copy that fails now is made in a minute
                         LOG.warning("%s: %s", connector.name, type(error).__name__)
             await asyncio.sleep(AGAIN)
+
+    async def _keep(self, connector: Connector) -> None:
+        kept = self._kept.get(connector.name)
+        if kept and kept.returncode is None:
+            return
+        if kept:
+            LOG.warning("%s ended with %s", connector.name, kept.returncode)
+        with suppress(OSError):
+            nowhere = asyncio.subprocess.DEVNULL
+            self._kept[connector.name] = await self._open(connector, connector.stays, nowhere)
+
+
+async def end(run: asyncio.subprocess.Process | None) -> None:
+    """It is asked to leave, so that what it keeps stays whole, and only then made to."""
+    if run is None or run.returncode is not None:
+        return
+    with suppress(ProcessLookupError):
+        run.terminate()
+        with suppress(TimeoutError):
+            async with asyncio.timeout(LEAVE):
+                await run.wait()
+        if run.returncode is None:
+            run.kill()
+    await run.wait()

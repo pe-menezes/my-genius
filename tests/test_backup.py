@@ -69,6 +69,25 @@ def test_the_copy_has_everything_and_it_opens(home: Path) -> None:
     assert "pork" in (back / "notes/Sol.md").read_text()
 
 
+def test_a_program_that_is_writing_is_copied_whole(home: Path) -> None:
+    there = home / "keys/programs/whatsapp"
+    there.mkdir(parents=True)
+    (there / "LOCK").write_text("pid=1")
+    busy = sqlite3.connect(there / "wacli.db", isolation_level=None)  # and it stays open
+    busy.execute("PRAGMA journal_mode=WAL")
+    busy.execute("CREATE TABLE messages(text)")
+    busy.execute("INSERT INTO messages VALUES('oi')")
+    assert copied(home).returncode == 0
+    (sealed,) = (home / "copies").iterdir()
+    (home / "back.tar").write_bytes(sealed.read_bytes()[::-1])
+    shutil.unpack_archive(home / "back.tar", home / "back", filter="data")
+    back = home / "back/my-genius/programs/whatsapp"
+    assert {path.name for path in back.iterdir()} - {"._LOCK", "._wacli.db"} == {"LOCK", "wacli.db"}
+    with sqlite3.connect(back / "wacli.db") as base:
+        assert base.execute("SELECT text FROM messages").fetchone() == ("oi",)
+    busy.close()
+
+
 @pytest.mark.parametrize("missing", ["hub.git", "keys/genius.db", "shared/Sol", "shared/names.json", ""])
 def test_with_a_part_missing_there_is_no_copy(home: Path, missing: str) -> None:
     if missing:

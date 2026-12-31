@@ -12,3 +12,4 @@ stays = ["sync", "--follow", "--presence-mode", "quiet", "--refresh-contacts", "
 [link]
 way = "code"
 line = ["auth", "--phone", "{phone}"]
+out = ["auth", "logout"]

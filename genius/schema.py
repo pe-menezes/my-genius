@@ -4,8 +4,6 @@ import json
 import sqlite3
 from datetime import UTC, datetime
 
-from genius.restore import invalidate
-
 VERSION = 7
 
 CLOCK = """CREATE TABLE IF NOT EXISTS clock(
@@ -32,6 +30,13 @@ TABLES = (
 )
 
 
+def invalidate_cards(db: sqlite3.Connection) -> None:
+    """Preserve the record of a card without letting a copy or an unbound request authorize a write."""
+    db.execute("UPDATE asks SET state='restored', settled=NULL WHERE state='waiting'")
+    if "mark" in {row[1] for row in db.execute("PRAGMA table_info(asks)")}:
+        db.execute("UPDATE asks SET mark='', request='[]' WHERE state IN ('restored','yes')")
+
+
 def migrate(db: sqlite3.Connection) -> None:
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -43,7 +48,7 @@ def migrate(db: sqlite3.Connection) -> None:
             db.execute("PRAGMA user_version = 1")
         if version < 2:
             # Earlier installations and their backups have no proof of which link a card belonged to.
-            invalidate(db)
+            invalidate_cards(db)
             db.execute("PRAGMA user_version = 2")
         if version < 3:
             _notices(db)

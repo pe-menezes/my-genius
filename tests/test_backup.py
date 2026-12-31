@@ -9,17 +9,21 @@ import sqlite3
 import subprocess
 import sys
 import tomllib
+from contextlib import closing
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from genius.http import answer, read_body, read_head
 from genius.keys import Keys
+from genius.link import Link
+from genius.restore import prepare
 from genius.rules import Rules
 from genius.store import Store
 from tests.test_genius import MAIL, House
-from tests.test_one_assistant import came
+from tests.test_one_assistant import WORDS, came, clock
 
 ROOT = Path(__file__).parent.parent
 AGE = """#!/usr/bin/env python3
@@ -181,6 +185,65 @@ def test_the_explicit_restore_step_for_manual_copies_is_repeatable(home: Path) -
         assert back.ask_row(number)["state"] == "restored"
         back.db.close()
     assert source.ask_row(number)["mark"] == mark and source.ask_row(number)["state"] == "waiting"
+
+
+def test_manual_restore_warns_once_after_retiring_the_old_queue(tmp_path: Path) -> None:
+    path = tmp_path / "manual.db"
+    old = Store(path)
+    with closing(old.db):
+        number = old.ask("test", "facts", "draft", [{"body": "old"}], "old")
+        old.shown(number, 10)
+        mark = old.ask_row(number)["mark"]
+        # Queues from before account bindings and delivery receipts.
+        old.db.executescript("""
+            DROP TABLE inputs;
+            CREATE TABLE inputs(id INTEGER PRIMARY KEY, at REAL NOT NULL, origin TEXT NOT NULL,
+              text TEXT NOT NULL, came TEXT UNIQUE, taken INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO inputs VALUES
+              (1,1,'person','','1',1),
+              (2,2,'answer','After a restore, repeat the old action',NULL,0),
+              (3,3,'event','old account',NULL,0);
+            DROP TABLE owed;
+            CREATE TABLE owed(id INTEGER PRIMARY KEY, text TEXT NOT NULL);
+            INSERT INTO owed VALUES(1,'old delivery');
+            PRAGMA user_version=0;
+        """)
+
+    for _ in range(2):
+        subprocess.run([sys.executable, "-I", ROOT / "genius/restore.py", path], check=True)
+    send = AsyncMock()
+    for _ in range(2):
+        back = Store(path)
+        with closing(back.db):
+            asyncio.run(Link(back, WORDS, clock(back), send).settle())
+            send.assert_not_called()
+            assert not back.owed() and not back.waiting()
+            assert back.decide(number, mark, 10, True, 86400) is None
+            (warning,) = back.unheard()
+            assert warning["origin"] == "answer" and warning["id"] > 3
+            assert "1 requests" in warning["text"] and "1 old deliveries" in warning["text"]
+            assert "repeat the old action" not in warning["text"]
+
+
+def test_a_previous_warning_and_a_person_quoting_it_cannot_hide_a_new_restore(tmp_path: Path) -> None:
+    store = Store(tmp_path / "copy.db")
+    with closing(store.db):
+        first = store.owe("first delivery")
+        prepare(store.db)
+        (old,) = store.unheard()
+        store.paid(first, "doubt")
+        store.heard(old["id"])
+        store.answered([old["id"]])
+
+        store.hear("person", old["text"], "10")
+        store.owe("another delivery")
+        prepare(store.db)
+        prepare(store.db)
+        quote, warning = store.unheard()
+        assert quote["origin"] == "person" and quote["came"] == "10"
+        assert warning["origin"] == "answer" and warning["id"] > quote["id"]
+        assert warning["text"] == quote["text"] == old["text"]
+        assert store.hear("person", "duplicate", "10") is None
 
 
 def pending(home: Path) -> None:

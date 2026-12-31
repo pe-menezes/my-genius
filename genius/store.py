@@ -39,7 +39,7 @@ class Store:
             raise
 
     # A mark binds a Telegram card to a request, even when a number is reused. Restoring a copy of
-    # the very same request is different. restore.invalidate removes its authority in the copy.
+    # the very same request is different. The restore step removes its authority in the copy.
     def ask(
         self,
         title: str,

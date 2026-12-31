@@ -20,7 +20,6 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from genius.restore import prepare
-from genius.schema import migrate
 
 FORMAT = 1
 VOICE = re.compile(r"^\(voice: ([\w.-]+)\)$", re.M)
@@ -98,7 +97,6 @@ def inputs(data: Path, files: str) -> set[Path]:
     waiting: set[Path] = set()
     database = (data / "genius.db").resolve(strict=True)
     with closing(sqlite3.connect(database)) as db, db:
-        migrate(db)
         prepare(db)
         documents = re.compile(rf"^\(file: ~/{re.escape(files)}/(.+)\)$", re.M)
         for (text,) in db.execute("SELECT text FROM inputs WHERE origin='person' AND taken=0"):

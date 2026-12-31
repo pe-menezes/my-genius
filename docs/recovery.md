@@ -170,15 +170,20 @@ older code and a representative, isolated snapshot.
   original account. No request is automatically executed to discover its outcome.
 - Unread inputs remain queued. For earlier requests taken by a computer without a confirmed answer,
   the service queues a reconciliation notice. A reply lost with the computer is recoverable only if it was captured with its working notes.
+- Before moving an older installation, check for unconfirmed account reads while its writers are
+  stopped. If the original sign-in cannot be verified, the upgrade queues a single warning.
+  Check the original accounts for missed messages. The warning carries no message text or commands.
 - An outgoing reply in the snapshot may already have reached the person. The service warns instead
   of sending it again. The sealed copy retains its contents for private recovery.
 - Timed work can be overdue. Check the clock and compare the log to the external accounts before
   resuming. The backup cannot undo or account for changes made after it was sealed.
 
 For a manual database copy, first use SQLite's backup API and stage it off the live path.
-Run `python3 -I genius/restore.py /path/to/staged/genius.db` before activation, even for an earlier
-copy. This step is idempotent and does not recover missing files. A service cannot distinguish an
-unprepared byte-for-byte rollback from a normal restart.
+From the target release's checkout, run `python3 -I genius/restore.py /path/to/staged/genius.db`
+before activation. Both this command and the archive tool migrate the staged database before
+queuing a warning about uncertain deliveries. Repeating the command keeps one pending warning.
+It cannot recover missing files. A service cannot distinguish an unprepared byte-for-byte rollback
+from a normal restart.
 
 For rollback keep the original code and data as a pair. Stop the replacement first, preserve any new
 messages and notes, reconcile external actions, and prepare a fresh copy of the earlier data. Do not

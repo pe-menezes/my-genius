@@ -1,8 +1,11 @@
 # Google's own Gmail server (MCP). It says which of its tools only look, and those are free. So is what the
 # person can undo. What reaches someone, or puts something away, waits.
 name = "gmail"
-hosts = ["gmailmcp.googleapis.com"]
+# The plain Gmail is only to look, and there the service asks if something came. Its tools have a limit for the whole
+# day, that is one for everybody here, and a search counts ten times.
+hosts = ["gmailmcp.googleapis.com", "gmail.googleapis.com"]
 mcp = "https://gmailmcp.googleapis.com/mcp/v1"
+writes = "deny"
 
 [tools]
 free = [

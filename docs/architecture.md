@@ -50,6 +50,8 @@ what may run at the same time.
 - **What reaches the person.** What it writes before its first tool, and the last text of the turn. What
   it writes between two tools is a note to itself and stays in the computer: a real model does write "shorten
   the title, then send" there. In the middle of a work it speaks with `say`.
+- **It does not grow for ever.** Each step reads the whole conversation again, so one of a long day would cost many
+  times what it did in the morning. The harness sums it up by itself, and here it is told to do it sooner.
 - **Work in the background still answers.** When a job ends, the harness wakes up by itself, and the agent
   remembers whether the person was waiting for that job.
 
@@ -171,18 +173,21 @@ about any account. Take the folder away and the account is gone, with all that c
 Nobody has to ask. Three things wake it, and none of them is an order to speak: it looks, and most of the time
 it ends the turn with nothing said.
 
-- **News** (`genius/news.py`). Plain code asks each account every five minutes, the connector says what is new
-  there, and the model only hears when there is something. The first look only finds out where to begin, and each
-  one reads all the pages before it remembers where it stopped. An event is gone only when the calendar says so
-  of that very event. An account that does not answer is told once a day, and what fails in one stays in it.
-  What it tells is kept together with where it stopped, so a fall in the middle loses nothing and repeats nothing.
-- **Their messages** are already here, so they are looked at every half minute. Once people pause, it is told that
-  something came, and nothing else. It reads from where its own ledger says that it stopped, follows the threads and
-  keeps what matters, as it would on a laptop if somebody asked it to catch up. Off for a day, or in a new
-  conversation, it goes on from the same place. The years of messages that come when the account is linked are news
-  to nobody, whatever their order: what counts is the hour of the link. Taken off, on the page or on the phone,
-  what was here of the account goes, and the next one that is linked begins with its own. A file that it opens to
-  read has a place of its own for a day, and never touches theirs.
+- **What is said to them**, in WhatsApp and in their mail (`genius/news.py`). Plain code only finds out that something
+  came, and tells that and nothing else. The assistant goes and reads from where its own ledger says that it stopped,
+  follows the threads and keeps what matters, as it would on a laptop if somebody asked it to catch up. Off for a day,
+  or in a new conversation, it goes on from the same place. How it keeps up is in `computer/HOUSE.md`, once, and what
+  is of each account in its `SKILL.md`. The messages are already here, so they are looked at every half minute, and
+  it hears of them once people pause. The mail is asked every five minutes, at an address of Gmail that has no limit
+  for the day.
+- **What changed in an account**, like the calendar. Here the code tells what it is, because it keeps how it was
+  before and the assistant cannot know. An event is gone only when the calendar says so of that very event.
+- **An account that is linked, that fails, that leaves.** The first look only finds out where to begin. What tells
+  something is kept together with where it stopped, so a fall in the middle loses nothing. An account that does not
+  answer is told once a day, and what fails in one stays in it. The years of messages that come when WhatsApp is
+  linked are news to nobody, whatever their order: what counts is the hour of the link. Taken off, on the page or on
+  the phone, what was here of the account goes, and the next one that is linked begins with its own. A file that it
+  opens to read has a place of its own for a day, and never touches theirs.
 - **Rounds.** Every few hours of the day it looks at everything at once, because the best of what it has to say
   is in two places: a charge in the finance program, and the note that says it was cancelled.
 - **The night.** At four it reads the talks of the day, puts its notes in order, and the conversation begins

@@ -245,25 +245,25 @@ class Door:
         """How the code of a connector looks at its own account, with its own key. Never for the computer."""
 
         async def read(tool: str, given: dict[str, Any]) -> Any:
-            if connector.mcp:
-                sent: Any = {"name": tool, "arguments": given, "_meta": SPEAKS}
-                sent = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": sent}
-                return await self._glance(connector, "POST", connector.mcp, sent, tool)
             method, _, address = tool.partition(" ")
-            return await self._glance(connector, method, address, given)
+            if address:  # one of its addresses, and not one of its tools
+                return await self._glance(connector, method, address, given)
+            sent: Any = {"name": tool, "arguments": given, "_meta": SPEAKS}
+            sent = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": sent}
+            return await self._glance(connector, "POST", connector.mcp, sent, tool)
 
         return read
 
     async def _glance(
         self, connector: Connector, method: str, address: str, sent: dict[str, Any], tool: str = ""
     ) -> Any:
-        key, url = self.keys.named(connector.name), urlsplit(address)
+        key, url, mcp = self.keys.named(connector.name), urlsplit(address), address == connector.mcp
         if key is None:
             raise OSError("the account is not linked")
         path = (url.path or "/") + "?" * bool(url.query) + url.query
         lines = [f"{method} {path} HTTP/1.1", f"Host: {url.netloc}", f"Authorization: Bearer {key.fake}"]
         lines += ["User-Agent: genius", "Content-Type: application/json"]
-        if connector.mcp:
+        if mcp:
             lines += [f"MCP-Protocol-Version: {MCP}", f"Mcp-Method: {sent['method']}"]
             lines += [f"Mcp-Name: {tool}"] * bool(tool) + ["Accept: application/json, text/event-stream"]
         body = json.dumps(sent) if sent else ""
@@ -274,7 +274,7 @@ class Door:
                 answer = await self._fetch(asked, "looked")
         except Refused as no:
             raise OSError(no.text) from None
-        if tool or not connector.mcp:
+        if tool or not mcp:
             if answer.means.how != "done":
                 raise OSError(answer.means.text[:300])
             return value(body.encode(), answer.data)

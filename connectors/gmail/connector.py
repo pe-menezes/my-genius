@@ -6,13 +6,11 @@ e-mail from then on, with nobody looking. So a label never puts anything away, a
 
 from __future__ import annotations
 
-import json
 import unicodedata
-from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from typing import Any
 
-from genius.rules import Read, fact, pages
+from genius.rules import Read, fact
 
 AWAY = {"TRASH", "SPAM"}
 MAY = {
@@ -20,7 +18,9 @@ MAY = {
     "removeLabelIds": ("INBOX", "UNREAD"),
 }  # what a filter may do, besides the labels of the person
 KNOWN = ("criteria", "action")
-FEW = 5  # messages of a conversation in what a search finds
+PLAIN = "GET https://gmail.googleapis.com/gmail/v1/users/me/"
+QUIET = {"SENT", "DRAFT", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL"}
+NEW = "Something new came. Bring yourself up to date with it."
 Words = dict[str, str]
 
 
@@ -55,27 +55,31 @@ def names(messages: list[dict[str, Any]]) -> str:
 
 
 async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
-    """The mail that came to the inbox in the last two days, but for what only sells or tells of a network.
-    The mark has the ones already seen in them, also when they left the inbox, and where they begin: an old
-    conversation comes back whole when somebody answers it."""
-    query = "in:inbox newer_than:2d -category:promotions -category:social"
-    came: list[dict[str, Any]] = []
-    for thread in await pages(read, "search_threads", {"query": query, "pageSize": 50}, "threads"):
-        said = thread.get("messages") or []
-        if FEW <= len(said) < thread.get("messageCount", 0):
-            whole = await read("get_thread", {"threadId": thread["id"], "messageFormat": "MINIMAL"})
-            said = whole["messages"]
-        came += [one for one in said if "SENT" not in (one.get("labelIds") or ())]
-    begins = (datetime.now(UTC) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    seen = json.loads(mark) if mark else {"ids": {}, "from": begins}
-    fresh = [one for one in came if one["id"] not in seen["ids"] and one["date"] >= seen["from"]] * bool(mark)
-    ids = {name: at for name, at in seen["ids"].items() if at >= begins}
-    lines = [
-        f"From {one['sender']}, {one['date']}: {one.get('subject') or '-'}. {one.get('snippet') or ''} "
-        f"[messageId {one['id']}]"
-        for one in sorted(fresh, key=lambda one: str(one["date"]))
-    ]
-    return lines, json.dumps({"ids": ids | {one["id"]: one["date"] for one in came}, "from": begins})
+    """Only that something came to the inbox. To read it, and to know what matters, is for who is told. What
+    only sells or tells of a network is there too, and wakes nobody. The mark is a point in its history."""
+
+    async def begins() -> str:
+        return str((await read(f"{PLAIN}profile", {}))["historyId"])
+
+    if not mark.isdigit():  # the first look, or a mark of another time
+        return [NEW] * bool(mark), await begins()
+    came, more = [], ""
+    while True:
+        asked = f"{PLAIN}history?startHistoryId={mark}&historyTypes=messageAdded&labelId=INBOX{more}"
+        try:
+            page = await read(asked, {})
+        except OSError as error:
+            if not str(error).startswith("404"):
+                raise
+            return [NEW], await begins()  # it is from too long ago for Gmail to tell
+        came += [
+            added["message"] for one in page.get("history", ()) for added in one.get("messagesAdded", ())
+        ]
+        if not page.get("nextPageToken"):
+            break
+        more = f"&pageToken={page['nextPageToken']}"
+    wakes = any(not QUIET & set(one.get("labelIds", ())) for one in came)
+    return [NEW] * wakes, str(page["historyId"])
 
 
 def line(messages: list[dict[str, Any]], words: Words) -> str:

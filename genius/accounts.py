@@ -45,6 +45,9 @@ class Accounts:
         self._asked: dict[str, tuple[str, float]] = {}  # which account a sign in that began is for
         self.pairing: dict[str, tuple[str, float]] = {}  # the code that the phone has to be told
         self._joining: dict[str, asyncio.Task[None]] = {}
+        for one in rules.connectors:  # linked before, its key opens what its connector says now
+            if (key := keys.named(one.name)) and key.hosts != one.hosts:
+                keys.put(one.name, one.hosts, key.real, key.renew, key.until)
 
     def linked(self, connector: Connector) -> bool:
         if connector.program:

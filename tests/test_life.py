@@ -17,7 +17,7 @@ import pytest
 from genius import news
 from genius.clock import Clock, told
 from genius.store import Store
-from tests.test_connectors import MINE, Home, agenda, at_home, event, mail
+from tests.test_connectors import MINE, Home, agenda, at_home, event
 from tests.test_genius import WORDS, http, rpc
 
 HOME = "America/Sao_Paulo"
@@ -167,9 +167,27 @@ def ago(hours: float) -> str:
     return (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def came(number: str, hours: float, *more: dict[str, Any]) -> dict[str, Any]:
-    """A conversation that came to the inbox."""
-    return {"id": f"t{number}", "messages": [mail(f"m{number}") | {"date": ago(hours)}, *more]}
+HISTORY = "GET /gmail/v1/users/me/history"
+
+
+def inbox(*came: tuple[int, str], now: int = 100, many: int = 50) -> dict[str, Any]:
+    """The history of a made-up Gmail: when each one came, and its labels. It tells them a page at a time."""
+
+    def told(asked: dict[str, str]) -> Any:
+        assert asked["labelId"] == "INBOX" and asked["historyTypes"] == "messageAdded"
+        if int(asked["startHistoryId"]) < 10:
+            return b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+        new = [(at, labels) for at, labels in came if at > int(asked["startHistoryId"])]
+        at = int(asked.get("pageToken") or 0)
+        page: dict[str, Any] = {"historyId": str(now)}
+        if new:
+            shown = [
+                {"message": {"id": "m", "labelIds": labels.split()}} for _, labels in new[at : at + many]
+            ]
+            page["history"] = [{"id": "1", "messagesAdded": shown}]
+        return page | ({"nextPageToken": str(at + many)} if at + many < len(new) else {})
+
+    return {"GET /gmail/v1/users/me/profile": {"historyId": str(now)}, HISTORY: told}
 
 
 def paged(name: str, all_of_them: list[dict[str, Any]], many: int) -> Any:
@@ -185,49 +203,36 @@ def paged(name: str, all_of_them: list[dict[str, Any]], many: int) -> Any:
 
 def test_only_what_is_new_wakes_it(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
-        old = came("1", 30)
-        home.world.has = {"search_threads": {"threads": [old]}}
+        home.world.has = inbox((90, "INBOX"))
         assert await looked(home, "gmail") == []  # the first time it only finds out where it begins
-        new = {"id": "t2", "messages": [mail("m2", "Proposta") | {"date": ago(1), "snippet": "Topam?"}]}
-        home.world.has = {"search_threads": {"threads": [new, old]}}
+        home.world.has = inbox((90, "INBOX"), (110, "INBOX UNREAD CATEGORY_UPDATES"), now=110)
         (line,) = await looked(home, "gmail")
-        assert "Proposta" in line and "Topam?" in line and "m2" in line
+        assert "Bring yourself up to date" in line  # and not what it is: it goes and reads
         assert await looked(home, "gmail") == []
 
     at_home(tmp_path, life)
 
 
-def test_many_at_once_are_all_told_and_each_only_once(tmp_path: Path) -> None:
+def test_what_only_sells_or_they_sent_wakes_nobody(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
-        home.world.has = {"search_threads": {"threads": []}}
-        assert await looked(home, "gmail") == []
-        many = [came(str(number), 1) for number in range(120)]
-        home.world.has = {"search_threads": paged("threads", many, 50)}
-        assert len(await looked(home, "gmail")) == 120 and await looked(home, "gmail") == []
-        home.world.has = {"search_threads": paged("threads", many[7:], 50)}  # they put some away
-        assert await looked(home, "gmail") == []
-        back = came("3", 1, mail("m200", "Re: Oferta") | {"date": ago(0)})  # and somebody answers one
-        home.world.has = {"search_threads": paged("threads", [back, *many[7:]], 50)}
-        (line,) = await looked(home, "gmail")
-        assert "m200" in line
-        ages = came("4", 24 * 9, mail("m201") | {"date": ago(0)})  # one from before they were here
-        home.world.has = {"search_threads": paged("threads", [ages], 50)}
-        (line,) = await looked(home, "gmail")
-        assert "m201" in line
-
-    at_home(tmp_path, life)
-
-
-def test_a_long_conversation_is_read_whole(tmp_path: Path) -> None:
-    async def life(home: Home) -> None:
-        home.world.has = {"search_threads": {"threads": []}}
+        home.world.has = inbox()
         await looked(home, "gmail")
-        said = [mail(f"m{number}") | {"date": ago(24 * 7)} for number in range(6)]
-        said += [mail("m6", "Re: Oferta") | {"date": ago(0)}]
-        found = {"id": "t1", "messageCount": 7, "messages": said[:5]}
-        home.world.has = {"search_threads": {"threads": [found]}, "get_thread": {"messages": said}}
-        (line,) = await looked(home, "gmail")
-        assert "m6" in line
+        quiet = [(120, f"INBOX {label}") for label in ("CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "SENT")]
+        home.world.has = inbox(*quiet * 30, now=120)
+        assert await looked(home, "gmail") == []
+        home.world.has = inbox(*[(130, "INBOX CATEGORY_SOCIAL")] * 120, (130, "INBOX"), now=130)
+        assert len(await looked(home, "gmail")) == 1  # the one that matters is on the last page
+
+    at_home(tmp_path, life)
+
+
+def test_away_for_longer_than_gmail_remembers_it_looks_for_itself(tmp_path: Path) -> None:
+    async def life(home: Home) -> None:
+        home.world.has = inbox(now=200)
+        for mark in ("7", '{"ids": {}, "from": "2026"}'):  # too old, and one of another time
+            home.store.fact("news gmail", mark)
+            assert len(await looked(home, "gmail")) == 1 and home.store.fact("news gmail") == "200"
+            assert await looked(home, "gmail") == []
 
     at_home(tmp_path, life)
 
@@ -353,12 +358,9 @@ def test_a_copy_that_stopped_being_made_is_told_once_a_day(tmp_path: Path) -> No
 
 def test_a_mark_that_it_does_not_understand_does_not_stop_it(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
-        home.world.has = {"search_threads": {"threads": [came("1", 1)]}} | agenda(event(updated=ago(1)))
-        for name in ("gmail", "calendar"):
-            home.store.fact(f"news {name}", '{"ids": ["m1"], "from": ""}')  # of another time
-            assert await looked(home, name) == [] == await looked(home, name)
-        home.world.has = {"search_threads": {"threads": [came("1", 1), came("2", 0)]}}
-        assert len(await looked(home, "gmail")) == 1
+        home.world.has = agenda(event(updated=ago(1)))
+        home.store.fact("news calendar", '{"ids": ["m1"], "from": ""}')  # of another time
+        assert await looked(home, "calendar") == [] == await looked(home, "calendar")
 
     at_home(tmp_path, life)
 

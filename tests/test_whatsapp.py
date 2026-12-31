@@ -21,6 +21,7 @@ import pytest
 
 from genius import news
 from genius.accounts import Accounts
+from genius.keys import Keys
 from genius.programs import Programs
 from genius.rules import Rules
 from tests.test_connectors import Home, at_home
@@ -274,7 +275,8 @@ class Linking:
         self.whatsapp = next(c for c in self.ours.connectors if c.name == "whatsapp")
         rules, nobody = Rules.load(ROOT / "connectors"), cast(Any, None)
         folder = tmp_path / "shared"
-        self.accounts = Accounts(rules, nobody, self.ours, nobody, tmp_path, folder, "", self.changed)
+        keys = Keys(tmp_path / "keys.json")
+        self.accounts = Accounts(rules, keys, self.ours, nobody, tmp_path, folder, "", self.changed)
 
     async def changed(self) -> None:
         self.changes += 1

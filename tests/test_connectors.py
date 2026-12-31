@@ -5,16 +5,20 @@ import asyncio
 import json
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+from urllib.parse import parse_qsl
 
 import pytest
 
 from genius import door
+from genius.accounts import Accounts
+from genius.keys import Keys
 from genius.rules import Rules
 from tests.test_genius import ASKED, WORDS, House, World, call, http, rpc
 
 ROOT = Path(__file__).parent.parent
 GMAIL, CALENDAR = "gmailmcp.googleapis.com", "calendarmcp.googleapis.com"
+PLAIN = "gmail.googleapis.com"
 
 
 class Account(World):
@@ -45,11 +49,15 @@ class Account(World):
                 answer = rpc({"content": [{"type": "text", "text": json.dumps(answer)}]}, call=told["id"])
             writer.write(answer)
         else:
-            found = self.has.get(f"{method} {path}")
+            where, _, asked = path.partition("?")
+            found = self.has.get(f"{method} {path}", self.has.get(f"{method} {where}"))
+            told = told or dict(parse_qsl(asked))
             if found is None:
                 self.did.append((f"{method} {path}", told))
             answer = found(told) if callable(found) else found
-            writer.write(http(answer if isinstance(answer, bytes) else json.dumps(answer or {}).encode()))
+            whole = isinstance(answer, bytes) and answer.startswith(b"HTTP/")
+            body = answer if isinstance(answer, bytes) else json.dumps(answer or {}).encode()
+            writer.write(body if whole else http(body))
         writer.close()
 
 
@@ -64,7 +72,9 @@ class Home(House):
 
     async def open(self) -> None:
         await super().open()
-        self.door.reroute |= {host: self.door.reroute["mail.test"] for host in (GMAIL, CALENDAR, *CODE)}
+        self.door.reroute |= {
+            host: self.door.reroute["mail.test"] for host in (GMAIL, PLAIN, CALENDAR, *CODE)
+        }
         self.host, self.path = GMAIL, "/mcp/v1"
 
     async def use(self, name: str, **given: Any) -> str:
@@ -129,11 +139,20 @@ def test_what_an_account_says_that_only_looks_is_free(tmp_path: Path) -> None:
 
 def test_the_key_of_an_account_opens_nothing_beside_its_tools(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
-        back = await home.post(GMAIL, b'{"raw": "a letter"}', "/upload/send")
-        assert b"Held" in back and home.world.did == []
-        assert "did not fail" in home.told[0]  # a program shows its own words in the place of ours
+        for host, path in ((GMAIL, "/upload/send"), (PLAIN, "/gmail/v1/users/me/messages/send")):
+            back = await home.post(host, b'{"raw": "a letter"}', path)
+            assert b"403" in back and home.world.did == [] and home.chat.cards() == []
 
     at_home(tmp_path, life)
+
+
+def test_an_account_linked_before_opens_what_its_connector_says_now(tmp_path: Path) -> None:
+    keys, nobody = Keys(tmp_path / "keys.json"), cast(Any, None)
+    fake = keys.put("gmail", (GMAIL,), "REAL", {"url": "x", "form": {}}, 7.0)
+    Accounts(Rules.load(ROOT / "connectors"), keys, nobody, nobody, tmp_path, tmp_path, "", nobody)
+    now = Keys(tmp_path / "keys.json").named("gmail")
+    assert now and now.hosts == (GMAIL, PLAIN)
+    assert (now.fake, now.real, now.until) == (fake, "REAL", 7.0)
 
 
 # Gmail

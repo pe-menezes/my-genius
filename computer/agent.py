@@ -31,6 +31,9 @@ FILES = Path(os.environ.get("GENIUS_FILES", str(HOME / "Files")))  # the folder 
 WAYS = {8080: "door.sock", 7071: "tools.sock"}  # what speaks HTTP finds the service here
 LIMIT = 64 * 1024 * 1024
 VOICE = re.compile(r"\(voice: ([\w.-]+)\)$")
+# Each step reads the whole conversation again, and it goes on all day. The harness sums it up by itself when
+# it gets to this many tokens. By its own count it would wait for more than twice as many.
+ROOM = "150000"
 FELL = (
     "(Your computer went off, and what was running stopped. See what is done and go on from there. What "
     "you had just asked outside may be done, even with no answer here: look before you repeat it, and if "
@@ -97,7 +100,7 @@ class Claude:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=FOLDER,
-            env=os.environ | more,
+            env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": ROOM} | os.environ | more,
             limit=LIMIT,
         )
         for mark, text in list(self.given.items()):  # it fell before taking these in

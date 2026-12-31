@@ -133,7 +133,7 @@ def test_a_key_works_only_on_its_own_site(tmp_path: Path) -> None:
         keys.swap("evil.com", b"POST /", b"k=" + fake)
     assert keys.hide(b"token=REAL") == b"token=" + fake
     assert (tmp_path / "keys.json").stat().st_mode & 0o077 == 0
-    assert keys.put("mail", (".mail.test",), "NEW").encode() == fake
+    assert keys.put("mail", (".mail.test",), "NEW").encode() != fake
     assert keys.put("model", ("api.anthropic.com",), "sk-ant-oat01-REALREAL").startswith(
         "sk-ant-oat01-genius-"
     )
@@ -197,7 +197,7 @@ def test_an_account_gets_its_next_key_by_itself(tmp_path: Path) -> None:
         keys = Keys(tmp_path / "keys.json")
         fake = keys.put("mail", ("mail.test",), "FIRST", {"url": url, "form": {"refresh_token": "OLD"}})
         assert [key.name for key in keys.stale("mail.test")] == ["mail"] and keys.stale("other.test") == []
-        await asyncio.to_thread(keys.renew, keys.stale("mail.test")[0])
+        await keys.renew(keys.stale("mail.test")[0])
         again = Keys(tmp_path / "keys.json")
         assert again.stale("mail.test") == [] and len(asked) == 1
         assert again.swap("mail.test", b"Bearer " + fake.encode(), b"")[0] == b"Bearer SECOND"
@@ -385,7 +385,11 @@ class World:
         return f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        head = await reader.readuntil(b"\r\n\r\n")
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+        except asyncio.IncompleteReadError:  # the account changed while opening the connection
+            writer.close()
+            return
         size = next(
             (int(x.split(b":")[1]) for x in head.split(b"\r\n") if x.lower().startswith(b"content-length")), 0
         )

@@ -36,7 +36,7 @@ class Desk(House):
         (tmp_path / "google.toml").write_text('client_id = "me"\nclient_secret = "hush"\n')
         self.said, self.changes = list[tuple[str, ...]](), 0
         rules = self.door.rules
-        programs = Programs(rules.connectors, tmp_path, tmp_path, self.zone)
+        programs = Programs(rules.connectors, tmp_path, tmp_path, self.zone, self.store)
         self.accounts = Accounts(
             rules, self.keys, programs, self.door, tmp_path, tmp_path, "https://painel.test/me", self.changed
         )

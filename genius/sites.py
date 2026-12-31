@@ -118,7 +118,7 @@ class Sites:
         (self.folder / f"{site}.login").write_text(about, encoding="utf-8")
 
     def leave(self, site: str) -> None:
-        self.keys.drop(f"site {site} ")
+        self.keys.drop(f"site {site}")
         for kind in ("json", "login"):
             (self.folder / f"{site}.{kind}").unlink(missing_ok=True)
 

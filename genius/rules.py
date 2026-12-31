@@ -303,6 +303,23 @@ def value(sent: bytes, data: bytes) -> Any:
     return json.loads("".join(str(block.get("text", "")) for block in result["content"]))
 
 
+def read_only(sent: bytes, data: bytes) -> set[str] | None:
+    """Tools advertised as read-only in one valid answer. An empty list is a valid answer too."""
+    asked = parsed(sent) or {}
+    reply = spoken(data, asked.get("id")) or {}
+    result = reply.get("result")
+    if "error" in reply or not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+        return None
+    looks: set[str] = set()
+    for tool in result["tools"]:
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+            return None
+        hint = tool.get("annotations")
+        if isinstance(hint, dict) and hint.get("readOnlyHint") is True:
+            looks.add(tool["name"])
+    return looks
+
+
 class Rules:
     def __init__(self, connectors: list[Connector]) -> None:
         self.connectors = connectors
@@ -394,22 +411,6 @@ class Rules:
         facts = "\n".join(part for part in (facts, also) if part)
         now = replace(verdict, act=act, title=title, facts=facts, text=text, seen=seen, same=same)
         return replace(now, also=also, warn=warn, names=names)
-
-    def learn(self, connector: Connector, sent: bytes, data: bytes) -> list[str]:
-        """An account says of each of its tools whether it only looks. Those are free, and so is the one that
-        appears tomorrow."""
-        asked = parsed(sent) or {}
-        result = (spoken(data, asked.get("id")) or {}).get("result")
-        tools = result.get("tools") if isinstance(result, dict) else None
-        if not isinstance(tools, list):
-            return []
-        known = self.looks.setdefault(connector.name, set())
-        if not (asked.get("params") or {}).get("cursor"):  # the first page, so the list begins again
-            known.clear()
-        for tool in tools:
-            if isinstance(tool, dict) and (tool.get("annotations") or {}).get("readOnlyHint") is True:
-                known.add(str(tool.get("name")))
-        return sorted(known)
 
     def outcome(
         self,

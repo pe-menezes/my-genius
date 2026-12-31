@@ -28,8 +28,21 @@ from urllib.parse import urlsplit
 
 from genius.ca import Authority
 from genius.http import HEAD, Refused, answer, bare, fields, read_body, read_head, without
-from genius.keys import Keys, Leak
-from genius.rules import LOOKS, Connector, Outcome, Read, Rules, Verdict, addresses, on, plain, value
+from genius.keys import Key, Keys, Leak
+from genius.rules import (
+    LOOKS,
+    Connector,
+    Outcome,
+    Read,
+    Rules,
+    Verdict,
+    addresses,
+    on,
+    parsed,
+    plain,
+    read_only,
+    value,
+)
 from genius.sites import Sites
 from genius.store import Store
 from genius.wall import copy, opening
@@ -40,6 +53,7 @@ SIZED = {b"content-length", b"transfer-encoding"}
 SLOW, DIAL, GLANCE = 300, 8, 20  # seconds: a whole answer, one connection, a look at an account for a card
 HOUR, DAY, FELL = 3600, 24 * 3600, "this service fell"
 GATHER = 1.5  # seconds with no other like it, and a card for many of them is complete
+RELINKED = "the account changed. Check the new account before asking again"
 MCP = "2026-07-28"
 SPEAKS = {
     "io.modelcontextprotocol/protocolVersion": MCP,
@@ -126,6 +140,9 @@ class Door:
         self.authority, self.keys, self.rules, self.sites, self.store = authority, keys, rules, sites, store
         self.show, self.mark, self.told, self.zone = show, mark, told, zone
         self.reroute = reroute or {}  # tests only: host -> http://address
+        for connector in rules.connectors:
+            if not connector.program:
+                store.bind(connector.name, keys.link(connector.name), initial=True)
         self.rules.looks = {
             c.name: set(json.loads(store.fact(f"looks {c.name}") or "[]")) for c in rules.connectors
         }
@@ -134,6 +151,28 @@ class Door:
         self._filling: dict[str, tuple[int, str, list[Asked], list[str]]] = {}  # the cards still being filled
         self._warned: set[str] = set()
         self._renewing = asyncio.Lock()
+
+    def changed(self, name: str, looks: set[str]) -> None:
+        """A sign-in or a removal, never a routine refresh."""
+        self.store.bind(name, self.keys.link(name))
+        self._learn(name, looks)
+        self._warned.clear()
+        self._retire()
+
+    def _current(self, asked: Asked) -> bool:
+        if "account" in asked:
+            return self.keys.link(asked["account"]) == asked.get("link")
+        if "seen" in asked:  # a card from before sign-ins were recorded
+            return not any(on(asked["host"], c.hosts) for c in self.rules.connectors)
+        return True
+
+    def _retire(self) -> None:
+        for row in self.store.waiting():
+            if all(self._current(item) for item in json.loads(row["request"])):
+                continue
+            if self.store.settle(row["id"], "changed"):
+                self._go(self.mark(self.store.ask_row(row["id"])))
+                self.store.let_go(row["id"])
 
     async def serve(self, path: Path) -> asyncio.Server:
         return await opening(path, self._client, HEAD)
@@ -187,6 +226,9 @@ class Door:
         verdict = self.rules.judge(host, method, path, body)
         asked: Asked = {"scheme": scheme, "host": host, "port": port, "head": head.decode("latin1")}
         asked["body"] = verdict.body.decode("latin1")
+        if verdict.connector:
+            name = verdict.connector.name
+            asked |= {"account": name, "link": self.keys.link(name)}
         if verdict.call is not None:
             asked["tool"] = verdict.tool
         site = "" if verdict.connector else self.sites.knows(host)
@@ -196,6 +238,8 @@ class Door:
             verdict = await self._look(verdict)
         elif site or self.sites.about_them(host, given, body):
             verdict = await self.sites.look(verdict, host, method, path, given)
+        if not self._current(asked):
+            raise Refused(409, RELINKED)
         if verdict.act == "deny":
             self.store.log(host, *self._named(asked), "denied", None, [])
             writer.write(word(verdict.call, f"Not allowed: {verdict.title}. {verdict.facts}".strip()))
@@ -218,7 +262,13 @@ class Door:
             writer.write(raw)
         elif verdict.connector and verdict.tool == "tools/list":
             answer = await self._fetch(asked, "looked")
-            self._learn(verdict.connector, body, answer.data)
+            looks = read_only(body, answer.data)
+            if answer.status == 200 and looks is not None:
+                params = (parsed(body) or {}).get("params")
+                name = verdict.connector.name
+                if isinstance(params, dict) and params.get("cursor"):
+                    looks.update(self.rules.looks.get(name, set()))
+                self._learn(name, looks)
             writer.write(answer.raw)
         elif site and not given.keys() & {b"upgrade"} and b"event-stream" not in given.get(b"accept", b""):
             try:
@@ -226,7 +276,7 @@ class Door:
             except (OSError, ValueError, asyncio.IncompleteReadError) as error:
                 raise Refused(502, f"{host} did not answer whole ({type(error).__name__})") from None
         else:
-            await self._send(scheme, host, port, head, body, reader, writer, given, site)
+            await self._send(asked, head, body, reader, writer, given)
 
     async def _look(self, verdict: Verdict) -> Verdict:
         if verdict.connector is None:
@@ -243,8 +293,11 @@ class Door:
 
     def ask(self, connector: Connector) -> Read:
         """How the code of a connector looks at its own account, with its own key. Never for the computer."""
+        link = self.keys.link(connector.name)
 
         async def read(tool: str, given: dict[str, Any]) -> Any:
+            if self.keys.link(connector.name) != link:
+                raise OSError(RELINKED)
             method, _, address = tool.partition(" ")
             if address:  # one of its addresses, and not one of its tools
                 return await self._glance(connector, method, address, given)
@@ -255,9 +308,16 @@ class Door:
         return read
 
     async def _glance(
-        self, connector: Connector, method: str, address: str, sent: dict[str, Any], tool: str = ""
+        self,
+        connector: Connector,
+        method: str,
+        address: str,
+        sent: dict[str, Any],
+        tool: str = "",
+        *,
+        trial: Key | None = None,
     ) -> Any:
-        key, url, mcp = self.keys.named(connector.name), urlsplit(address), address == connector.mcp
+        key, url, mcp = trial or self.keys.named(connector.name), urlsplit(address), address == connector.mcp
         if key is None:
             raise OSError("the account is not linked")
         path = (url.path or "/") + "?" * bool(url.query) + url.query
@@ -269,35 +329,38 @@ class Door:
         body = json.dumps(sent) if sent else ""
         asked: Asked = {"scheme": "https", "host": url.netloc, "port": 443, "body": body}
         asked |= {"head": "\r\n".join(lines) + "\r\n\r\n"} | ({"tool": tool} if tool else {})
+        if not trial:
+            asked |= {"account": connector.name, "link": self.keys.link(connector.name)}
         try:
             async with asyncio.timeout(GLANCE):
-                answer = await self._fetch(asked, "looked")
+                answer = await self._fetch(asked, "looked", trial=trial)
         except Refused as no:
             raise OSError(no.text) from None
+        if trial and answer.status != 200:
+            raise OSError(f"it answered {answer.status}")
         if tool or not mcp:
             if answer.means.how != "done":
                 raise OSError(answer.means.text[:300])
             return value(body.encode(), answer.data)
-        if answer.status != 200:
-            raise OSError(f"it answered {answer.status}")
-        self._learn(connector, body.encode(), answer.data)
-        return None
+        return read_only(body.encode(), answer.data)
 
-    def _learn(self, connector: Connector, sent: bytes, data: bytes) -> None:
-        if looks := self.rules.learn(connector, sent, data):
-            self.store.fact(f"looks {connector.name}", json.dumps(looks))
+    def _learn(self, name: str, looks: set[str]) -> None:
+        self.rules.looks[name] = looks
+        self.store.fact(f"looks {name}", json.dumps(sorted(looks)))
 
-    async def knock(self, connector: Connector) -> str:
-        """Whether an account opens with the key that we have. If not, what it answered."""
-        try:
-            if connector.mcp:
-                ask = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": SPEAKS}}
-                await self._glance(connector, "POST", connector.mcp, ask)
-            elif connector.link.get("try"):
-                await self.ask(connector)(connector.link["try"], {})
-        except (OSError, ValueError, KeyError) as error:
-            return str(error) or type(error).__name__
-        return ""
+    async def knock(self, connector: Connector, key: Key) -> set[str]:
+        """Try the candidate alone. Neither the key nor its permissions are live yet."""
+        if connector.mcp:
+            ask = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": SPEAKS}}
+            looks = await self._glance(connector, "POST", connector.mcp, ask, trial=key)
+            if isinstance(looks, set):
+                return looks
+        elif probe := connector.link.get("try"):
+            method, address = probe.split(" ", 1)
+            result = await self._glance(connector, method, address, {}, trial=key)
+            if isinstance(result, dict) and result:
+                return set()
+        raise ValueError("the account did not open")
 
     # What waits for the person
     def hold_own(self, verdict: Verdict, change: dict[str, Any]) -> int:
@@ -307,7 +370,7 @@ class Door:
 
     def _hold(self, verdict: Verdict, asked: Asked, together: bool = False) -> int:
         item = asked | {"facts": verdict.facts, "seen": verdict.seen, "names": verdict.names}
-        group = verdict.tool if together else ""
+        group = f"{asked['account']} {asked['link']} {verdict.tool}" if together else ""
         if group in self._filling:
             ask_id, title, items, sames = self._filling[group]
             items.append(item)
@@ -346,6 +409,8 @@ class Door:
             many = len(self._filling[group][2])
             await asyncio.sleep(GATHER)
         self._filling.pop(group, None)
+        if self.store.ask_row(ask_id)["state"] != "waiting":
+            return
         try:
             self.store.shown(ask_id, await self.show(self.store.ask_row(ask_id)))
         except (OSError, ValueError) as error:
@@ -385,6 +450,7 @@ class Door:
 
     async def recover(self) -> None:
         """What a fall of this process cut in the middle."""
+        self._retire()
         for row in self.store.cut():
             await self._end(row["id"], "doubt" if row["state"] == "yes" else "unseen", FELL)
 
@@ -405,6 +471,8 @@ class Door:
         if "own" in asked:
             assert self.own
             return "done", await self.own(asked["own"])
+        if not self._current(asked):
+            return "failed", RELINKED
         try:
             if asked["seen"]:
                 method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
@@ -458,12 +526,12 @@ class Door:
             answer = await self._fetch(again, "answered its question", card)
         return answer
 
-    async def _fetch(self, asked: Asked, what: str, card: str = "") -> Answer:
+    async def _fetch(self, asked: Asked, what: str, card: str = "", *, trial: Key | None = None) -> Answer:
         """One request and its whole answer. Refused means that it never left."""
         head, body, host = asked["head"].encode("latin1"), asked["body"].encode("latin1"), asked["host"]
         method, path, _ = asked["head"].split("\r\n", 1)[0].split(" ", 2)
         head = b"\r\n".join([*without(head, {b"accept-encoding"}), b"Accept-Encoding: identity"])
-        up, out, used = await self._open(asked["scheme"], host, asked["port"], head, body, False)
+        up, out, used = await self._open(asked, head, body, False, trial)
         data, site = b"", asked.get("site", "")
         try:
             async with asyncio.timeout(SLOW):
@@ -479,6 +547,8 @@ class Door:
         finally:
             out.close()
         self.store.log(host, *self._named(asked), what, status, used)
+        if not self._current(asked):  # already sent, so it is too late to say that nothing happened
+            raise ConnectionError(RELINKED)
         if b"gzip" in got.get(b"content-encoding", b""):  # nobody asked for it
             data, top = gzip.decompress(data), b"\r\n".join([*without(top, {b"content-encoding"}), b"", b""])
         if site:
@@ -515,20 +585,23 @@ class Door:
         raise last
 
     async def _open(
-        self, scheme: str, host: str, port: int, head: bytes, body: bytes, upgrade: bool
+        self, asked: Asked, head: bytes, body: bytes, upgrade: bool, trial: Key | None = None
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, list[str]]:
-        if self.keys.stale(host):
+        host = asked["host"]
+        if not trial and self.keys.stale(host):
             async with self._renewing:
                 for key in self.keys.stale(host):
                     try:
-                        await asyncio.to_thread(self.keys.renew, key)
+                        await self.keys.renew(key)
                     except (OSError, ValueError, KeyError) as error:
-                        self.store.log(host, "", "", f"{key.name} not renewed, {error}", None, [])
+                        self.store.log(
+                            host, "", "", f"{key.name} not renewed, {type(error).__name__}", None, []
+                        )
                         raise Refused(
                             502, f"the account {key.name} wants the person to sign in again"
                         ) from None
         try:
-            head, body, used = self.keys.swap(host, head, body)
+            head, body, used = self.keys.swap(host, head, body, trial)
         except Leak as leak:
             self.store.log(host, "", "", f"stopped, the fake key of {leak} went elsewhere", None, [])
             raise Refused(403, "that key does not belong to this site") from None
@@ -537,33 +610,36 @@ class Door:
             lines.append(b"Content-Length: %d" % len(body))
         lines.append(b"Connection: Upgrade" if upgrade else b"Connection: close")
         try:
-            reader, writer = await self._dial(scheme, host, port)
+            reader, writer = await self._dial(asked["scheme"], host, asked["port"])
         except (OSError, ssl.SSLError) as error:
             self.store.log(host, "", "", f"unreachable, {type(error).__name__}", None, [])
             raise Refused(502, f"could not reach {host}") from None
+        if not self._current(asked):  # no await between this check and the write
+            writer.close()
+            raise Refused(409, RELINKED)
         writer.write(b"\r\n".join(lines) + b"\r\n\r\n" + body)
         await writer.drain()
         return reader, writer, used
 
     async def _send(
         self,
-        scheme: str,
-        host: str,
-        port: int,
+        asked: Asked,
         head: bytes,
         body: bytes,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         given: dict[bytes, bytes],
-        site: str,
     ) -> None:
+        host, site = asked["host"], asked.get("site", "")
         method, path, _ = head.split(b"\r\n", 1)[0].decode("latin1").split(" ", 2)
         upgrade = given.get(b"upgrade", b"").lower() == b"websocket"
-        up, out, used = await self._open(scheme, host, port, head, body, upgrade)
+        up, out, used = await self._open(asked, head, body, upgrade)
         try:
             top = await read_head(up)
             if top is None:
                 raise Refused(502, f"{host} closed without an answer")
+            if not self._current(asked):
+                raise ConnectionError(RELINKED)
             status = int(top.split(b" ", 2)[1])
             self.store.log(host, method, path, "passed", status, used)
             keep = without(self.sites.jar(site, host, top) if site else top, {b"connection", b"alt-svc"})

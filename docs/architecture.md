@@ -152,8 +152,15 @@ about any account. Take the folder away and the account is gone, with all that c
 - **The habits of an account are its connector's.** Which arguments say who gets it (`who`), how Gmail takes a
   yes when it asks again (`tools.confirm`), that Calendar calls a new guest "Added" in its question
   (`tools.places`), and that Gmail rewrites the links of a plain text, so the same words go as HTML (`tools.html`).
-- **An account that signs in** keeps in the service what renews its key. The door asks for the next one a
-  little before the old one ends, and the computer goes on with the same fake.
+- **One sign-in, one fake key.** A pasted key or a new sign-in is tried on its own before it replaces a
+  working one. The door can renew the real key while keeping the same fake. A late renewal cannot replace
+  a different sign-in or undo a removal. Even signing in to the same account again starts a new link.
+  Cards carry a fingerprint of that link. The door checks it again at the last write, including each item
+  on a shared card. If the link changes after a write, the outcome may be unknown.
+- **Reading belongs to the same link.** When it changes, the permissions learned from the account, its
+  reading position and reminders to catch up start over. The next reminder has a new number. On startup
+  the door compares the link in SQLite with the keys on disk, in case the process stopped between writes.
+  On first upgrade an existing link keeps its reading position. Personal notes are independent of the link.
 - **Accounts with a plain API** (GitHub) are ruled by address. Cloning, branches and pull requests in what is
   theirs are free. The main branch, tags, a merge and what is of others wait. A merge has to say which version it
   is, so GitHub itself refuses one that is newer than what they saw.

@@ -48,6 +48,7 @@ async def look(connector: Connector, door: Door, copy: str = "") -> tuple[list[s
     """What is new since the last look, one line each, and what to keep of this one, together with them. The
     first look only finds out where it begins. What fails in one account stays in it."""
     store, name, now = door.store, connector.name, time.time()
+    link = store.fact(f"link {name}")
     seen = store.fact(f"looked {name}")
     words = connector.words | {"here": door.zone(), "copy": copy}
     words["looked"] = told(float(seen), door.zone()) if seen else ""
@@ -57,6 +58,8 @@ async def look(connector: Connector, door: Door, copy: str = "") -> tuple[list[s
                 door.ask(connector), store.fact(f"news {name}") or "", words
             )
     except Exception as error:
+        if link != store.fact(f"link {name}"):
+            return [], {}
         LOG.warning("%s: %s", name, type(error).__name__)
         if isinstance(error, OSError | sqlite3.Error):  # where it stopped stays, and it looks again
             if now - float(store.fact(f"down {name}") or 0) <= AGAIN:
@@ -64,6 +67,8 @@ async def look(connector: Connector, door: Door, copy: str = "") -> tuple[list[s
             facts = {f"down {name}": str(now), f"why {name}": str(error)[:200]}
             return [DOWN.format(name=name, why=error)], facts
         return [], {} if isinstance(error, Refused) else {f"news {name}": ""}  # it may be the mark
+    if link != store.fact(f"link {name}"):  # a look already on its way when they changed accounts
+        return [], {}
     lines, facts = list(lines), {f"looked {name}": str(now), f"news {name}": mark, f"down {name}": "0"}
     if getattr(connector.code, "READS", False):
         lines, owed = unread(store.fact(f"owed {name}") or "{}", "".join(lines), now)
@@ -118,7 +123,6 @@ async def run(door: Door, programs: Programs, wake: Callable[..., Awaitable[None
                 continue
             key = programs.linked(connector) if connector.program else door.keys.named(connector.name)
             if not (hasattr(connector.code, "news") and key):
-                read(door.store, connector.name)  # it left, and nothing of it waits
                 continue
             lines, facts = await look(connector, door, str(programs.copy(connector)))
             if lines:

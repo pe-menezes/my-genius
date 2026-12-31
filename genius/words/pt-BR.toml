@@ -34,6 +34,7 @@ was_asked = "Você disse sim, e a conta quer confirmar mais uma coisa com você.
 was_doubt = "Você disse sim. Falta confirmar se deu certo."
 was_no = "Você disse não."
 was_withdrawn = "Este pedido foi retirado, e não foi feito."
+was_changed = "A conta mudou e este pedido perdeu a validade."
 was_expired = "Passou de um dia, e não foi feito."
 was_unseen = "Este pedido não chegou inteiro até você, e não foi feito."
 was_unknown = "Este pedido não vale mais."

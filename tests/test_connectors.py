@@ -68,7 +68,9 @@ class Home(House):
         super().__init__(tmp_path, Rules.load(ROOT / "connectors"))
         self.world: Account = Account()
         for connector in self.door.rules.connectors:
-            self.keys.put(connector.name, connector.hosts, "REAL")
+            if not connector.program:
+                self.keys.put(connector.name, connector.hosts, "REAL")
+                self.door.changed(connector.name, set())
 
     async def open(self) -> None:
         await super().open()

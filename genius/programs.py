@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import secrets
 import shutil
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -19,6 +20,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from genius.rules import Connector
+from genius.store import Store
 
 LOG = logging.getLogger("programs")
 AGAIN, LEAVE = 30, 10  # seconds between two looks at each program, and that it has to close by itself
@@ -30,12 +32,14 @@ LEFT = (
 
 class Programs:
     def __init__(
-        self, connectors: list[Connector], data: Path, shared: Path, zone: Callable[[], str]
+        self, connectors: list[Connector], data: Path, shared: Path, zone: Callable[[], str], store: Store
     ) -> None:
         self.connectors = [c for c in connectors if c.program]
         self.data, self.shared, self.zone = data, shared, zone
+        self.store = store
         self._kept: dict[str, asyncio.subprocess.Process] = {}  # the one of each that stays open
         self._turn: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._copying: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._known: dict[str, bool] = {}
         for connector in self.connectors:
             self.home(connector).mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -48,17 +52,23 @@ class Programs:
     def copy(self, connector: Connector) -> Path:
         return self.shared / "accounts" / connector.name
 
-    def forget(self, connector: Connector) -> None:
+    async def forget(self, connector: Connector) -> None:
         """What the computer reads goes first. What tells that they took it off stays until the end, so that a
         fall in the middle is finished after."""
-        for folder in (self.copy(connector), self.home(connector)):
-            shutil.rmtree(folder, ignore_errors=True)
-            folder.mkdir(mode=0o700 if folder == self.home(connector) else 0o755, parents=True)
+        async with self._copying[connector.name]:
+            self.store.bind(connector.name, secrets.token_hex(16))
+            self._known.pop(connector.name, None)
+            for folder in (self.copy(connector), self.home(connector)):
+                shutil.rmtree(folder, ignore_errors=True)
+                folder.mkdir(mode=0o700 if folder == self.home(connector) else 0o755, parents=True)
 
-    def linked(self, connector: Connector) -> bool:
+    def linked(self, connector: Connector, *, certain: bool = False) -> bool:
         """As it was the last time, while its files cannot be read."""
-        with suppress(Exception):
+        try:
             self._known[connector.name] = bool(connector.code.linked(self.home(connector)))
+        except Exception as error:
+            if certain:
+                raise OSError("could not check the account") from error
         return self._known.get(connector.name, False)
 
     def left(self, connector: Connector) -> bool:
@@ -97,6 +107,8 @@ class Programs:
             async with asyncio.timeout(wait):
                 while run.returncode is None and not self.linked(connector):
                     await asyncio.sleep(0.2)
+            if not self.linked(connector):
+                return
             now = datetime.now(ZoneInfo(self.zone()))  # what is from before this is not news
             (self.copy(connector) / "linked").write_text(f"{now:%Y-%m-%d %H:%M:%S}\n")
             joined()
@@ -148,7 +160,11 @@ class Programs:
         for connector in self.connectors:
             if name in [tool["name"] for tool in getattr(connector.code, "TOOLS", ())]:
                 run = lambda *words, wait=60: self.command(connector, *words, wait=wait)  # noqa: E731, B023
-                return str(await connector.code.call(name, given, run, self.copy(connector)))
+                link = self.store.fact(f"link {connector.name}")
+                async with self._copying[connector.name]:
+                    if link != self.store.fact(f"link {connector.name}") or not self.linked(connector):
+                        return "The account is no longer linked."
+                    return str(await connector.code.call(name, given, run, self.copy(connector)))
         return None
 
     async def run(
@@ -164,20 +180,28 @@ class Programs:
                     async with self.alone(connector):
                         if (self.copy(connector) / "linked").exists():
                             await tell(LEFT.format(title=connector.title))
-                        self.forget(connector)
+                        await self.forget(connector)
                 if (linked := self.linked(connector)) != known[name]:
                     known[name] = linked
                     await changed()
                 if linked and not self._turn[name].locked():
                     async with self._turn[name]:
-                        await self._keep(connector)
-                if linked:
-                    home, copy = self.home(connector), self.copy(connector)
-                    try:
-                        await asyncio.to_thread(connector.code.share, home, copy, self.zone())
-                    except Exception as error:  # a copy that fails now is made in a minute
-                        LOG.warning("%s: %s", connector.name, type(error).__name__)
+                        if self.linked(connector):
+                            await self._keep(connector)
+                if linked:  # even while the program still brings the old messages
+                    await self._share(connector)
             await asyncio.sleep(AGAIN)
+
+    async def _share(self, connector: Connector) -> None:
+        async with self._copying[connector.name]:
+            if not self.linked(connector):
+                return
+            try:
+                await asyncio.to_thread(
+                    connector.code.share, self.home(connector), self.copy(connector), self.zone()
+                )
+            except Exception as error:  # a copy that fails now is made in a minute
+                LOG.warning("%s: %s", connector.name, type(error).__name__)
 
     async def _keep(self, connector: Connector) -> None:
         kept = self._kept.get(connector.name)

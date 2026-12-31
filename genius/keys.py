@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -11,7 +14,7 @@ import string
 import sys
 import time
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urlencode
@@ -37,6 +40,31 @@ class Key:
     real: str
     renew: dict[str, Any] = field(default_factory=dict)  # an account that signs in: {url, form}
     until: float = 0
+
+
+async def exchange(url: str, form: dict[str, str]) -> tuple[str, str, float]:
+    """Only the HTTP request runs in a thread. It cannot put back an account that has left."""
+
+    def ask() -> Any:
+        with urllib.request.urlopen(url, urlencode(form).encode(), timeout=20) as reply:
+            return json.load(reply)
+
+    got = await asyncio.to_thread(ask)
+    if not isinstance(got, dict):
+        raise ValueError("the account gave no key")
+    real, refresh = got.get("access_token"), got.get("refresh_token") or form.get("refresh_token")
+    if (
+        not isinstance(real, str)
+        or not real
+        or not real.isprintable()
+        or not isinstance(refresh, str)
+        or not refresh
+    ):
+        raise ValueError("the account gave no key")
+    life = float(str(got.get("expires_in", 3600)))
+    if not math.isfinite(life) or life <= 0:
+        raise ValueError("the account gave no time to use its key")
+    return real, refresh, time.time() + life
 
 
 def like(name: str, real: str) -> str:
@@ -80,6 +108,11 @@ class Keys:
     def named(self, name: str) -> Key | None:
         return next((k for k in self.all if k.name == name), None)
 
+    def link(self, name: str) -> str:
+        """The fake lasts for one sign-in, even when the account renews its real key."""
+        key = self.named(name)
+        return hashlib.sha256(key.fake.encode()).hexdigest() if key else ""
+
     def put(
         self,
         name: str,
@@ -88,47 +121,49 @@ class Keys:
         renew: dict[str, Any] | None = None,
         until: float = 0,
     ) -> str:
-        """Keep a key and answer its fake. A new value for the same name keeps the same fake."""
+        """The model and a browser's cookies can rotate while a program is holding the fake."""
         old = self.named(name)
-        same = old and (old.real == real or not name.endswith(" password"))
-        fake = old.fake if old and same else like(name, real)
-        new = Key(name, hosts, fake, real, renew or {}, until)
-        self.all = [k for k in self.all if k.name != name] + [new]
-        self._save()
+        rotates = name == "model" or (name.startswith("site ") and not name.endswith(" password"))
+        fake = old.fake if old and (rotates or old.real == real) else like(name, real)
+        self.install(Key(name, hosts, fake, real, renew or {}, until))
         return fake
 
-    def drop(self, begins: str) -> None:
-        self.all = [k for k in self.all if not k.name.startswith(begins)]
-        self._save()
+    def install(self, key: Key) -> None:
+        self._save([k for k in self.all if k.name != key.name] + [key])
 
-    def _save(self) -> None:
+    def drop(self, name: str) -> None:
+        self._save([k for k in self.all if k.name != name and not k.name.startswith(name + " ")])
+
+    def _save(self, keys: list[Key]) -> None:
         part = self.path.with_suffix(".part")
         handle = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(handle, "w", encoding="utf-8") as file:
-            json.dump([vars(k) | {"hosts": list(k.hosts)} for k in self.all], file)
+            json.dump([vars(k) | {"hosts": list(k.hosts)} for k in keys], file)
         part.replace(self.path)
+        self.all = keys
 
     def stale(self, host: str) -> list[Key]:
         """The keys of this site that end in a moment and know how to get the next one."""
         soon = time.time() + 120
         return [k for k in self.all if k.renew and k.until < soon and on(host, k.hosts)]
 
-    def renew(self, key: Key) -> None:
+    async def renew(self, key: Key) -> None:
         """Ask the account for its next key. The computer notices nothing, the fake is the same."""
-        form = urlencode(key.renew["form"]).encode()
-        with urllib.request.urlopen(key.renew["url"], form, timeout=20) as reply:
-            got = json.load(reply)
-        rotated = {"refresh_token": got["refresh_token"]} if got.get("refresh_token") else {}
-        renew = key.renew | {"form": key.renew["form"] | rotated}
-        self.put(key.name, key.hosts, got["access_token"], renew, time.time() + got.get("expires_in", 3600))
+        real, refresh, until = await exchange(key.renew["url"], key.renew["form"])
+        if self.named(key.name) is not key:
+            raise OSError("the account changed while renewing")
+        renew = key.renew | {"form": key.renew["form"] | {"refresh_token": refresh}}
+        self.install(replace(key, real=real, renew=renew, until=until))
 
-    def swap(self, host: str, head: bytes, body: bytes) -> tuple[bytes, bytes, list[str]]:
+    def swap(
+        self, host: str, head: bytes, body: bytes, trial: Key | None = None
+    ) -> tuple[bytes, bytes, list[str]]:
         """Put the real keys in a request to their own site. Anywhere else, the request stops."""
         used: list[str] = []
-        if (model := self.named("model")) and on(host, model.hosts):
+        if not trial and (model := self.named("model")) and on(host, model.hosts):
             swapped = head.replace(model.fake.encode(), model.real.encode())
             return swapped, self.unsaid(body), ["model"] if swapped != head else []
-        for key in self.all:
+        for key in [trial] if trial else self.all:
             fake, real = key.fake.encode(), key.real.encode()
 
             def basic(found: re.Match[bytes], fake: bytes = fake, real: bytes = real) -> bytes:

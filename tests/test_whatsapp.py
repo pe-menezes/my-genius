@@ -24,6 +24,7 @@ from genius.accounts import Accounts
 from genius.keys import Keys
 from genius.programs import Programs
 from genius.rules import Rules
+from genius.store import Store
 from tests.test_connectors import Home, at_home
 
 ROOT = Path(__file__).parent.parent
@@ -136,7 +137,10 @@ async def nobody(text: str) -> None:
 def programs(tmp_path: Path) -> Programs:
     (tmp_path / "shared").mkdir(exist_ok=True)
     rules = Rules.load(ROOT / "connectors")
-    return Programs(rules.connectors, tmp_path / "data", tmp_path / "shared", lambda: "America/Sao_Paulo")
+    store = Store(tmp_path / "db")
+    return Programs(
+        rules.connectors, tmp_path / "data", tmp_path / "shared", lambda: "America/Sao_Paulo", store
+    )
 
 
 def test_the_computer_reads_the_messages_and_not_what_opens_the_account(
@@ -415,6 +419,8 @@ def test_taken_off_while_it_was_away_it_is_over_as_soon_as_it_is_back(linking: L
 
 def test_another_phone_right_after_begins_with_nothing_of_the_one_before(linking: Linking) -> None:
     copy = linking.ours.copy(linking.whatsapp)
+    store = linking.ours.store
+    store.keep({"news whatsapp": "24", "owed whatsapp": '{"n":5, "since":"yesterday"}'})
     joined(linking.home)
     wrote(linking.home, "da conta de antes")
     linking.whatsapp.code.share(linking.home, copy, "America/Sao_Paulo")
@@ -430,6 +436,8 @@ def test_another_phone_right_after_begins_with_nothing_of_the_one_before(linking
     asyncio.run(life())
     linking.whatsapp.code.share(linking.home, copy, "America/Sao_Paulo")
     assert said(copy) == ["antiga"] * 3 and not (copy / "files").exists()
+    assert not store.fact("news whatsapp")
+    assert json.loads(store.fact("owed whatsapp") or "{}") == {"n": 5}
 
 
 def test_a_fall_in_the_middle_of_it_is_finished_after(
@@ -449,7 +457,7 @@ def test_a_fall_in_the_middle_of_it_is_finished_after(
     with monkeypatch.context() as cut:
         cut.setattr("genius.programs.shutil.rmtree", falls)
         with pytest.raises(RuntimeError, match="power"):
-            linking.ours.forget(linking.whatsapp)
+            asyncio.run(linking.ours.forget(linking.whatsapp))
 
     async def life() -> None:
         await linking.until(lambda: linking.here() == [])
@@ -582,3 +590,33 @@ def test_a_base_that_is_busy_stops_nothing_else(tmp_path: Path, account: Path) -
 
     (tmp_path / "home").mkdir()
     at_home(tmp_path / "home", life)
+
+
+def test_pairing_cannot_erase_a_session_that_is_busy(linking: Linking) -> None:
+    joined(linking.home)
+    base = linking.home / "session.db"
+
+    async def life() -> None:
+        linking.accounts.pair("whatsapp", "5511888888888")
+        await linking.until(lambda: not linking.accounts.pairing)
+        assert not linking.calls()
+
+    with closing(sqlite3.connect(base, isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        asyncio.run(life())
+    assert linking.ours.linked(linking.whatsapp)
+
+
+def test_a_failed_first_copy_is_not_offered_to_readers(tmp_path: Path, account: Path) -> None:
+    ours = programs(tmp_path)
+    whatsapp = ours.connectors[0]
+    copy = ours.copy(whatsapp)
+    with sqlite3.connect(account / "wacli.db") as db:
+        db.execute("ALTER TABLE chats RENAME TO unavailable")
+        with pytest.raises(sqlite3.OperationalError):
+            whatsapp.code.share(account, copy, "UTC")
+        assert not (copy / "messages.db").exists()
+        db.execute("ALTER TABLE unavailable RENAME TO chats")
+    wrote(account, "ready")
+    whatsapp.code.share(account, copy, "UTC")
+    assert said(copy) == ["ready"]

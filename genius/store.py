@@ -198,6 +198,21 @@ class Store:
         for name, value in facts.items():
             self.fact(name, value)
 
+    def bind(self, name: str, link: str, *, initial: bool = False) -> None:
+        """Cursors and permissions belong to a sign-in. On the first upgrade adopt the existing ones."""
+        before = self.fact(f"link {name}")
+        if before == link:
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.fact(f"link {name}", link)
+            if initial and before is None and link:
+                return
+            gone = ("news", "looked", "down", "why", "looks")
+            self.db.executemany("DELETE FROM facts WHERE name=?", [(f"{part} {name}",) for part in gone])
+            if owed := self.fact(f"owed {name}"):  # a late acknowledgement must not match the next one
+                self.fact(f"owed {name}", json.dumps({"n": json.loads(owed).get("n", 0)}))
+
     def fact(self, name: str, value: str | None = None) -> str | None:
         if value is not None:
             self.db.execute("INSERT OR REPLACE INTO facts VALUES(?,?)", (name, value))

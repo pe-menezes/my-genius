@@ -107,8 +107,13 @@ def share(home: Path, copy: Path, zone: str) -> None:
     for old in (copy / "files").glob("*"):
         if time() - old.stat().st_mtime > KEPT:
             shutil.rmtree(old, ignore_errors=True)
+    base = copy / "messages.db"
+    # Nobody should see the first copy before it has its tables and its first messages.
+    writing = base if base.exists() else copy / "messages.part"
+    if writing != base:
+        writing.unlink(missing_ok=True)
     account = sqlite3.connect(f"file:{home / 'wacli.db'}?mode=ro", uri=True, timeout=5)
-    with closing(account) as there, closing(sqlite3.connect(copy / "messages.db")) as here, here:
+    with closing(account) as there, closing(sqlite3.connect(writing)) as here, here:
         here.executescript(SCHEMA)
         last, limit = here.execute("SELECT coalesce(max(n), 0) FROM messages").fetchone()[0], time() - FRESH
         rows = there.execute(TAKE, (last, limit)).fetchall()
@@ -117,7 +122,9 @@ def share(home: Path, copy: Path, zone: str) -> None:
         here.executemany(put, [(*row[:3], stamp(row[3]), *row[4:]) for row in rows])
         chats = [(*row[:3], stamp(row[3]), *row[4:]) for row in there.execute(CHATS)]
         here.executemany("INSERT OR REPLACE INTO chats VALUES(?,?,?,?,?,?)", chats)
-    (copy / "messages.db").chmod(0o644)
+    writing.chmod(0o644)
+    if writing != base:
+        writing.replace(base)
 
 
 async def news(read: Read, mark: str, words: dict[str, str]) -> tuple[list[str], str]:

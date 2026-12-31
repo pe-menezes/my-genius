@@ -1,0 +1,15 @@
+title = "GitHub"
+
+[titles]
+main = "Push to the default branch?"
+merge = "Merge this pull request?"
+open = "Open this pull request?"
+delete = "Delete on GitHub?"
+
+[words]
+repo = "Repository"
+branch = "Branch"
+request = "Pull request"
+change = "{files} files, +{more} and -{less} lines, from {head} to {base}"
+at = "Revision"
+link = "Create a token for the repositories your assistant needs. Review the permissions before pasting it here. The assistant can fetch projects and create branches. Updates to the default branch require approval."

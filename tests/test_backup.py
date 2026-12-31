@@ -8,6 +8,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from genius.http import answer, fields, read_body, read_head
 from genius.keys import Keys
 from genius.rules import Rules
 from genius.store import Store
-from tests.test_genius import MAIL, WORDS, House
+from tests.test_genius import MAIL, House
 from tests.test_one_assistant import came
 
 ROOT = Path(__file__).parent.parent
@@ -293,9 +294,12 @@ def test_an_empty_default_hub_survives_the_first_night(home: Path) -> None:
     assert subprocess.check_output(["git", "-C", hub, "symbolic-ref", "HEAD"]) == b"refs/heads/notas\n"
 
 
-def test_the_service_and_computer_talk_after_recovery(home: Path, short: Path) -> None:
+@pytest.mark.parametrize("language", ["pt-BR", "en"])
+def test_the_service_and_computer_talk_after_recovery(home: Path, short: Path, language: str) -> None:
     """Two fresh processes, a local Telegram and a scripted harness. No live service, account or home."""
     key, recipient = aged(home)
+    with (home / "keys/person.toml").open("a") as settings:
+        settings.write(f'language = "{language}"\n')
     original = Store(home / "keys/genius.db")
     original.hear("person", "my pending question", "1")
     original.fact("telegram", "1")
@@ -317,6 +321,7 @@ def test_the_service_and_computer_talk_after_recovery(home: Path, short: Path) -
     subprocess.run(["git", "clone", "-q", "--no-local", data / "memory.git", here / "Genius"], check=True)
     assert "pork" in (here / "Genius/Sol.md").read_text()
     replies: list[str] = []
+    messages = tomllib.loads((ROOT / "genius/words" / f"{language}.toml").read_text(encoding="utf-8"))
 
     async def telegram(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -366,7 +371,7 @@ def test_the_service_and_computer_talk_after_recovery(home: Path, short: Path) -
                 async with asyncio.timeout(15):
                     while not all(
                         any(expected in line for line in replies)
-                        for expected in ("my pending question", "a new request", WORDS["delivery_unknown"])
+                        for expected in ("my pending question", "a new request", messages["delivery_unknown"])
                     ):
                         assert all(child.returncode is None for child in processes)
                         await asyncio.sleep(0.04)
@@ -387,6 +392,9 @@ def test_the_service_and_computer_talk_after_recovery(home: Path, short: Path) -
     asyncio.run(run())
     assert not any("never replay me" in line for line in replies)
     assert sum("my pending question" in line for line in replies) == 1
+    names = json.loads((shared / "names.json").read_text())
+    assert names["language"] == language
+    assert names["talks"] == ("Talks" if language == "en" else "Conversas")
 
 
 def test_an_unknown_future_database_is_not_reported_as_restorable(home: Path) -> None:

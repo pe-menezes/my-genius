@@ -67,7 +67,9 @@ async def rounds(link: Link, clock: Clock, person: dict[str, Any]) -> None:
         await asyncio.sleep(60)
 
 
-async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], words: dict[str, Any]) -> None:
+async def live(
+    data: Path, shared: Path, store: Store, person: dict[str, Any], words: dict[str, Any], rules: Rules
+) -> None:
     """Everything that the Genius is, for as long as it is on."""
     files, run = shared / person.get("files", words["files"]), shared / "run"
     for folder in (files, run, shared / "voice", shared / "ca"):
@@ -76,9 +78,6 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
     language, page = person.get("language", "pt-BR"), person.get("page", "")
 
     keys = Keys(data / "keys.json")
-    # The connectors that come with the Genius, and the ones that only this person has.
-    ours = Path(os.environ.get("GENIUS_CONNECTORS", "/connectors"))
-    rules = Rules.load(ours, data / "connectors", language=language)
     names = {name: words[name] for name in ("talks", "tasks", "them", "me", "hidden", "forgot")}
     names |= {"files": files.name, "language": language} | {"them": person.get("name", words["them"])}
     (shared / "names.json").write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
@@ -123,7 +122,9 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
     accounts.lend(clock.zone, model=person.get("model", ""))
     # The folder of the browser is of its two sides, and the assistant's computer never sees it.
     hand = Path(os.environ.get("GENIUS_WINDOW", str(data / "window")))
-    window = Window(hand, page and f"{page}/browser", sites, clock, chat.say, answered, words["window"])
+    window = Window(
+        hand, page and f"{page}/browser", sites, clock, chat.say, answered, words["window"], language
+    )
     window.reroute = json.loads(os.environ.get("GENIUS_REROUTE_WINDOW", "{}"))
     settings = Settings(person, words, store, door.approvals, moved)
     tools = Tools(clock, files, door.approvals, link, moved, programs, window, accounts, settings)
@@ -190,11 +191,13 @@ async def main() -> None:
         words = tomllib.loads((HERE / "words/pt-BR.toml").read_text(encoding="utf-8"))
         try:
             person = tomllib.loads((data / "person.toml").read_text(encoding="utf-8"))
-            words |= tomllib.loads(
-                (HERE / "words" / f"{person.get('language', 'pt-BR')}.toml").read_text(encoding="utf-8")
-            )
+            language = person.get("language", "pt-BR")
+            if language not in {file.stem for file in (HERE / "words").glob("*.toml")}:
+                raise ValueError("unknown language")
+            words |= tomllib.loads((HERE / "words" / f"{language}.toml").read_text(encoding="utf-8"))
             person |= saved_settings(person, store)
-            Rules.load(Path(os.environ.get("GENIUS_CONNECTORS", "/connectors")), data / "connectors")
+            ours = Path(os.environ.get("GENIUS_CONNECTORS", "/connectors"))
+            rules = Rules.load(ours, data / "connectors", language=language)
             zone, code = person["zone"], person["code"]
             Clock(store, words, zone)
         except (OSError, LookupError, TypeError, ValueError, re.error) as error:
@@ -207,7 +210,7 @@ async def main() -> None:
                 told = True
             await asyncio.sleep(30)
             continue
-        await live(data, shared, store, person | {"code": code}, words)
+        await live(data, shared, store, person | {"code": code}, words, rules)
 
 
 if __name__ == "__main__":

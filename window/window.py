@@ -39,7 +39,6 @@ OPTIONS = (
     f"--remote-debugging-port={ASK}",  # for us, before and after them, and never while they use it
     "--disable-dev-shm-usage",
     "--disable-infobars",
-    "--lang=pt-BR",
     "--start-maximized",
     "--disable-quic",
     "--disable-smooth-scrolling",  # the picture travels far, and one that moves less sends less
@@ -164,13 +163,13 @@ class Window:
             self.end()  # the last tab was closed, nobody came, or it was too long
         return "open" if self.running else "closed"
 
-    def open(self, url: str, size: str, zone: str, state: dict[str, Any]) -> None:
+    def open(self, url: str, size: str, zone: str, state: dict[str, Any], language: str) -> None:
         with self.turn:
             self.end()
             os.makedirs(X_FOLDER, exist_ok=True)
             for old in (SCREEN, Path(f"{X_FOLDER}/X{DISPLAY[1:]}"), Path(f"/tmp/.X{DISPLAY[1:]}-lock")):
                 old.unlink(missing_ok=True)
-            env = os.environ | {"DISPLAY": DISPLAY, "TZ": zone, "LANGUAGE": "pt_BR"}
+            env = os.environ | {"DISPLAY": DISPLAY, "TZ": zone, "LANGUAGE": language.replace("-", "_")}
             self._start(screen(size), env)
             self._until(lambda: SCREEN.exists() and Path(f"{X_FOLDER}/X{DISPLAY[1:]}").exists())
             Path(KEYBOARD).write_text(keymap(), encoding="ascii")
@@ -186,7 +185,7 @@ class Window:
             for lock in PROFILE.glob("Singleton*"):  # of a window that fell
                 lock.unlink(missing_ok=True)
             going_on = bool(state.get("cookies") or state.get("origins"))
-            self._start([chromium(), *OPTIONS, "about:blank" if going_on else url], env)
+            self._start([chromium(), *OPTIONS, f"--lang={language}", "about:blank" if going_on else url], env)
             self._until(lambda: holds(b"_NET_CLIENT_LIST"))
             if going_on:
                 with asking() as context:
@@ -259,7 +258,13 @@ def way_out() -> None:
 def answered(window: Window, asked: dict[str, Any]) -> dict[str, Any]:
     try:
         if asked["do"] == "open":
-            window.open(asked["url"], asked["size"], asked["zone"], asked.get("state") or {})
+            window.open(
+                asked["url"],
+                asked["size"],
+                asked["zone"],
+                asked.get("state") or {},
+                asked.get("language", "pt-BR"),
+            )
             return {"ok": True}
         if asked["do"] == "close":
             return {"ok": True, "left": window.close()}

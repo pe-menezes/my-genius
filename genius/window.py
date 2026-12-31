@@ -44,9 +44,11 @@ class Window:
         say: Callable[[str, str, str], Awaitable[None]],
         told: Callable[[str | Notice], Awaitable[None]],
         label: str,
+        language: str = "pt-BR",
     ) -> None:
         self.folder, self.page, self.sites, self.clock = folder, page, sites, clock
         self.say, self.told, self.label = say, told, label
+        self.language = language
         self.url, self.state = "", dict[str, Any]()  # where the assistant asked them to go, and from what
         self.reroute: dict[str, str] = {}  # tests only: host -> address
         self._going: set[asyncio.Task[None]] = set()
@@ -67,7 +69,7 @@ class Window:
     async def open(self, width: int, height: int) -> bool:
         wide, high = min(max(width, WIDE[0]), WIDE[1]), min(max(height, HIGH[0]), HIGH[1])
         asked: dict[str, object] = {"do": "open", "url": self.url or "about:blank", "size": f"{wide}x{high}"}
-        asked |= {"zone": self.clock.zone, "state": self.sites.open(self.state)}
+        asked |= {"zone": self.clock.zone, "language": self.language, "state": self.sites.open(self.state)}
         return bool((await self._hand(asked, OPENING)).get("ok"))
 
     async def screen(self) -> Pipe:

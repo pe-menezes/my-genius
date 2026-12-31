@@ -1,0 +1,4 @@
+title = "WhatsApp"
+
+[words]
+link = "Enter your number and request a code. In WhatsApp on your phone, open Linked devices and link with your phone number. Enter the code shown here. This connector reads chats, including groups, and gives the assistant access to them for its memory. It does not send messages. The connector uses an unofficial client."

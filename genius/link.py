@@ -173,7 +173,7 @@ class Link:
         """No awaits here. Either the whole handoff commits or the computer still owns it."""
         kind = message["type"]
         if kind == "took":
-            self.store.heard(int(message["id"]), message.get("at"), turn)
+            self.store.heard(int(message["id"]), message.get("at"), turn, receipt)
         elif kind == "resume":
             self.store.fact("active turn", turn)
         elif kind == "abandon":

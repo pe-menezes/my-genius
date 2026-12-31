@@ -16,6 +16,30 @@ The service runs one SQLite database per person. A local commit and an external 
 
 Reconnection can repeat a local handoff. A new request made by the person or the model is a new operation, even if its wording matches an earlier one. Account retirement cannot retract information already heard or copied to memory.
 
+## Reading the stored state
+
+The [store](../genius/store.py) uses SQLite transactions. The [schema](../genius/schema.py)
+upgrades the database on startup. Use the [status command](operations.md) for routine checks.
+Keep the previous database offline for rollback. Do not edit these fields by hand.
+
+| Record | Transitions |
+| --- | --- |
+| `inputs.taken` | Queued (0) becomes accepted by the computer (1) or retired before handoff (3). Acceptance clears the text. For a personal request or a card reply, confirmed completion changes 1 to 2. Context alone needs no response. |
+| `receipts.state` | Each handoff starts as `accepted`. Accepting a personal request or card reply marks its receipt `request`. A chat delivery ends as `sent`, `failed` or `doubt`. Replaying an ID cannot insert it again. |
+| `owed.sending` | A queued delivery (0) becomes an attempt (1). A retry authorized by the transport can return it to 0. A terminal result consumes the queue item and updates its receipt where present. |
+| `asks.state` | A `waiting` card can become `no`, `withdrawn`, `changed`, `unseen`, `expired`, `restored` or `yes`. A `yes` claims the action. Its result can be `done`, `failed`, `doubt`, `part` for mixed outcomes or `asked` for an additional question. |
+
+At a successful turn boundary, the service checks the last request or delivery receipt in
+handoff order. Only a confirmed delivery after the latest request can close the group. A later
+failed delivery leaves the group open, even if an earlier progress message arrived. A tool can
+provide the reply. A completed background job can identify its parent turn. This establishes
+delivery, while the model is responsible for answering every part of the question.
+
+On the computer, the [conversation](../computer/conversation.py) moves from idle to working as
+the CLI accepts input. It can pause on a model outage, resume on retry, or close to renew the
+session. Forgetting takes precedence over an ordinary restart. The [delivery checkpoint](../computer/delivery.py)
+holds unacknowledged handoffs and any remaining recovery obligation across process restarts.
+
 ## Why these boundaries stay small
 
 Each entry describes what we need from a dependency, what remains ours to maintain, and how to check a change.

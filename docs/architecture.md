@@ -45,7 +45,8 @@ their credentials, volumes, socket permissions and operators.
 4. [Delivery](../computer/delivery.py) saves outgoing events with receipt IDs in
    `~/.genius/waiting`. [Service](../computer/service.py) replays them until acknowledged.
    SQLite commits the receipt and effects together. A completed turn only answers its own inputs
-   when a delivery for that turn was confirmed. A reminder or outage notice cannot count as that answer.
+   when the last delivery was confirmed after its latest request. A reminder or outage notice cannot
+   count as that answer.
 5. The service records an attempt before sending to Telegram. An interrupted attempt may already have
    reached the person. Recovery reports uncertainty. Pending attachments use a snapshot of the bytes,
    so editing the file afterwards cannot change a queued delivery.

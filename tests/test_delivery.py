@@ -80,6 +80,50 @@ def test_repeated_handoffs_count_once_and_only_in_their_own_turn(tmp_path: Path)
     asyncio.run(life())
 
 
+@pytest.mark.parametrize("ending", ["refused", "unknown", "silent", "delivered"])
+@pytest.mark.parametrize("more", [False, True], ids=["one-request", "another-request"])
+def test_an_earlier_progress_message_cannot_cover_a_failed_or_missing_reply(
+    tmp_path: Path, ending: str, more: bool
+) -> None:
+    store = Store(tmp_path / "genius.db")
+    seen = []
+
+    async def send(text: str) -> None:
+        if text == "final":
+            if ending == "refused":
+                raise OSError("refused")
+            if ending == "unknown":
+                raise telegram.Unconfirmed()
+        seen.append(text)
+
+    async def life() -> None:
+        link = Link(store, WORDS, clock(store), send)
+
+        async def take(origin: str, text: str) -> int:
+            item = store.hear(origin, text)
+            assert item
+            event = {"type": "took", "id": item["id"], "at": item["at"]}
+            await link._heard(event | {"turn": "work", "receipt": text})
+            return item["id"]
+
+        requests = [await take("person", "first")]
+        await link._heard({"type": "text", "turn": "work", "receipt": "early", "text": "progress"})
+        if more:
+            requests.append(await take("answer", "second"))
+        if ending != "silent":
+            await link._heard({"type": "text", "turn": "work", "receipt": "last", "text": "final"})
+        # Context delivered to the model after its answer is not another request.
+        await take("said", "context")
+        done = {"type": "turn", "origin": "person", "answered": requests, "turn": "work"}
+        await link._heard(done | {"receipt": "done"})
+        rows = store.db.execute("SELECT taken FROM inputs WHERE origin IN ('person','answer') ORDER BY id")
+        complete = ending == "delivered" or (ending == "silent" and not more)
+        assert [row[0] for row in rows] == [2 if complete else 1] * len(requests)
+        assert seen.count("progress") == 1 and seen.count("final") == (ending == "delivered")
+
+    asyncio.run(life())
+
+
 def test_receipts_lost_after_commit_survive_both_restarts(
     short: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

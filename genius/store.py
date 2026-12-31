@@ -273,7 +273,7 @@ class Store:
     def unheard(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM inputs WHERE taken=0 ORDER BY id").fetchall()
 
-    def heard(self, input_id: int, at: float | None = None, turn: str = "") -> None:
+    def heard(self, input_id: int, at: float | None = None, turn: str = "", receipt: str = "") -> None:
         """A delayed receipt must not claim a different message that reused the number."""
         heard = """UPDATE inputs SET taken=1, text='', turn=? WHERE id=? AND taken=0
                    AND (? IS NULL OR at=?) RETURNING links,origin"""
@@ -282,6 +282,8 @@ class Store:
                 self.share_notices()
             if turn and row["origin"] not in ("said", "rang"):
                 self.fact("active turn", turn)
+            if receipt and row["origin"] in ("person", "answer"):
+                self.db.execute("UPDATE receipts SET state='request' WHERE id=?", (receipt,))
 
     def answered(self, inputs: list[int], turn: str = "") -> None:
         """A successful turn answers only what it took in, and only after something reached the chat."""
@@ -304,8 +306,14 @@ class Store:
         return self.db.execute(put, (receipt, turn, time.time())).rowcount == 1
 
     def delivered(self, turn: str) -> bool:
-        sent = "SELECT 1 FROM receipts WHERE turn=? AND state='sent' LIMIT 1"
-        return self.db.execute(sent, (turn,)).fetchone() is not None
+        """A progress message cannot cover a later request or a lost final reply.
+
+        Receipts are inserted once in handoff order. Context and control messages stay 'accepted'.
+        """
+        last = """SELECT state FROM receipts WHERE turn=? AND state<>'accepted'
+                  ORDER BY rowid DESC LIMIT 1"""
+        row = self.db.execute(last, (turn,)).fetchone()
+        return row is not None and row["state"] == "sent"
 
     def owe(
         self,

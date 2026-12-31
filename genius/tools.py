@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from genius import news
 from genius.accounts import Accounts
 from genius.clock import Clock
 from genius.door import Door
@@ -72,7 +73,10 @@ TOOLS = [
         "caught_up",
         "Say that you read all that was new in an account, from the hour that you were told. Until you do, "
         "you are told again later. If it could not be read, or not all of it, do not say it.",
-        {"account": TEXT | {"description": "Its name, like gmail"}},
+        {
+            "account": TEXT | {"description": "Its name, like gmail"},
+            "number": {"type": "integer", "description": "The one that you were told"},
+        },
     ),
     tool(
         "withdraw",
@@ -207,11 +211,7 @@ class Tools:
             insist = float(given.get("insist_minutes") or 0)
             return self.clock.set(mode, given["at"], text, given.get("repeat") or "", insist)
         if name == "caught_up":
-            waits = f"owed {given['account'].strip().lower()}"
-            if not self.store.fact(waits):
-                return "Nothing was waiting there."
-            self.store.fact(waits, "")
-            return "Noted."
+            return news.read(self.store, given["account"].strip().lower(), int(given["number"]))
         if name == "done":
             return self.clock.done(int(given["id"]))
         if name == "zone":

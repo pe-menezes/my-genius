@@ -280,13 +280,16 @@ def test_what_waits_to_be_read_waits_until_it_says_so(short: Path, monkeypatch: 
     desk, nowhere = Desk(short, monkeypatch), SimpleNamespace()
     clock = desk.link.clock
     tools = Tools(nowhere, clock, short, nowhere, desk.link, nowhere, nowhere, nowhere, nowhere, nowhere)
-    clock.store.fact("owed gmail", '{"since": "01:30"}')
+    clock.store.fact("owed gmail", '{"n": 7, "since": "01:30", "times": 1, "next": 0}')
 
     async def life() -> None:
-        assert await tools._call("caught_up", {"account": "WhatsApp"}) == "Nothing was waiting there."
-        assert clock.store.fact("owed gmail")
-        assert await tools._call("caught_up", {"account": "Gmail"}) == "Noted."
-        assert not clock.store.fact("owed gmail")
+        def says(account: str, number: int) -> Any:
+            return tools._call("caught_up", {"account": account, "number": number})
+
+        assert await says("WhatsApp", 7) == "Nothing was waiting there."
+        assert "still waits" in await says("Gmail", 6)  # it had read the one before
+        assert "since" in str(clock.store.fact("owed gmail"))
+        assert await says("Gmail", 7) == "Noted." and await says("Gmail", 7) == "Nothing was waiting there."
 
     asyncio.run(life())
 

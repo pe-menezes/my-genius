@@ -32,7 +32,7 @@ WAIT, LONGER = (
 )  # seconds until it is told again of what it did not read, and how many times that doubles
 UNREAD = (
     "Something new came, and you have read nothing there since {since}. Bring yourself up to date with it, "
-    "and then say it with `caught_up`."
+    "and then say it with `caught_up`, number {n}."
 )
 BEFORE = "(You were told of this before, and did not say that you read it.)"
 YOURS = "(You changed something in this account a moment ago, so this may be your own doing.)"
@@ -75,14 +75,27 @@ async def look(connector: Connector, door: Door, copy: str = "") -> tuple[list[s
 
 def unread(owed: str, since: str, now: float) -> tuple[list[str], str]:
     """What it goes and reads by itself is told until it says that it did. The account may not let it read,
-    or the model may go out in the middle. It is always from the first hour: nothing after it was read."""
+    or the model may go out in the middle. It is always from the first hour: nothing after it was read. The
+    number is another when something else came, so that to have read the one before does not close it."""
     before = json.loads(owed)
-    if not since and now < before.get("next", float("inf")):
+    waits = "since" in before
+    if not since and not (waits and now >= before["next"]):
         return [], owed
-    times = before.get("times", 0)
-    after = {"since": before.get("since") or since, "times": times + 1}
+    times, number = before.get("times", 0), before.get("n", 0) + bool(since)
+    after = {"n": number, "since": before.get("since") or since, "times": times + 1}
     after["next"] = now + WAIT * 2 ** min(times, LONGER)
-    return [UNREAD.format(**after)] + [BEFORE] * bool(before), json.dumps(after)
+    return [UNREAD.format(**after)] + [BEFORE] * waits, json.dumps(after)
+
+
+def read(store: Store, name: str, number: int | None = None) -> str:
+    """It says that it read what waited, by its number, or the account left."""
+    owed = json.loads(store.fact(f"owed {name}") or "{}")
+    if "since" not in owed:
+        return "Nothing was waiting there."
+    if number not in (None, owed["n"]):
+        return "Noted. Something else came there after that one, and it still waits."
+    store.fact(f"owed {name}", json.dumps({"n": owed["n"]}))
+    return "Noted."
 
 
 def late(copied: Path, store: Store) -> str:
@@ -105,8 +118,7 @@ async def run(door: Door, programs: Programs, wake: Callable[..., Awaitable[None
                 continue
             key = programs.linked(connector) if connector.program else door.keys.named(connector.name)
             if not (hasattr(connector.code, "news") and key):
-                if door.store.fact(f"owed {connector.name}"):  # it left, and nothing of it waits
-                    door.store.fact(f"owed {connector.name}", "")
+                read(door.store, connector.name)  # it left, and nothing of it waits
                 continue
             lines, facts = await look(connector, door, str(programs.copy(connector)))
             if lines:

@@ -234,11 +234,39 @@ def test_what_it_could_not_read_is_told_again_from_the_first_hour(
         home.world.has = inbox((110, "INBOX"), (120, "INBOX"), now=120)
         assert "since 2026-12-31 01:30." in await at(home, "04:40")  # nor what came next
         assert await at(home, "06:30") == "" and "01:30." in await at(home, "06:45")
-        home.store.fact("owed gmail", "")  # it said that it read it
+        assert news.read(home.store, "gmail", 2) == "Noted."
         assert await at(home, "23:00") == ""
         home.world.has = inbox((130, "INBOX"), now=130)
         said = await at(home, "23:05")
         assert "since 2026-12-31 23:00." in said and "before" not in said
+
+    at_home(tmp_path, life)
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_to_have_read_one_does_not_close_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    now = [1e9]
+    monkeypatch.setattr(news, "time", SimpleNamespace(time=lambda: now[0]))
+
+    async def life(home: Home) -> None:
+        async def after(minutes: float, *came: int) -> str:
+            now[0] += minutes * 60
+            home.world.has = inbox(*[(at, "INBOX") for at in came], now=max(came, default=100))
+            return " ".join(await looked(home, "gmail"))
+
+        assert await after(0) == ""
+        assert "number 1." in await after(5, 110)
+        if not late:
+            news.read(home.store, "gmail", 1)
+        assert "number 2." in await after(5, 110, 120)  # it came while the first one was being read
+        if late:
+            assert "still waits" in news.read(home.store, "gmail", 1)
+        assert await after(5, 110, 120) == ""  # and this one could not be read
+        assert "number 2." in await after(60, 110, 120)  # nothing else came, and it is told all the same
+        assert news.read(home.store, "gmail", 2) == "Noted."
+        assert await after(600, 110, 120) == ""
 
     at_home(tmp_path, life)
 
@@ -264,7 +292,7 @@ def test_away_for_longer_than_gmail_remembers_it_looks_for_itself(tmp_path: Path
             home.store.fact("news gmail", mark)
             assert "since 20" in " ".join(await looked(home, "gmail"))  # the last time that somebody looked
             assert home.store.fact("news gmail") == "200" and await looked(home, "gmail") == []
-            home.store.fact("owed gmail", "")
+            news.read(home.store, "gmail")
 
     at_home(tmp_path, life)
 

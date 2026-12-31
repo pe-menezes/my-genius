@@ -166,6 +166,23 @@ class Store:
         find = "SELECT * FROM clock WHERE due<=? OR nag<=? ORDER BY coalesce(due, nag)"
         return self.db.execute(find, (now, now)).fetchall()
 
+    @contextmanager
+    def ringing(self, reminders: list[str], wakes: list[str]) -> Iterator[list[sqlite3.Row]]:
+        """Advance the clock and enqueue everything it owes in one transaction."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if reminders:
+                receipt = secrets.token_hex(16)
+                if not self._receive(receipt, ""):
+                    raise RuntimeError("duplicate reminder receipt")
+                self.owe("\n\n".join(reminders), receipt, reminder=True)
+            events = []
+            for text in wakes:
+                row = self._enqueue("event", f"Alarm: {text}")
+                assert row is not None
+                events.append(row)
+            yield events
+
     def ring(
         self, alarm_id: int, due: float | None, nag: float | None, stop: float | None, rung: int
     ) -> None:
@@ -280,8 +297,11 @@ class Store:
         """Accept the handoff and its effects together. The caller does no network I/O in this block."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            put = "INSERT OR IGNORE INTO receipts(id,turn,at,state) VALUES(?,?,?,'accepted')"
-            yield self.db.execute(put, (receipt, turn, time.time())).rowcount == 1
+            yield self._receive(receipt, turn)
+
+    def _receive(self, receipt: str, turn: str) -> bool:
+        put = "INSERT OR IGNORE INTO receipts(id,turn,at,state) VALUES(?,?,?,'accepted')"
+        return self.db.execute(put, (receipt, turn, time.time())).rowcount == 1
 
     def delivered(self, turn: str) -> bool:
         sent = "SELECT 1 FROM receipts WHERE turn=? AND state='sent' LIMIT 1"
@@ -293,9 +313,11 @@ class Store:
         receipt: str | None = None,
         options: dict[str, str] | None = None,
         attachment: bytes | None = None,
+        *,
+        reminder: bool = False,
     ) -> int:
-        add = "INSERT INTO owed(text,receipt,options,attachment) VALUES(?,?,?,?)"
-        values = (text, receipt, json.dumps(options) if options else None, attachment)
+        add = "INSERT INTO owed(text,receipt,options,attachment,reminder) VALUES(?,?,?,?,?)"
+        values = (text, receipt, json.dumps(options) if options else None, attachment, reminder)
         return int(self.db.execute(add, values).lastrowid or 0)
 
     def owed(self) -> list[sqlite3.Row]:
@@ -312,14 +334,18 @@ class Store:
     def sending(self, owed_id: int, started: bool = True) -> None:
         self.db.execute("UPDATE owed SET sending=? WHERE id=?", (started, owed_id))
 
-    def paid(self, owed_id: int, state: str = "sent", warning: str = "") -> None:
+    def paid(self, owed_id: int, state: str = "sent", warning: str = "") -> sqlite3.Row | None:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            receipt = self.db.execute("DELETE FROM owed WHERE id=? RETURNING receipt", (owed_id,)).fetchone()
-            if receipt and receipt["receipt"]:
-                self.db.execute("UPDATE receipts SET state=? WHERE id=?", (state, receipt["receipt"]))
+            take = "DELETE FROM owed WHERE id=? RETURNING receipt, reminder, text"
+            item = self.db.execute(take, (owed_id,)).fetchone()
+            if item and item["receipt"]:
+                self.db.execute("UPDATE receipts SET state=? WHERE id=?", (state, item["receipt"]))
                 if warning:  # no recursive warning if the warning itself cannot be delivered
                     self.owe(warning)
+                if item["reminder"] and state == "sent":
+                    return self._enqueue("rang", item["text"])
+        return None
 
     # The log never keeps a body, a query string or a key, only where it went and what was decided.
     def log(self, host: str, method: str, path: str, what: str, status: int | None, keys: list[str]) -> int:

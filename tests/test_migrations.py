@@ -147,3 +147,20 @@ def test_old_cards_need_review_once_and_the_next_restart_keeps_new_cards(tmp_pat
     store.db.close()
     store = Store(path)
     assert [row["id"] for row in store.waiting()] == [other]
+
+
+def test_an_older_answer_never_becomes_a_reminder(tmp_path: Path) -> None:
+    path = tmp_path / "db"
+    before = Store(path)
+    with closing(before.db):
+        with before.receiving("old", "turn"):
+            old = before.owe("answer", "old", attachment=b"file")
+        before.db.execute("ALTER TABLE owed DROP COLUMN reminder")
+        before.db.execute("PRAGMA user_version=5")
+
+    after = Store(path)
+    with closing(after.db):
+        item = after.next_owed()
+        assert item and item["id"] == old and not item["reminder"] and item["attachment"] == b"file"
+        assert after.paid(old) is None
+        assert after.delivered("turn") and not after.unheard()

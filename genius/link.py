@@ -109,7 +109,10 @@ class Link:
                     state, warning = "failed", self.words["refused"].format(why=error)
                 if warning:
                     LOG.warning("chat delivery %s: %s", row["id"], state)
-                self.store.paid(row["id"], state, warning)
+                if warning and row["reminder"]:
+                    warning = self.words["reminder_unknown"]
+                if notice := self.store.paid(row["id"], state, warning):
+                    await self._input(notice)
 
     async def _input(self, row: sqlite3.Row) -> None:
         message = {name: row[name] for name in ("id", "at", "origin", "text")}

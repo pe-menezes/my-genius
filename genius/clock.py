@@ -6,12 +6,9 @@ the clocks change, and when they are somewhere else.
 
 from __future__ import annotations
 
-import logging
 import re
 import sqlite3
 import time
-from asyncio import sleep
-from collections.abc import Awaitable, Callable
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,7 +16,6 @@ from dateutil.rrule import rrulestr
 
 from genius.store import Store
 
-LOG = logging.getLogger("clock")
 LATE, DAY = 120, 24 * 3600  # from here on it says what time it was for, and how long it insists
 MANY = 10  # times with no end in sight, and it asks whether they still want it
 LEAST = {"say": 60, "wake": 300}  # seconds between two times of the same one
@@ -70,7 +66,7 @@ class Clock:
             else f"{here}, which is {told(at, self.home)} at home ({self.home})"
         )
 
-    def list(self) -> str:
+    def schedule(self) -> str:
         lines = []
         for row in self.store.alarms():
             when = self.told(row["due"] or row["nag"])
@@ -125,23 +121,17 @@ class Clock:
             + "\n".join(one_time_alarms)
         )
 
-    async def run(
-        self, say: Callable[[str], Awaitable[None]], wake: Callable[[str], Awaitable[None]]
-    ) -> None:
-        while True:
-            now = time.time()
-            due = self.store.due(now)
-            told = [self._text(row, now) for row in due if row["mode"] == "say"]
-            for text, way in [("\n\n".join(told), say)] * bool(told) + [
-                (self._text(row, now), wake) for row in due if row["mode"] == "wake"
-            ]:
-                try:
-                    await way(text)
-                except OSError as error:  # it only gives up on what the chat does not want
-                    LOG.warning("alarm: %s", error)
-            for row in due:  # after it got there, so that a fall in between loses nothing
-                self._rang(row, time.time())
-            await sleep(1)
+    def tick(self) -> list[sqlite3.Row] | None:
+        """Record what is due before contacting either the chat or the computer."""
+        now = time.time()
+        if not (due := self.store.due(now)):
+            return None
+        reminders = [self._text(row, now) for row in due if row["mode"] == "say"]
+        wakes = [self._text(row, now) for row in due if row["mode"] == "wake"]
+        with self.store.ringing(reminders, wakes) as events:
+            for row in due:
+                self._rang(row, now)
+        return events
 
     def _text(self, row: sqlite3.Row, now: float) -> str:
         text, regular = str(row["text"]), row["due"] is not None and row["due"] <= now

@@ -238,7 +238,7 @@ class Tools:
             held = self.settings.ask(given["what"], given["to"])
             return f"Held as request {held}. It changes with their yes on the card, from their next message."
         if name == "alarms":
-            return self.clock.list()
+            return self.clock.schedule()
         if name == "cancel_alarm":
             return "Off." if self.store.cancel_alarm(int(given["id"])) else "There is no such alarm."
         if (text := await self.programs.call(name, given)) is not None:

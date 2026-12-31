@@ -10,13 +10,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from genius import news
+from genius import __main__, news
 from genius.clock import Clock, spoken, told
+from genius.link import Link
 from genius.rules import pages
 from genius.store import Notice, Store
 from tests.test_connectors import MINE, Home, agenda, at_home, event
@@ -40,23 +41,20 @@ def now() -> float:
 
 
 def rings(clock: Clock, *, down: bool = False) -> list[str]:
-    """What goes out in one look at the clock. With the chat down, the service falls while it insists."""
+    """Run one tick, optionally stopping after the commit but before the chat connects."""
+    clock.tick()
+    if down:
+        return []
     said: list[str] = []
 
     async def say(text: str) -> None:
-        if down:
-            await asyncio.sleep(9)
         said.append(text)
 
-    async def wake(text: str) -> None:
-        said.append(f"wakes: {text}")
-
-    async def go() -> None:
-        with suppress(TimeoutError):
-            async with asyncio.timeout(0.1):
-                await clock.run(say, wake)
-
-    asyncio.run(go())
+    asyncio.run(Link(clock.store, WORDS, clock, say).settle())
+    for row in clock.store.unheard():
+        if row["origin"] == "event":
+            said.append(f"wakes: {row['text'].removeprefix('Alarm: ')}")
+        clock.store.heard(row["id"])
     return said
 
 
@@ -68,13 +66,15 @@ def soon(seconds: float = 60) -> str:
     return told(now() + seconds, HOME, "%Y-%m-%dT%H:%M:%S")
 
 
-def test_reminders_survive_a_fall_and_the_missed_ones_come_together(clock: Clock) -> None:
+def test_reminders_survive_a_fall_and_the_missed_ones_come_together(clock: Clock, tmp_path: Path) -> None:
     clock.set("say", soon(), "Sair. Leva o pudim.")
     clock.set("say", soon(90), "Regar", "FREQ=HOURLY")
     clock.set("wake", soon(100), "olhar o preço")
     assert rings(clock) == []
     later(10 * 3600)
     assert rings(clock, down=True) == []
+    clock.store.db.close()
+    clock.store = Store(tmp_path / "db")
     one, two = rings(clock)
     assert (
         "Sair. Leva o pudim. (era" in one and one.count("Regar") == 1 and "wakes: olhar o preço (era" in two
@@ -570,3 +570,62 @@ def test_repeated_page_does_not_replace_calendar_position(tmp_path: Path) -> Non
         assert home.store.fact("looked calendar") == "10000"
 
     at_home(tmp_path, life)
+
+
+def test_interrupted_reminder_never_claims_the_person_saw_it(clock: Clock) -> None:
+    clock.set("say", soon(), "Go")
+    later(65)
+    assert clock.tick() == []
+    item = clock.store.next_owed()
+    assert item is not None and item["reminder"]
+    clock.store.sending(item["id"])
+    say = AsyncMock()
+    asyncio.run(Link(clock.store, WORDS, clock, say).settle())
+    say.assert_awaited_once_with(WORDS["reminder_unknown"])
+    assert not clock.store.sent(item["receipt"]) and not clock.store.unheard()
+    assert not rings(clock)
+
+
+def test_sending_a_reminder_leaves_the_context_only_after_success(clock: Clock) -> None:
+    clock.set("say", soon(), "Go")
+    later(65)
+    assert clock.tick() == [] and not clock.store.unheard()
+    sent = []
+
+    async def say(text: str) -> None:
+        sent.append(text)
+
+    asyncio.run(Link(clock.store, WORDS, clock, say).settle())
+    assert sent == ["Go"]
+    assert [(row["origin"], row["text"]) for row in clock.store.unheard()] == [("rang", "Go")]
+
+
+def test_the_clock_cannot_advance_without_both_queues(clock: Clock) -> None:
+    clock.set("say", soon(), "go")
+    clock.set("wake", soon(), "look")
+    later(70)
+    db = clock.store.db
+    db.execute("CREATE TRIGGER stop BEFORE DELETE ON clock BEGIN SELECT RAISE(ABORT, 'power cut'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="power cut"):
+        clock.tick()
+    assert len(clock.store.due(now())) == 2
+    assert not clock.store.unheard() and not clock.store.owed()
+    assert not db.execute("SELECT 1 FROM receipts").fetchone()
+    db.execute("DROP TRIGGER stop")
+    assert rings(clock) == ["go", "wakes: look"]
+
+
+@pytest.mark.parametrize(("key", "hour"), [("night", 4), ("round", 9)])
+def test_a_round_does_not_move_the_cursor_if_it_cannot_wake_the_computer(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch, key: str, hour: int
+) -> None:
+    when = datetime(2026, 1, 1, hour, tzinfo=ZoneInfo(HOME)).timestamp()
+    monkeypatch.setattr(__main__, "time", SimpleNamespace(time=lambda: when))
+    clock.store.fact(key, "1")
+    clock.store.db.execute(
+        "CREATE TRIGGER stop BEFORE INSERT ON inputs BEGIN SELECT RAISE(ABORT, 'cut'); END"
+    )
+    link = Link(clock.store, WORDS, clock, Mock())
+    with pytest.raises(sqlite3.IntegrityError, match="cut"):
+        asyncio.run(__main__.rounds(link, clock, {}))
+    assert clock.store.fact(key) == "1"

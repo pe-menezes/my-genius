@@ -51,6 +51,7 @@ setting_model = "Switch the model from {before} to {after}"
 setting_round_hours = "Change the time between routine checks from {before} hours to {after} hours (0 turns them off)"
 trouble = "I couldn't finish. Here's what went wrong."
 refused = "Telegram rejected my reply ({why})."
+reminder_unknown = "I could not confirm delivery of a reminder. Check the chat before acting on it."
 delivery_unknown = "I lost confirmation for a reply or file. Check whether it arrived before asking again."
 unread = "I couldn't read a message you sent. Could you send it again?"
 

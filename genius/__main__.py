@@ -55,15 +55,17 @@ async def rounds(link: Link, clock: Clock, person: dict[str, Any]) -> None:
     store = link.store
     while True:
         hours = float(person.get("round_hours", 3))
-        now, day = clock.told(time.time())[11:13], clock.told(time.time())[:10]
-        if int(now) == NIGHT and store.fact("night") != day:
-            store.fact("night", day)
-            await link.tell("night", AT_NIGHT)
+        now = time.time()
+        local = clock.told(now)
+        day, hour = local[:10], int(local[11:13])
+        if hour == NIGHT and store.fact("night") != day:
+            await link.tell("night", AT_NIGHT, facts={"night": day})
         last = float(store.fact("round") or 0)
-        if hours and int(now) in AWAKE and time.time() - last > hours * 3600 and not link.busy:
-            store.fact("round", str(time.time()))
-            if last:  # the first time it has just begun
-                await link.tell("event", ROUND)
+        if hours and hour in AWAKE and now - last > hours * 3600 and not link.busy:
+            if last:
+                await link.tell("event", ROUND, facts={"round": str(now)})
+            else:  # the first time it has just begun
+                store.fact("round", str(now))
         await asyncio.sleep(60)
 
 
@@ -113,9 +115,13 @@ async def live(
     async def answered(text: str | Notice) -> None:
         await link.tell("answer", text)
 
-    async def ring(text: str) -> None:
-        await chat.say(text)
-        await link.tell("rang", text)  # or it would not know what they are talking about
+    async def alarms() -> None:
+        while True:
+            if (events := clock.tick()) is not None:
+                for row in events:
+                    await link.tell("event", row)
+                await link.settle()
+            await asyncio.sleep(1)
 
     accounts = Accounts(rules, keys, programs, door, data, shared, page, moved)
     await programs.recover(event)
@@ -175,7 +181,7 @@ async def live(
         group.create_task(chat.listen(heard, door.approvals.decide))
         group.create_task(typing())
         group.create_task(tidy())
-        group.create_task(clock.run(ring, lambda text: event(f"Alarm: {text}")))
+        group.create_task(alarms())
         group.create_task(news.run(door, programs, event))
         group.create_task(programs.run(moved, event))
         group.create_task(rounds(link, clock, person))

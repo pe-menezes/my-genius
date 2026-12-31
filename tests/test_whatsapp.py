@@ -4,7 +4,6 @@ wacli 0.31.0 was seen to do on a server: its files come before the phone, it say
 lets in only one of itself, and it stays until all the old messages came."""
 
 import asyncio
-import json
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
@@ -186,34 +185,75 @@ def test_what_was_taken_back_leaves_the_copy(tmp_path: Path, account: Path) -> N
         assert base.execute("SELECT count(*) FROM search WHERE search MATCH 'errado'").fetchone() == (0,)
 
 
-def test_it_wakes_only_for_what_is_to_them_and_they_did_not_see(tmp_path: Path, account: Path) -> None:
+def test_a_talk_is_told_when_it_pauses_and_the_groups_too(
+    tmp_path: Path, account: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ours = programs(tmp_path)
     whatsapp = ours.connectors[0]
 
     async def life(home: Home) -> None:
-        async def looked() -> list[str]:
+        async def looked() -> str:
             whatsapp.code.share(account, ours.copy(whatsapp), "America/Sao_Paulo")
-            return await news.look(whatsapp, home.door, str(ours.copy(whatsapp)))
+            return "\n".join(await news.look(whatsapp, home.door, str(ours.copy(whatsapp))))
 
-        wrote(account, "antiga")
-        assert await looked() == []
-        wrote(account, "oi, tudo bem?")
-        wrote(account, "podemos passar pra sexta?")
-        wrote(account, "GOOOL", chat="9@g.us")
-        wrote(account, "50% off", chat="5522@s.whatsapp.net")
-        (line,) = await looked()
+        def ago(seconds: float, text: str, chat: str = "5521@s.whatsapp.net", **more: Any) -> None:
+            wrote(account, text, chat=chat, ts=int(time.time() - seconds), **more)
+
+        ago(9e6, "antiga")
+        assert await looked() == ""
+        ago(290, "oi, tudo bem?")
+        ago(280, "podemos passar pra sexta?")
+        ago(270, "pode ser", from_me=1)  # they were there, and it still teaches something
+        ago(260, "", media_type="audio", msg_id="V1")
+        ago(200, "a pelada virou 20h", chat="9@g.us")
+        ago(250, "vai ter bolo?", chat="5522@s.whatsapp.net")
+        ago(2, "e vela", chat="5522@s.whatsapp.net")
+        said = await looked()
+        first, group = said.index("Clínica Vida [chat 5521@"), said.index("Futebol, a group [chat 9@g.us]")
+        lines = said[first:group].splitlines()[1:]
+        assert [line.split(" ", 2)[2] for line in lines] == [
+            "Clínica Vida: oi, tudo bem?",
+            "Clínica Vida: podemos passar pra sexta?",
+            "me: pode ser",
+            "Clínica Vida: [áudio, id V1]",
+        ]
+        assert "a pelada virou 20h" in said[group:] and "bolo" not in said  # that one is still going
+        assert await looked() == ""  # each one only once
+        monkeypatch.setattr(whatsapp.code, "PAUSE", 1)
+        said = await looked()
+        assert "vai ter bolo?" in said and "e vela" in said and "pelada" not in said  # whole, and alone
+        monkeypatch.setattr(whatsapp.code, "PAUSE", 180)
+        monkeypatch.setattr(whatsapp.code, "LONG", 100)
+        monkeypatch.setattr(whatsapp.code, "LINES", 2)
+        for seconds, text in ((120, "gol"), (60, "x" * 2000), (1, "outro gol")):
+            ago(seconds, text, chat="9@g.us")
+        said = (
+            await looked()
+        )  # one that does not pause comes in pieces, and what does not fit is there to read
         assert (
-            "Clínica Vida" in line and "oi, tudo bem? / podemos passar pra sexta?" in line and "5521@" in line
+            "(1 more before these, from n " in said and "outro gol" in said and "there is more of it" in said
         )
-        wrote(account, "e aí?")
-        wrote(account, "pode ser", from_me=1)
-        assert await looked() == []  # they answered, so they saw it
-        assert json.loads(home.store.fact("news whatsapp") or "")[0] == 7
-        for month in range(1, 4):  # it was just linked, and what is old keeps coming
+
+    (tmp_path / "home").mkdir()
+    at_home(tmp_path / "home", life)
+
+
+def test_the_months_that_come_when_it_is_linked_are_news_to_nobody(tmp_path: Path, account: Path) -> None:
+    ours = programs(tmp_path)
+    whatsapp = ours.connectors[0]
+
+    async def life(home: Home) -> None:
+        async def looked() -> str:
+            whatsapp.code.share(account, ours.copy(whatsapp), "America/Sao_Paulo")
+            return "\n".join(await news.look(whatsapp, home.door, str(ours.copy(whatsapp))))
+
+        assert await looked() == ""  # nothing came yet
+        for month in (5, 1, 3):  # in the order that the phone wants
             wrote(account, "do ano passado", ts=int(time.time()) - month * 30 * 24 * 3600)
-        wrote(account, "e hoje?")
-        (line,) = await looked()
-        assert "e hoje?" in line and "do ano passado" not in line
+            assert await looked() == ""
+        wrote(account, "e hoje?", ts=int(time.time()) - 200)
+        said = await looked()
+        assert "e hoje?" in said and "do ano passado" not in said
 
     (tmp_path / "home").mkdir()
     at_home(tmp_path / "home", life)

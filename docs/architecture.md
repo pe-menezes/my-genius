@@ -171,9 +171,11 @@ Nobody has to ask. Three things wake it, and none of them is an order to speak: 
 it ends the turn with nothing said.
 
 - **News** (`genius/news.py`). Plain code asks each account every five minutes, the connector says what is new
-  there, and the model only hears when there is something. The first look only finds out where to begin, and each
-  one reads all the pages before it remembers where it stopped. An event is gone only when the calendar says so
-  of that very event. An account that does not answer is told once a day.
+  there, and the model only hears when there is something. The messages are already here, so they are looked at
+  every half minute, and a talk is told when it pauses for three, the groups too. This is how it knows their life.
+  A message alone says little, and to be woken by each one would leave it no rest. The first look only finds out
+  where to begin, and each one reads all the pages before it remembers where it stopped. An event is gone only
+  when the calendar says so of that very event. An account that does not answer is told once a day.
 - **Rounds.** Every few hours of the day it looks at everything at once, because the best of what it has to say
   is in two places: a charge in the finance program, and the note that says it was cancelled.
 - **The night.** At four it reads the talks of the day, puts its notes in order, and the conversation begins

@@ -10,6 +10,7 @@ import logging
 import time
 from asyncio import sleep, timeout
 from collections.abc import Awaitable, Callable
+from itertools import count
 from pathlib import Path
 
 from genius.door import Door
@@ -19,7 +20,8 @@ from genius.rules import Connector
 from genius.store import Store
 
 LOG = logging.getLogger("news")
-EVERY, LIMIT = 300, 120  # seconds between two looks, and for one of them
+SOON, EVERY = 30, 300  # seconds between two looks at what is already here, and at what is asked outside
+LIMIT = 120  # and for one of them
 AGAIN = 24 * 3600  # before it says once more that an account does not answer
 YOURS = "(You changed something in this account a moment ago, so this may be your own doing.)"
 DOWN = "The account {name} does not answer: {why}. What depends on it waits. Tell them once, if they need it."
@@ -68,12 +70,15 @@ def late(copied: Path, store: Store) -> str:
 
 
 async def run(door: Door, programs: Programs, wake: Callable[[str], Awaitable[None]]) -> None:
-    while True:
-        if old := late(programs.data / "copied", door.store):
+    for turn in count():
+        outside = turn % (EVERY // SOON) == 0
+        if outside and (old := late(programs.data / "copied", door.store)):
             await wake(old)
         for connector in door.rules.connectors:
+            if not (outside or connector.program):
+                continue
             key = programs.linked(connector) if connector.program else door.keys.named(connector.name)
             linked = hasattr(connector.code, "news") and key
             if linked and (lines := await look(connector, door, str(programs.copy(connector)))):
                 await wake(f"{connector.title}\n" + "\n".join(lines))
-        await sleep(EVERY)
+        await sleep(SOON)

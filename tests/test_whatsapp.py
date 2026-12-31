@@ -23,8 +23,8 @@ TABLES = """
 CREATE TABLE chats(jid, kind, name, last_message_ts, archived DEFAULT 0, muted_until DEFAULT 0);
 CREATE TABLE contacts(jid, phone, push_name, full_name);
 CREATE TABLE messages(rowid INTEGER PRIMARY KEY AUTOINCREMENT, chat_jid, chat_name, msg_id, sender_jid,
-  sender_name, ts INTEGER, from_me, text, display_text, quoted_msg_id, reaction_to_id, media_type,
-  media_caption, filename, media_key, deleted_at, revoked DEFAULT 0);
+  sender_name, ts INTEGER, from_me, text, display_text, quoted_msg_id, reaction_to_id, reaction_emoji,
+  media_type, media_caption, filename, media_key, deleted_at, revoked DEFAULT 0);
 INSERT INTO chats(jid, kind, name, last_message_ts, muted_until) VALUES
   ('5521@s.whatsapp.net','dm','Clínica Vida',1,0), ('9@g.us','group','Futebol',1,0),
   ('5522@s.whatsapp.net','dm','Promo',1,-1);
@@ -185,75 +185,45 @@ def test_what_was_taken_back_leaves_the_copy(tmp_path: Path, account: Path) -> N
         assert base.execute("SELECT count(*) FROM search WHERE search MATCH 'errado'").fetchone() == (0,)
 
 
-def test_a_talk_is_told_when_it_pauses_and_the_groups_too(
+def test_what_an_answer_or_a_reaction_is_to_is_there_to_follow(tmp_path: Path, account: Path) -> None:
+    whatsapp = programs(tmp_path).connectors[0]
+    wrote(account, "dá pra ser quinta?", from_me=1, msg_id="ASKED")
+    wrote(account, "uhum", quoted_msg_id="ASKED")
+    wrote(account, "", reaction_to_id="ASKED", reaction_emoji="👍")
+    wrote(account, "", reaction_to_id="ASKED", reaction_emoji="")  # they took it back
+    whatsapp.code.share(account, tmp_path, "America/Sao_Paulo")
+    with sqlite3.connect(tmp_path / "messages.db") as base:
+        said = base.execute("SELECT text, answers FROM messages ORDER BY n").fetchall()
+    assert said == [("dá pra ser quinta?", None), ("uhum", "ASKED"), ("👍", "ASKED")]
+
+
+def test_it_is_told_that_something_came_once_they_pause(
     tmp_path: Path, account: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ours = programs(tmp_path)
     whatsapp = ours.connectors[0]
 
     async def life(home: Home) -> None:
-        async def looked() -> str:
+        async def told() -> bool:
             whatsapp.code.share(account, ours.copy(whatsapp), "America/Sao_Paulo")
-            return "\n".join(await news.look(whatsapp, home.door, str(ours.copy(whatsapp))))
+            return bool(await news.look(whatsapp, home.door, str(ours.copy(whatsapp))))
 
-        def ago(seconds: float, text: str, chat: str = "5521@s.whatsapp.net", **more: Any) -> None:
-            wrote(account, text, chat=chat, ts=int(time.time() - seconds), **more)
+        def ago(seconds: float, text: str, **more: Any) -> None:
+            wrote(account, text, ts=int(time.time() - seconds), **more)
 
-        ago(9e6, "antiga")
-        assert await looked() == ""
-        ago(290, "oi, tudo bem?")
-        ago(280, "podemos passar pra sexta?")
-        ago(270, "pode ser", from_me=1)  # they were there, and it still teaches something
-        ago(260, "", media_type="audio", msg_id="V1")
+        assert not await told()  # nothing came yet
+        for month in (5, 1, 3):  # it was just linked, and the phone sends the old ones in its own order
+            ago(month * 30 * 24 * 3600, "do ano passado")
+            assert not await told()
         ago(200, "a pelada virou 20h", chat="9@g.us")
-        ago(250, "vai ter bolo?", chat="5522@s.whatsapp.net")
-        ago(2, "e vela", chat="5522@s.whatsapp.net")
-        said = await looked()
-        first, group = said.index("Clínica Vida [chat 5521@"), said.index("Futebol, a group [chat 9@g.us]")
-        lines = said[first:group].splitlines()[1:]
-        assert [line.split(" ", 2)[2] for line in lines] == [
-            "Clínica Vida: oi, tudo bem?",
-            "Clínica Vida: podemos passar pra sexta?",
-            "me: pode ser",
-            "Clínica Vida: [áudio, id V1]",
-        ]
-        assert "a pelada virou 20h" in said[group:] and "bolo" not in said  # that one is still going
-        assert await looked() == ""  # each one only once
-        monkeypatch.setattr(whatsapp.code, "PAUSE", 1)
-        said = await looked()
-        assert "vai ter bolo?" in said and "e vela" in said and "pelada" not in said  # whole, and alone
-        monkeypatch.setattr(whatsapp.code, "PAUSE", 180)
-        monkeypatch.setattr(whatsapp.code, "LONG", 100)
-        monkeypatch.setattr(whatsapp.code, "LINES", 2)
-        for seconds, text in ((120, "gol"), (60, "x" * 2000), (1, "outro gol")):
-            ago(seconds, text, chat="9@g.us")
-        said = (
-            await looked()
-        )  # one that does not pause comes in pieces, and what does not fit is there to read
-        assert (
-            "(1 more before these, from n " in said and "outro gol" in said and "there is more of it" in said
-        )
-
-    (tmp_path / "home").mkdir()
-    at_home(tmp_path / "home", life)
-
-
-def test_the_months_that_come_when_it_is_linked_are_news_to_nobody(tmp_path: Path, account: Path) -> None:
-    ours = programs(tmp_path)
-    whatsapp = ours.connectors[0]
-
-    async def life(home: Home) -> None:
-        async def looked() -> str:
-            whatsapp.code.share(account, ours.copy(whatsapp), "America/Sao_Paulo")
-            return "\n".join(await news.look(whatsapp, home.door, str(ours.copy(whatsapp))))
-
-        assert await looked() == ""  # nothing came yet
-        for month in (5, 1, 3):  # in the order that the phone wants
-            wrote(account, "do ano passado", ts=int(time.time()) - month * 30 * 24 * 3600)
-            assert await looked() == ""
-        wrote(account, "e hoje?", ts=int(time.time()) - 200)
-        said = await looked()
-        assert "e hoje?" in said and "do ano passado" not in said
+        assert await told() and not await told()  # a group too, and only once
+        ago(190, "comprei o pão", from_me=1)
+        assert await told()  # what they wrote themselves, with nobody answering
+        ago(20, "oi")
+        ago(5, "tá aí?")
+        assert not await told()  # they are still writing
+        monkeypatch.setattr(whatsapp.code, "LONG", 10)
+        assert await told()  # and it does not wait forever for them to stop
 
     (tmp_path / "home").mkdir()
     at_home(tmp_path / "home", life)

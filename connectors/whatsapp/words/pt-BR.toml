@@ -1,13 +1,4 @@
 title = "WhatsApp"
 
 [words]
-photo = "foto"
-image = "foto"
-video = "vídeo"
-gif = "vídeo"
-audio = "áudio"
-ptt = "áudio"
-document = "arquivo"
-sticker = "figurinha"
-location = "lugar no mapa"
 link = "Escreva o seu número e gere o código. No celular, abra o WhatsApp, toque em Aparelhos conectados, depois em Conectar com número de telefone, e digite o código. O seu assistente lê todas as conversas, com os grupos, guarda na memória o que importa na sua vida, e nunca envia nada por lá. O programa que faz a ligação não é do WhatsApp."

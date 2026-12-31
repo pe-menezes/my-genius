@@ -8,7 +8,8 @@ Nobody taught it each case. This project puts that same thing on a server, behin
 what it lacks there.
 
 So no use case is written in the code. If a request needs a new piece, it is at most a connector for a
-new account.
+new account. And the code never does what the harness would do by itself: it wakes it, takes it to an account, keeps
+what must not be lost and holds it back. To read, to choose and to understand is its part.
 
 ## Two places
 
@@ -171,11 +172,13 @@ Nobody has to ask. Three things wake it, and none of them is an order to speak: 
 it ends the turn with nothing said.
 
 - **News** (`genius/news.py`). Plain code asks each account every five minutes, the connector says what is new
-  there, and the model only hears when there is something. The messages are already here, so they are looked at
-  every half minute, and a talk is told when it pauses for three, the groups too. This is how it knows their life.
-  A message alone says little, and to be woken by each one would leave it no rest. The first look only finds out
-  where to begin, and each one reads all the pages before it remembers where it stopped. An event is gone only
-  when the calendar says so of that very event. An account that does not answer is told once a day.
+  there, and the model only hears when there is something. The first look only finds out where to begin, and each
+  one reads all the pages before it remembers where it stopped. An event is gone only when the calendar says so
+  of that very event. An account that does not answer is told once a day.
+- **Their messages** are already here, so they are looked at every half minute. Once people pause, it is told that
+  something came, and nothing else. It reads from where its own ledger says that it stopped, follows the threads and
+  keeps what matters, as it would on a laptop if somebody asked it to catch up. Off for a day, or in a new
+  conversation, it goes on from the same place.
 - **Rounds.** Every few hours of the day it looks at everything at once, because the best of what it has to say
   is in two places: a charge in the finance program, and the note that says it was cancelled.
 - **The night.** At four it reads the talks of the day, puts its notes in order, and the conversation begins

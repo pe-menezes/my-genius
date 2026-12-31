@@ -36,10 +36,13 @@ INSERT INTO chats(jid, kind, name, last_message_ts, muted_until) VALUES
   ('5522@s.whatsapp.net','dm','Promo',1,-1);
 INSERT INTO contacts VALUES('5521@s.whatsapp.net','5521','Clinica','Clínica Vida');
 """
-WACLI = """#!/usr/bin/env python3
+WACLI = (
+    """#!/usr/bin/env python3
 import fcntl, signal, sqlite3, sys, time
 from pathlib import Path
-home, words = Path(sys.argv[2]), sys.argv[3:]
+home, words, TABLES = Path(sys.argv[2]), sys.argv[3:], """
+    + repr(TABLES)
+    + """
 said = lambda text: (home / "calls").open("a").write(text + "\\n")
 def leave(text):
     said(f"{words[0]} {words[1]}: {text}"), sys.exit(text)
@@ -75,6 +78,8 @@ elif words[0] == "auth":
         time.sleep(0.02)
     session.execute("INSERT INTO whatsmeow_device VALUES('5521')")
     base = sqlite3.connect(home / "wacli.db", isolation_level=None)
+    if not base.execute("SELECT 1 FROM sqlite_master WHERE name='messages'").fetchone():
+        base.executescript(TABLES)
     for number in range(3):
         time.sleep(0.4)
         old = ("5521@s.whatsapp.net", f"OLD{number}", "5521@s.whatsapp.net", time.time() - 9e6, 0, "antiga")
@@ -86,6 +91,7 @@ elif not device():
 else:
     time.sleep(60)
 """
+)
 
 
 @pytest.fixture
@@ -107,6 +113,11 @@ def joined(home: Path) -> None:
         base.execute("INSERT INTO whatsmeow_device VALUES('KEYS')")
 
 
+def said(copy: Path) -> list[str]:
+    with closing(sqlite3.connect(copy / "messages.db")) as base:
+        return [text for (text,) in base.execute("SELECT text FROM messages ORDER BY n")]
+
+
 def wrote(home: Path, text: str, chat: str = "5521@s.whatsapp.net", **more: Any) -> None:
     row = {"chat_jid": chat, "msg_id": f"M{time.time_ns()}", "sender_jid": chat, "ts": int(time.time())}
     row |= {"from_me": 0, "text": text, "media_key": "SECRET"} | more
@@ -114,6 +125,10 @@ def wrote(home: Path, text: str, chat: str = "5521@s.whatsapp.net", **more: Any)
         base.execute(
             f"INSERT INTO messages({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values())
         )
+
+
+async def nobody(text: str) -> None:
+    raise AssertionError(text)
 
 
 def programs(tmp_path: Path) -> Programs:
@@ -133,14 +148,14 @@ def test_the_computer_reads_the_messages_and_not_what_opens_the_account(
         changed.append(1)
 
     async def go() -> None:
-        keeping = asyncio.create_task(ours.run(moved))
+        keeping = asyncio.create_task(ours.run(moved, nobody))
         await asyncio.sleep(0.2)
         assert changed == [] and not (account / "calls").exists()
         joined(account)
         wrote(account, "Seu exame está pronto")
         wrote(account, "", media_type="document", filename="exame.pdf", msg_id="F1")
         keeping.cancel()
-        keeping = asyncio.create_task(ours.run(moved))
+        keeping = asyncio.create_task(ours.run(moved, nobody))
         for _ in range(100):
             if (account / "calls").exists() and (ours.copy(whatsapp) / "messages.db").exists():
                 break
@@ -253,7 +268,7 @@ class Linking:
 
     def __init__(self, tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("genius.programs.AGAIN", 0.05)
-        self.home, self.ours, self.changes = home, programs(tmp_path), 0
+        self.home, self.ours, self.changes, self.told = home, programs(tmp_path), 0, list[str]()
         self.whatsapp = next(c for c in self.ours.connectors if c.name == "whatsapp")
         rules, nobody = Rules.load(ROOT / "connectors"), cast(Any, None)
         folder = tmp_path / "shared"
@@ -261,6 +276,14 @@ class Linking:
 
     async def changed(self) -> None:
         self.changes += 1
+
+    async def tell(self, text: str) -> None:
+        self.told.append(text)
+
+    def here(self) -> list[str]:
+        """What there is of the account, in the service and at the computer."""
+        both = (self.home, self.ours.copy(self.whatsapp))
+        return [path.name for folder in both for path in folder.iterdir()]
 
     def calls(self) -> str:
         return (self.home / "calls").read_text() if (self.home / "calls").exists() else ""
@@ -275,7 +298,7 @@ class Linking:
 
     def run(self, life: Callable[[], Awaitable[None]]) -> None:
         async def go() -> None:
-            keeping = asyncio.create_task(self.ours.run(self.changed))
+            keeping = asyncio.create_task(self.ours.run(self.changed, self.tell))
             await life()
             keeping.cancel()
             async with self.ours.alone(self.whatsapp):  # and what stays open leaves
@@ -346,18 +369,68 @@ def test_unlinked_here_it_leaves_the_phone_too(linking: Linking) -> None:
     assert "Logged out." in said[0] and "locked" not in said[0]
 
 
-def test_taken_off_the_phone_it_is_not_linked_and_can_be_again(linking: Linking) -> None:
-    joined(linking.home)
-    (linking.home / "SESSION_REVOKED").write_text("reason=logged out\n")
+def test_taken_off_on_the_phone_it_is_over_here_too(linking: Linking) -> None:
+    copy = linking.ours.copy(linking.whatsapp)
 
     async def life() -> None:
-        assert not linking.ours.linked(linking.whatsapp)
-        (linking.home / "typed").touch()
         linking.accounts.pair("whatsapp", "5521999999999")
-        await linking.until(lambda: linking.ours.linked(linking.whatsapp))
+        await linking.until(lambda: bool(linking.code()))
+        (linking.home / "typed").touch()
+        await linking.until(lambda: "sync --follow" in linking.calls())
+        wrote(linking.home, "só para esta conta")
+        await asyncio.sleep(0.2)
+        assert "só para esta conta" in said(copy) and linking.told == []
+        await linking.ours.call("whatsapp_file", {"chat": "5521@s.whatsapp.net", "id": "F1"})
+        (linking.home / "SESSION_REVOKED").write_text("reason=logged out\n")
+        await linking.until(lambda: linking.here() == [])
+        await asyncio.sleep(0.2)
+        (told,) = linking.told  # once, and they know what became of it
+        assert told.startswith("WhatsApp is no longer linked") and linking.changes == 2
+        linking.accounts.pair("whatsapp", "5511888888888")  # and the next phone begins with its own
+        await linking.until(lambda: bool(linking.code()))
+        (linking.home / "typed").touch()
+        await linking.until(lambda: linking.ours.linked(linking.whatsapp) and "messages.db" in linking.here())
+        await linking.until(lambda: len(said(copy)) == 3)
+        assert set(said(copy)) == {"antiga"} and len(linking.told) == 1
 
     linking.run(life)
-    assert "revoked" not in linking.calls()
+
+
+def test_taken_off_while_it_was_away_it_is_over_as_soon_as_it_is_back(linking: Linking) -> None:
+    joined(linking.home)
+    (linking.home / "SESSION_REVOKED").write_text("reason=logged out\n")
+    for name in ("linked", "messages.db"):
+        (linking.ours.copy(linking.whatsapp) / name).write_text("2026-12-31 02:00:00")
+
+    async def life() -> None:
+        await linking.until(lambda: linking.here() == [])
+        assert len(linking.told) == 1
+
+    linking.run(life)
+
+
+@pytest.mark.parametrize("why", ["it is busy", "its file is not there", "it waits for the phone"])
+def test_what_cannot_be_told_now_is_not_over(
+    linking: Linking, why: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("genius.accounts.PAIRING", 1.0)
+    base = linking.home / "session.db"
+    if why == "it is busy":
+        joined(linking.home)
+    kept = linking.ours.copy(linking.whatsapp) / "messages.db"
+    kept.write_text("")
+
+    async def life() -> None:
+        if why == "it waits for the phone":
+            linking.accounts.pair("whatsapp", "5521999999999")
+            await linking.until(lambda: bool(linking.code()))
+        await asyncio.sleep(0.4)
+        assert kept.exists() and "wacli.db" in linking.here() and linking.told == []
+        await linking.until(lambda: not linking.accounts.pairing)
+
+    with closing(sqlite3.connect(base if why == "it is busy" else ":memory:", isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        linking.run(life)
 
 
 ZONE = ZoneInfo("America/Sao_Paulo")

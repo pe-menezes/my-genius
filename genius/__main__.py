@@ -175,7 +175,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
         group.create_task(tidy())
         group.create_task(clock.run(ring, lambda text: event(f"Alarm: {text}")))
         group.create_task(news.run(door, programs, event))
-        group.create_task(programs.run(moved))
+        group.create_task(programs.run(moved, event))
         group.create_task(rounds(link, clock, person))
 
 

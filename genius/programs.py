@@ -22,6 +22,10 @@ from genius.rules import Connector
 
 LOG = logging.getLogger("programs")
 AGAIN, LEAVE = 30, 10  # seconds between two looks at each program, and that it has to close by itself
+LEFT = (
+    "{title} is no longer linked: they took it off on their phone, or it left by itself. What was here of it "
+    "is gone, and your notes stay. Tell them, and that they can link it again on the page of the accounts."
+)
 
 
 class Programs:
@@ -54,6 +58,13 @@ class Programs:
         with suppress(Exception):
             self._known[connector.name] = bool(connector.code.linked(self.home(connector)))
         return self._known.get(connector.name, False)
+
+    def left(self, connector: Connector) -> bool:
+        """They took it off, and it is certain. What cannot be read now may still be linked, and one that
+        waits for the phone is on its way."""
+        with suppress(Exception):
+            return not self._turn[connector.name].locked() and connector.code.left(self.home(connector))
+        return False
 
     @asynccontextmanager
     async def alone(self, connector: Connector) -> AsyncIterator[None]:
@@ -138,12 +149,20 @@ class Programs:
                 return str(await connector.code.call(name, given, run, self.copy(connector)))
         return None
 
-    async def run(self, changed: Callable[[], Awaitable[None]]) -> None:
-        """Keep each program that is linked open, and copy what there is to read."""
+    async def run(
+        self, changed: Callable[[], Awaitable[None]], tell: Callable[[str], Awaitable[None]]
+    ) -> None:
+        """Keep each program that is linked open, and copy what there is to read. When they take it off on the
+        phone it is over here too, as when they do it on the page."""
         known = {c.name: self.linked(c) for c in self.connectors}
         while True:
             for connector in self.connectors:
                 name = connector.name
+                if self.left(connector):
+                    async with self.alone(connector):
+                        if (self.copy(connector) / "linked").exists():
+                            await tell(LEFT.format(title=connector.title))
+                        self.forget(connector)
                 if (linked := self.linked(connector)) != known[name]:
                     known[name] = linked
                     await changed()

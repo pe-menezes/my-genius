@@ -78,6 +78,11 @@ def linked(home: Path) -> bool:
         return there.execute("SELECT 1 FROM whatsmeow_device LIMIT 1").fetchone() is not None
 
 
+def left(home: Path) -> bool:
+    """They took it off the phone, or no phone took the code. With its files away, nothing can be told."""
+    return (home / "session.db").exists() and not linked(home)
+
+
 async def call(name: str, given: dict[str, Any], run: Any, copy: Path) -> str:
     """Each one in a place of its own, away from the files of the person: this is only to read."""
     (copy / "files").mkdir(exist_ok=True)

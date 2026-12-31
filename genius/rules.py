@@ -14,11 +14,12 @@ import tomllib
 import unicodedata
 from base64 import b64decode
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from html import escape, unescape
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict, cast
 from urllib.parse import urlsplit
 
 Act = Literal["pass", "ask", "deny"]
@@ -30,6 +31,38 @@ UNREADABLE = "What this is about could not be read ({why}), so they could not be
 ADDRESS = re.compile(r"[\w.+%-]{1,64}@[\w-]+(?:\.[\w-]+)+")
 LABEL = re.compile(r"\W*(\w+(?: \w+)*)\W*:")
 SPACES = re.compile(r"^ +| {2,}", re.M)
+
+
+class Finding(TypedDict, total=False):
+    """What a connector can add to the service's decision."""
+
+    act: Act
+    why: str
+    title: str
+    show: dict[str, str]
+    also: str
+    warn: str
+    names: str
+    read: bool
+
+
+def finding(value: object) -> Finding:
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or value.keys() - Finding.__annotations__.keys():
+        raise ValueError("invalid connector result")
+    if value.get("act", "ask") not in ("ask", "deny", "pass") or not isinstance(
+        value.get("read", False), bool
+    ):
+        raise ValueError("invalid decision")
+    shown = value.get("show", {})
+    if not isinstance(shown, dict) or any(
+        not isinstance(part, str) for pair in shown.items() for part in pair
+    ):
+        raise ValueError("invalid card fields")
+    if any(not isinstance(v, str) for k, v in value.items() if k not in ("show", "read")):
+        raise ValueError("invalid description")
+    return cast(Finding, value)
 
 
 @dataclass(frozen=True)
@@ -48,6 +81,8 @@ class Verdict:
     also: str = ""  # what they should know before they say yes, as it is now
     warn: str = ""  # what the assistant should know before it goes
     names: str = ""  # who is in what it is about, when it reaches nobody: the account may name them
+    conditional: bool = False  # only these rules let the connector establish an exception
+    read: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,6 +112,9 @@ class Http:
     done: re.Pattern[bytes] | None  # what an answer has to say for it to be done
     refused: re.Pattern[bytes] | None  # in an answer that looks fine, what says that it was not
 
+    conditional: bool = False
+    read: bool = False
+
     def fits(self, method: str, path: str, body: bytes) -> bool:
         return (
             self.method in (method, "*")
@@ -93,6 +131,8 @@ class Connector:
     mcp: str = ""
     free: frozenset[str] = frozenset()
     deny: frozenset[str] = frozenset()
+    ask: frozenset[str] = frozenset()
+    conditional: frozenset[str] = frozenset()
     titles: dict[str, str] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
     who: tuple[str, ...] = ()
@@ -119,6 +159,19 @@ class Connector:
         tools, skill, words = raw.get("tools", {}), folder / "SKILL.md", folder / "words" / f"{language}.toml"
         said = tomllib.loads(words.read_text(encoding="utf-8")) if words.is_file() else {}
         titles = tools.get("titles", {}) | said.get("titles", {})
+        if raw.get("writes", "ask") not in ("pass", "ask", "deny"):
+            raise ValueError("invalid default write policy")
+        for rule in raw.get("http", ()):
+            if rule.get("act") not in ("deny", "pass", "ask"):
+                raise ValueError("invalid HTTP policy")
+            for flag, act in (("conditional", "ask"), ("read", "pass")):
+                enabled = rule.get(flag, False)
+                if not isinstance(enabled, bool) or (enabled and rule["act"] != act):
+                    raise ValueError(f"invalid HTTP {flag} policy")
+        for policy in ("free", "deny", "ask", "conditional", "together"):
+            names = tools.get(policy, [])
+            if not isinstance(names, list) or not all(isinstance(name, str) and name for name in names):
+                raise ValueError(f"invalid tools.{policy} policy")
         return Connector(
             name=raw["name"],
             title=said.get("title") or raw.get("title", raw["name"]),
@@ -126,6 +179,8 @@ class Connector:
             mcp=raw.get("mcp", ""),
             free=frozenset(tools.get("free", ())),
             deny=frozenset(tools.get("deny", ())),
+            ask=frozenset(tools.get("ask", ())),
+            conditional=frozenset(tools.get("conditional", ())),
             titles=titles,
             labels=tools.get("labels", {}) | said.get("labels", {}),
             who=tuple(tools.get("who", ())),
@@ -141,7 +196,10 @@ class Connector:
                     re.compile(r["body"].encode()) if "body" in r else None,
                     r["act"],
                     titles.get(r.get("title", ""), r.get("title", "")),
-                    *(re.compile(r[say].encode()) if say in r else None for say in ("done", "refused")),
+                    done=re.compile(r["done"].encode()) if "done" in r else None,
+                    refused=re.compile(r["refused"].encode()) if "refused" in r else None,
+                    conditional=r.get("conditional", False),
+                    read=r.get("read", False),
                 )
                 for r in raw.get("http", ())
             ),
@@ -361,13 +419,29 @@ class Rules:
             if act == "ask" and body:
                 describe = getattr(connector.code, "describe", None)
                 try:
-                    text = describe(tool, body) if describe else body.decode()
-                except ValueError:
+                    description = describe(tool, body) if describe else body.decode()
+                    if isinstance(description, tuple):
+                        text, given = description
+                    else:
+                        text = description
+                    if not isinstance(text, str) or not isinstance(given, dict):
+                        raise ValueError("invalid description")
+                except TypeError, ValueError:
                     return Verdict("deny", title, UNREADABLE.format(why="unreadable submission"))
             if "?" in path:  # query data goes with the body, which is forgotten afterwards
                 text, where = "\n".join(filter(None, (where, text))), ""
             return Verdict(
-                act, title, where, text, body=body, same=same, connector=connector, tool=tool, given=given
+                act,
+                title,
+                where,
+                text,
+                body=body,
+                same=same,
+                connector=connector,
+                tool=tool,
+                given=given,
+                conditional=bool(rule and rule.conditional),
+                read=method in LOOKS or bool(rule and rule.read),
             )
         return Verdict("pass", body=body)
 
@@ -378,13 +452,21 @@ class Rules:
         if message is None:
             return Verdict("deny", connector.title, "unreadable or batched call")
         if message.get("method") != "tools/call":
-            return Verdict("pass", body=body, connector=connector, tool=str(message.get("method")))
-        call, params = message.get("id"), message.get("params") or {}
-        given, about = params.get("arguments") or {}, params.get("_meta") or {}
-        if not isinstance(given, dict) or not isinstance(about, dict):
+            return Verdict("pass", body=body, connector=connector, tool=str(message.get("method")), read=True)
+        call, params = message.get("id"), message.get("params")
+        if not isinstance(params, dict) or type(call) not in (str, int):
+            return Verdict("deny", connector.title, "unreadable call")
+        given, about = params.get("arguments", {}), params.get("_meta", {})
+        name = params.get("name")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or not isinstance(given, dict)
+            or not isinstance(about, dict)
+        ):
             return Verdict("deny", connector.title, "unreadable call", call=call)
         # What goes on is what the person can see, and what the protocol says of itself. Nothing else.
-        name, sent = str(params.get("name", "")), dict(given)
+        sent = dict(given)
         for words, html in connector.html.items():
             if isinstance(given.get(words), str) and given[words] and not given.get(html):
                 sent.pop(words)
@@ -394,20 +476,34 @@ class Rules:
         ready = json.dumps(out, ensure_ascii=False).encode()
         title = connector.titles.get(name, f"{connector.title}: {name}")
         whole = Verdict("pass", title, "", "", call, ready, "", connector, name, given)
+        if name in connector.deny:
+            return replace(whole, act="deny")
         if frozen:
             return replace(whole, act="ask")
         for blind in (name, *(f"{name}.{argument}" for argument in given)):
             if blind in connector.instead:  # the card would not show what goes out, or to whom
                 return replace(whole, act="deny", facts=connector.instead[blind])
-        if name in connector.free or name in self.looks.get(connector.name, ()):
-            return whole
+        # A remote hint cannot silence a local check, including those on otherwise free tools.
+        fixed = connector.ask | connector.together
+        conditional = name in connector.conditional and name not in fixed
+        if name not in fixed and not conditional:
+            if name in connector.free:
+                return whole
+            if name in self.looks.get(connector.name, ()):
+                return replace(whole, read=True)
         try:
             facts, text = readable(given, connector.labels)
         except ValueError:
             return replace(whole, act="deny", facts=UNREADABLE.format(why="unreadable attachment"))
         same = json.dumps([connector.name, name, given], sort_keys=True).encode()
-        act: Act = "deny" if name in connector.deny else "ask"
-        return replace(whole, act=act, facts=facts, text=text, same=hashlib.sha256(same).hexdigest())
+        return replace(
+            whole,
+            act="ask",
+            facts=facts,
+            text=text,
+            same=hashlib.sha256(same).hexdigest(),
+            conditional=conditional,
+        )
 
     async def look(self, verdict: Verdict, read: Read, zone: str = "UTC") -> Verdict:
         """What only the code of a connector knows: which message an id is, whether this event has guests.
@@ -415,11 +511,13 @@ class Rules:
         connector = verdict.connector
         if connector is None or connector.code is None or not verdict.tool or verdict.act == "deny":
             return verdict
-        if verdict.tool in self.looks.get(connector.name, ()) or verdict.tool.split(" ")[0] in LOOKS:
+        if verdict.read:
             return verdict
         try:
             words = connector.words | {"here": zone}  # where they are, for what has an hour
-            found = await connector.code.see(verdict.tool, verdict.given, read, words) or {}
+            found = finding(await connector.code.see(verdict.tool, deepcopy(verdict.given), read, words))
+            if found.get("act") == "pass" and verdict.act != "pass" and not verdict.conditional:
+                raise ValueError("only a conditional rule can release an action")
         except (OSError, LookupError, TypeError, ValueError, AttributeError) as error:
             why = str(error) if isinstance(error, OSError) else type(error).__name__
             return replace(verdict, act="deny", facts=UNREADABLE.format(why=why))
@@ -436,7 +534,16 @@ class Rules:
         title = str(found.get("title") or verdict.title)
         also, warn, names = (str(found.get(name, "")) for name in ("also", "warn", "names"))
         facts = "\n".join(part for part in (facts, also) if part)
-        now = replace(verdict, act=act, title=title, facts=facts, text=text, seen=seen, same=same)
+        now = replace(
+            verdict,
+            act=act,
+            title=title,
+            facts=facts,
+            text=text,
+            seen=seen,
+            same=same,
+            read=act == "pass" and found.get("read", False),
+        )
         return replace(now, also=also, warn=warn, names=names)
 
     def outcome(

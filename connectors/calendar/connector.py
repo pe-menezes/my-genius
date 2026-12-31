@@ -8,14 +8,14 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from genius.rules import Read, fact, pages
+from genius.rules import Finding, Read, fact, pages
 
 Words = dict[str, str]
 PEOPLE = ("attendees", "addedAttendees", "removedAttendeeEmails")
 GONE = "could not be found or has been deleted"  # as Google says it
 
 
-async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dict[str, Any] | None:
+async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> Finding | None:
     if tool not in ("create_event", "update_event", "delete_event", "respond_to_event"):
         return None
     edges = [given[name] for name in ("startTime", "endTime") if given.get(name)]
@@ -112,13 +112,10 @@ async def left(one: str, was: str, read: Read, words: Words) -> str:
 
 
 async def own(read: Read) -> dict[str, Any]:
-    """The calendar of the person, that goes by their own address, and the others they see. Google does not
-    say which one it is, so it is the one with the name of the main one, and with two of those, none is."""
+    """A matching title is not evidence that a calendar is this person's primary calendar."""
     calendars = (await read("list_calendars", {})).get("calendars") or []
-    page = await read("list_events", {"pageSize": 1})
-    same = [one["id"] for one in calendars if one.get("summary") == page.get("summary")]
-    main = same[0] if len(same) == 1 else "primary"
-    return {"id": main, "all": calendars}
+    main = [one["id"] for one in calendars if one.get("primary") is True and one.get("id")]
+    return {"id": main[0] if len(main) == 1 else "primary", "all": calendars}
 
 
 def mail(guest: Any) -> str:

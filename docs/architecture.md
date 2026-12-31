@@ -144,17 +144,18 @@ no key leaves, and that nothing a connector marks goes out without a yes.
 
 A connector is a folder. `connector.toml` says where the account lives and what is free, with lists. When lists
 are not enough, `connector.py` says what a call is about. `words/` has what the person reads, in each language,
-and `SKILL.md` teaches the assistant to use the account. The Genius knows this shape and has no line of code
-about any account. Take the folder away and the account is gone, with all that came with it.
+and `SKILL.md` teaches the assistant to use the account. Installed Python runs inside the service, with
+access to secrets. Review it like the service itself. Removing the code does not erase an account's data.
+Disconnect the account before removing its folder.
 
 - **Accounts with an MCP server** (Gmail and Calendar have official ones) are used by the harness directly, as
-  it uses any other. **What the account itself says that only looks is free**, also the tool that appears
-  tomorrow. Any other one waits for the yes until the connector says otherwise, and so does whatever the key
-  would open beside the tools. A call that the card could not show, like sending a draft by its number, is
+  it uses any other. A read-only hint can release an unclassified tool. Local denials, mandatory approvals,
+  groups and conditional checks take precedence over that hint. A new tool with no policy or hint waits
+  for a yes. A valid empty tool list clears the previous hints, including after a restart. A call that the card could not show, like sending a draft by its number, is
   refused with the way to do it in the open.
 - **What a call is about.** `see` in `connector.py` runs in the service, with the key, and may look at the
-  account: which message an id is, whether this event has guests. It frees a call, stops it, or puts words in
-  the place of a number on the card. So "dentist on Thursday at ten" goes at once, the same with a guest waits,
+  account to see which message an id is or whether an event has guests. It can stop a call, put words in
+  the place of a number on the card or release an explicitly conditional action. So "dentist on Thursday at ten" goes at once, the same with a guest waits,
   and the card of an e-mail in the trash says who wrote it and about what. What it cannot read is not done.
 - **Twenty of a kind are one card** (`together`), and each of them is on it. After the yes each one is looked at
   again, and what is not as they saw it is not done.
@@ -172,7 +173,8 @@ about any account. Take the folder away and the account is gone, with all that c
   A phone that has revoked the link is checked before the queue is replayed. Personal notes are independent
   of the link.
 - **Accounts with a plain API** (GitHub) are ruled by address. Cloning, branches and pull requests in what is
-  theirs are free. The main branch, tags, a merge and what is of others wait. A merge has to say which version it
+  theirs are free when the owner and the default branch are known. The default branch, protected names,
+  deletions, tags, a merge and what is of others wait. A merge has to say which version it
   is, so GitHub itself refuses one that is newer than what they saw.
 - **An account that only speaks through a program** (WhatsApp, `genius/programs.py`) has it running in the
   service, beside the keys, because what it keeps opens the account. The computer gets a copy of what there is
@@ -180,8 +182,9 @@ about any account. Take the folder away and the account is gone, with all that c
   the person, and who sends it is them. The phone is joined with a code on the page. The program lets only one of
   itself into the account, so linking, unlinking and listening take turns, and the months of messages that come
   after the code are neither cut nor told as news.
-- **The brake is never the connector's.** It says what each action is, the service decides. A connector that
-  could release itself would be a way around the person.
+- **The service applies the policy.** Only `tools.conditional` and HTTP rules with `conditional = true` can
+  change from asking to passing on the evidence in a connector's `Finding`. Invalid decisions stop the call.
+  This contract catches integration errors. Installed Python is trusted code and has no sandbox here.
 - **A connector of one person lives outside**, in the repository of the program it speaks to, and is only
   installed here.
 

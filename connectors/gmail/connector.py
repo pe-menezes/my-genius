@@ -10,7 +10,7 @@ import unicodedata
 from email.utils import parseaddr
 from typing import Any
 
-from genius.rules import Read, fact
+from genius.rules import Finding, Read, fact
 
 AWAY = {"TRASH", "SPAM"}
 MAY = {
@@ -24,7 +24,7 @@ READS = True  # what came is for the assistant to go and read, and here it is on
 Words = dict[str, str]
 
 
-async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dict[str, Any] | None:
+async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> Finding | None:
     if tool == "create_filter":
         return await filter_of(given, read, words)
     if "label" in tool:
@@ -32,12 +32,12 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
         if AWAY & {str(name).upper() for name in named}:
             return {"act": "deny", "why": "Use trash_thread or mark_thread_spam: they have to see what goes."}
         return None
+    if tool in ("reply", "forward") and not (given.get("to") or given.get("cc") or given.get("bcc")):
+        return {"act": "deny", "why": "Fill to: they have to see who gets it."}
     if "threadId" in given:
         thread = await read("get_thread", {"threadId": given["threadId"], "messageFormat": "MINIMAL"})
         subject = f"{line(thread['messages'], words)} [{given['threadId']}]"
         return {"show": {"threadId": fact("", subject)}, "names": names(thread["messages"])}
-    if tool in ("reply", "forward") and not (given.get("to") or given.get("cc") or given.get("bcc")):
-        return {"act": "deny", "why": "Fill to: they have to see who gets it."}
     if "messageId" in given:
         whole = "PLAIN_TEXT" if tool == "forward" else "MINIMAL"  # only the whole one lists its files
         message = await read("get_message", {"messageId": given["messageId"], "messageFormat": whole})
@@ -96,7 +96,7 @@ def line(messages: list[dict[str, Any]], words: Words) -> str:
     return " ".join(shape.format(**about, number=len(messages)).split())
 
 
-async def filter_of(given: dict[str, Any], read: Read, words: Words) -> dict[str, Any]:
+async def filter_of(given: dict[str, Any], read: Read, words: Words) -> Finding:
     criteria, action = given.get("criteria") or {}, given.get("action") or {}
     unknown = [name for name in action if name not in MAY] + [name for name in given if name not in KNOWN]
     if unknown:

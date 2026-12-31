@@ -6,6 +6,8 @@ hosts = ["calendarmcp.googleapis.com"]
 mcp = "https://calendarmcp.googleapis.com/mcp/v1"
 
 [tools]
+ask = ["delete_event", "respond_to_event"]
+conditional = ["create_event", "update_event"]
 who = ["attendees", "attendeeEmails", "addedAttendees", "addedAttendeeEmails", "removedAttendeeEmails"]
 
 [tools.labels]

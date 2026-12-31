@@ -284,7 +284,7 @@ class Door:
                 await self.told(notice(asked, text), False)
             writer.write(word(verdict.call, HELD.format(id=held) + MORE * together))
         elif verdict.call is not None:  # a free tool, and its account may still ask back
-            look = verdict.connector and verdict.tool in self.rules.looks.get(verdict.connector.name, ())
+            look = verdict.read
             try:
                 raw = (await self._carry(asked, "looked" if look else "passed", free=True)).raw
             except (OSError, ValueError, asyncio.IncompleteReadError) as error:
@@ -300,7 +300,7 @@ class Door:
                     looks.update(self.rules.looks.get(name, set()))
                 self._learn(name, looks)
             writer.write(answer.raw)
-        elif verdict.connector and method not in LOOKS and " " in verdict.tool:
+        elif verdict.connector and not verdict.read:
             # A connector can require evidence in the body even for a permitted write.
             writer.write((await self._fetch(asked, "passed")).raw)
         elif site and not given.keys() & {b"upgrade"} and b"event-stream" not in given.get(b"accept", b""):
@@ -309,7 +309,7 @@ class Door:
             except (OSError, ValueError, asyncio.IncompleteReadError) as error:
                 raise Refused(502, f"{host} did not answer whole ({type(error).__name__})") from None
         else:
-            await self._send(asked, head, body, reader, writer, given)
+            await self._send(asked, head, body, reader, writer, given, read=verdict.read)
 
     async def _look(self, verdict: Verdict) -> Verdict:
         if verdict.connector is None:
@@ -739,10 +739,12 @@ class Door:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         given: dict[bytes, bytes],
+        *,
+        read: bool,
     ) -> None:
         host, site = asked["host"], asked.get("site", "")
         upgrade = given.get(b"upgrade", b"").lower() == b"websocket"
-        up, out, entry = await self._open(asked, head, body, "passed", upgrade=upgrade)
+        up, out, entry = await self._open(asked, head, body, "looked" if read else "passed", upgrade=upgrade)
         try:
             top = await read_head(up)
             if top is None:

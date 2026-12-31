@@ -9,20 +9,16 @@ env = "GH_TOKEN"
 method = "POST"
 path = "/(git-upload-pack|info/lfs/objects/batch|info/lfs/locks/verify)$"
 act = "pass"
+read = true
 
 [[http]]
 method = "POST"
 path = "/git-receive-pack$"
-body = "refs/(heads/(main|master|prod|production|release)|tags/)"
 act = "ask"
 title = "main"
+conditional = true
 done = "[0-9a-f]{4}ok refs/"
 refused = "[0-9a-f]{4}ng refs/|unpack (?!ok)"
-
-[[http]]
-method = "POST"
-path = "/git-receive-pack$"
-act = "pass"
 
 [[http]]
 method = "PUT"
@@ -36,11 +32,13 @@ method = "POST"
 path = "^/repos/[^/]+/[^/]+/pulls$"
 act = "ask"
 title = "open"
+conditional = true
 
 [[http]]
 method = "POST"
 path = "^/graphql$"
 act = "ask"
+conditional = true
 done = '"data"\s*:\s*\{\s*"\w+"\s*:\s*\{'
 refused = '"errors"\s*:\s*\['
 

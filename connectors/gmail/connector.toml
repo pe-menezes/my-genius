@@ -8,6 +8,7 @@ mcp = "https://gmailmcp.googleapis.com/mcp/v1"
 writes = "deny"
 
 [tools]
+ask = ["send_message", "reply", "forward", "create_filter", "delete_message", "delete_thread"]
 free = [
   "create_draft", "update_draft", "create_label", "update_label", "label_thread", "unlabel_thread",
   "label_message", "unlabel_message", "update_message_labels", "untrash_thread", "untrash_message",

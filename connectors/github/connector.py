@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from genius.rules import Read, fact
+from graphql import FieldNode, GraphQLError, OperationDefinitionNode, OperationType, VariableNode, parse
+
+from genius.rules import Finding, Read, fact
 
 API = "https://api.github.com"
 Words = dict[str, str]
@@ -19,11 +21,11 @@ WHICH = (
 )
 
 
-def describe(tool: str, body: bytes) -> str:
+def describe(tool: str, body: bytes) -> str | tuple[str, dict[str, Any]]:
     """For a push, show every ref and both object IDs from the command packets before the binary pack."""
     if not tool.endswith("/git-receive-pack"):
         return body.decode()
-    lines, pos = list[str](), 0
+    lines, refs, pos = list[str](), list[str](), 0
     while body[pos : pos + 4] != b"0000":
         size = int(body[pos : pos + 4], 16)
         if size <= 4 or pos + size > len(body):
@@ -38,15 +40,18 @@ def describe(tool: str, body: bytes) -> str:
         if len(new) != len(old) or not ref.startswith("refs/") or not ref.isprintable():
             raise ValueError("unreadable ref")
         lines.append(f"{ref}: {old} → {new}")
+        refs.append(ref if new.strip("0") else "delete")
         pos += size
     if not lines:
         raise ValueError("no changes in push")
-    return "\n".join(lines)
+    return "\n".join(lines), {"refs": refs}
 
 
-async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dict[str, Any] | None:
+async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> Finding | None:
     method, _, path = tool.partition(" ")
-    if path.endswith("/graphql"):
+    if method == "POST" and path.endswith("/git-receive-pack"):
+        return await branches(path, given["refs"], read)
+    if path == "/graphql":
         return await graph(given, read, words)
     if found := re.fullmatch(r"/repos/([^/]+/[^/]+)/pulls/(\d+)/merge", path):
         one = await read(f"GET {API}/repos/{found[1]}/pulls/{found[2]}", {})
@@ -60,22 +65,56 @@ async def see(tool: str, given: dict[str, Any], read: Read, words: Words) -> dic
     return None
 
 
-async def graph(given: dict[str, Any], read: Read, words: Words) -> dict[str, Any] | None:
-    """`gh` speaks this. A question is free, and so is a pull request in a project of theirs."""
-    query, about = str(given.get("query", "")), given.get("variables") or {}
-    does = re.findall(r"\bmutation\b", re.sub(r'"(?:\\.|[^"\\])*"|#[^\n]*', "", query))
-    if not does:
-        return {"act": "pass"}
-    calls = re.findall(r"\b(\w+)\s*\(\s*input\s*:", query)
-    put = about.get("input") if isinstance(about.get("input"), dict) else {}
-    target = (put or {}).get("pullRequestId") or (put or {}).get("repositoryId")
-    if len(calls) != 1 or not target:
+async def branches(path: str, refs: list[str], read: Read) -> Finding | None:
+    """Only ordinary branches in their own project can go without a card."""
+    repo = re.fullmatch(r"/([\w.-]+)/([\w.-]+?)(?:\.git)?/git-receive-pack", path, re.ASCII)
+    if not repo or not refs or any(not ref.startswith("refs/heads/") for ref in refs):
         return None
+    names = {ref.removeprefix("refs/heads/") for ref in refs}
+    if any(name.split("/")[0] in {"main", "master", "production", "prod", "release"} for name in names):
+        return None
+    owner, project = repo.groups()
+    me = await read(f"GET {API}/user", {})
+    if owner.lower() != me.get("login", "").lower():
+        return None
+    info = await read(f"GET {API}/repos/{owner}/{project}", {})
+    default = info.get("default_branch")
+    if isinstance(default, str) and default and default not in names:
+        return {"act": "pass"}
+    return None
+
+
+async def graph(given: dict[str, Any], read: Read, words: Words) -> Finding | None:
+    """Inspect the operation and the variable actually sent. A second root field is a second action."""
+    try:
+        document = parse(given.get("query", ""), no_location=True)
+    except GraphQLError, RecursionError:
+        return {"act": "deny", "why": "Send a single readable GraphQL operation."}
+    operations = [item for item in document.definitions if isinstance(item, OperationDefinitionNode)]
+    if operations and all(operation.operation == OperationType.QUERY for operation in operations):
+        return {"act": "pass", "read": True}
+    if len(operations) != 1 or operations[0].operation != OperationType.MUTATION:
+        return {"act": "deny", "why": "Send one change at a time."}
+    fields = operations[0].selection_set.selections
+    if len(fields) != 1 or not isinstance(fields[0], FieldNode):
+        return {"act": "deny", "why": "Send one change at a time."}
+    field = fields[0]
+    call = field.name.value
+    if call not in ("createPullRequest", "mergePullRequest"):
+        return None
+    args = field.arguments
+    if len(args) != 1 or args[0].name.value != "input" or not isinstance(args[0].value, VariableNode):
+        return {"act": "deny", "why": "Supply the pull request input as a variable."}
+    put = (given.get("variables") or {}).get(args[0].value.name.value)
+    key = "repositoryId" if call == "createPullRequest" else "pullRequestId"
+    if not isinstance(put, dict) or not isinstance(put.get(key), str) or not put[key]:
+        return {"act": "deny", "why": f"Supply {key}."}
+    target = put[key]
     found = await read(f"POST {API}/graphql", {"query": CHANGE, "variables": {"id": target}})
     node, me = found["data"]["node"], str(found["data"]["viewer"]["login"]).lower()
-    if calls[0] == "createPullRequest" and node["nameWithOwner"].split("/")[0].lower() == me:
+    if call == "createPullRequest" and node["nameWithOwner"].split("/")[0].lower() == me:
         return {"act": "pass"}
-    if calls[0] == "mergePullRequest":
+    if call == "mergePullRequest":
         about = {"files": node["changedFiles"], "more": node["additions"], "less": node["deletions"]}
         about |= {"head": node["headRefName"], "base": node["baseRefName"]}
         repo, said = node["repository"]["nameWithOwner"], (put or {}).get("expectedHeadOid")
@@ -83,7 +122,7 @@ async def graph(given: dict[str, Any], read: Read, words: Words) -> dict[str, An
     return None
 
 
-def request(repo: str, one: dict[str, Any], sha: str, said: str | None, words: Words) -> dict[str, Any]:
+def request(repo: str, one: dict[str, Any], sha: str, said: str | None, words: Words) -> Finding:
     """What joins what, and at which version. GitHub refuses it when a newer one came in the meantime."""
     if said != sha:
         return {"act": "deny", "why": WHICH.format(sha=sha)}

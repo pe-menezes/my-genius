@@ -138,7 +138,7 @@ def test_the_connectors_of_the_house() -> None:
     change = f"{'0' * 40} {'1' * 40} refs/heads/main\0 report-status\n".encode()
     packet = f"{len(change) + 4:04x}".encode() + change + b"0000PACK"
     assert house.judge("github.com", "POST", push, packet).act == "ask"
-    assert house.judge("github.com", "POST", push, b"00 11 refs/heads/fix\0").act == "pass"
+    assert house.judge("github.com", "POST", push, b"00 11 refs/heads/fix\0").act == "deny"
     assert house.judge("github.com", "POST", "/pe/x.git/git-upload-pack", b"").act == "pass"
     gmail = "gmailmcp.googleapis.com"
     assert house.judge(gmail, "POST", "/mcp/v1", call("create_draft")).act == "pass"

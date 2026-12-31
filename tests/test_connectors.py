@@ -316,7 +316,12 @@ def test_a_card_says_what_had_just_gone_to_the_same_person(tmp_path: Path) -> No
 
 
 # Calendar
-MINE = {"calendars": [{"id": "eu@a.com", "summary": "Caio"}, {"id": "fam@group", "summary": "Família"}]}
+MINE = {
+    "calendars": [
+        {"id": "eu@a.com", "summary": "Caio", "primary": True},
+        {"id": "fam@group", "summary": "Família"},
+    ]
+}
 
 
 def event(**more: Any) -> dict[str, Any]:
@@ -514,6 +519,7 @@ def test_code_goes_to_a_branch_and_the_main_one_waits(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
         push = "/caio/site.git/git-receive-pack"
         home.world.has = {f"POST {push}": lambda _: b"000eunpack ok\n0000"}
+        home.world.has |= {"GET /user": {"login": "caio"}, "GET /repos/caio/site": {"default_branch": "main"}}
         assert b"unpack ok" in await home.post("github.com", pushed("botao"), push)
         assert b"Held as request 1" in await home.post("github.com", pushed("main"), push)
         await home.quiet()

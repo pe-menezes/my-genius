@@ -1,11 +1,15 @@
 """Opening the same file after an upgrade, including the formats used before schema versions."""
 
+import asyncio
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
+from genius.approvals import Approvals
 from genius.clock import Clock
 from genius.store import Store
 
@@ -70,6 +74,7 @@ def test_early_inputs_and_cards_are_kept_without_reactivating_approvals(tmp_path
     store = Store(path)
     assert store.ask_row(4)["facts"] == "draft" and not store.settle(4, "yes")
     assert store.ask_row(5)["state"] == "doubt"
+    assert store.ask_row(4)["request"] == store.ask_row(5)["request"] == "[]"
     assert [row["text"] for row in store.unheard()] == ["hello"]
     assert store.hear("person", "two", "m2") and store.hear("person", "two", "m2") is None
     assert store.ask("test", "", "", [], "", "") > 5
@@ -164,3 +169,66 @@ def test_an_older_answer_never_becomes_a_reminder(tmp_path: Path) -> None:
         assert item and item["id"] == old and not item["reminder"] and item["attachment"] == b"file"
         assert after.paid(old) is None
         assert after.delivered("turn") and not after.unheard()
+
+
+@pytest.mark.parametrize(
+    ("version", "frozen"),
+    [
+        (0, {"host": "mail.test", "body": "old"}),
+        (1, [{"host": "mail.test", "body": "old"}]),
+        (2, [{"host": "shop.test", "site": "shop.test"}]),
+        (6, [{"account": "mail", "link": "first"}, {"host": "mail.test"}]),
+    ],
+)
+def test_recovery_cannot_make_a_draft_from_an_unbound_old_card(
+    tmp_path: Path, version: int, frozen: object
+) -> None:
+    path = tmp_path / "genius.db"
+    old = Store(path)
+    with closing(old.db):
+        old.fact("link mail", "first")
+        number = old.ask("mail", "keep the record", "private draft", [], "old")
+        old.db.execute("UPDATE asks SET request=?", (json.dumps(frozen),))
+        assert old.settle(number, "expired")
+        old.db.execute(f"PRAGMA user_version={version}")
+
+    async def restart() -> None:
+        store = Store(path)
+        with closing(store.db):
+            execute = AsyncMock()
+            cards = Approvals(store, AsyncMock(), AsyncMock(), AsyncMock(), lambda _: True, execute)
+            await cards.recover()
+            await cards.drain()
+            execute.assert_not_called()
+            assert not store.unheard() and not store.cut()
+            row = store.ask_row(number)
+            assert row["facts"] == "keep the record" and row["state"] == "expired"
+            assert row["request"] == "[]" and not row["text"]
+
+    asyncio.run(restart())
+    asyncio.run(restart())
+
+
+def test_only_the_card_without_a_session_loses_its_authority(tmp_path: Path) -> None:
+    path = tmp_path / "genius.db"
+    old = Store(path)
+    with closing(old.db):
+        for card, item in enumerate(
+            [
+                {"host": "shop.test", "site": "shop.test"},
+                {"host": "shop.test", "session": None},
+                {"host": "mail.test", "account": "mail", "link": "first"},
+                {"host": "genius", "own": {"language": "en"}},
+            ],
+            1,
+        ):
+            old.shown(old.ask("title", "facts", "text", [item], str(card)), card)
+        mark = old.ask_row(1)["mark"]
+        old.db.execute("PRAGMA user_version=6")
+
+    store = Store(path)
+    with closing(store.db):
+        assert store.decide(1, mark, 1, True, 86400) is None
+        assert [row["id"] for row in store.waiting()] == [2, 3, 4]
+        (lost,) = store.cut()
+        assert lost["state"] == "restored" and not lost["mark"] and lost["request"] == "[]"

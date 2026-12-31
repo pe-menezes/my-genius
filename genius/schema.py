@@ -1,11 +1,12 @@
 """The service database. Upgrading and recording its version are one SQLite transaction."""
 
+import json
 import sqlite3
 from datetime import UTC, datetime
 
 from genius.restore import invalidate
 
-VERSION = 6
+VERSION = 7
 
 CLOCK = """CREATE TABLE IF NOT EXISTS clock(
   id INTEGER PRIMARY KEY AUTOINCREMENT, due REAL, mode TEXT NOT NULL, text TEXT NOT NULL,
@@ -59,6 +60,40 @@ def migrate(db: sqlite3.Connection) -> None:
             if "reminder" not in {row[1] for row in db.execute("PRAGMA table_info(owed)")}:
                 db.execute("ALTER TABLE owed ADD COLUMN reminder INTEGER NOT NULL DEFAULT 0")
             db.execute("PRAGMA user_version = 6")
+        if version < 7:
+            _legacy_cards(db)
+            db.execute("PRAGMA user_version = 7")
+
+
+def _legacy_cards(db: sqlite3.Connection) -> None:
+    """Early cards kept a single object, then lists without a sign-in. Even settled cards
+    can still contain a frozen request. Recovery must never turn one into a new instruction.
+    """
+    if not db.execute("PRAGMA table_info(asks)").fetchone():
+        return
+
+    def identified(item: object) -> bool:
+        if not isinstance(item, dict):
+            return False
+        if "account" in item:
+            return isinstance(item.get("link"), str)
+        # An explicit null session means the site was unsigned. A missing session proves nothing.
+        return "own" in item or ("session" in item and "host" in item)
+
+    waiting, ended = [], []
+    cards = "SELECT id, state, request FROM asks WHERE request<>'[]' OR state='waiting'"
+    for number, state, request in db.execute(cards):
+        items = json.loads(request)
+        if isinstance(items, list) and items and all(map(identified, items)):
+            continue
+        if state == "waiting":
+            waiting.append((number,))
+        else:
+            ended.append((number,))
+
+    retire = "UPDATE asks SET state='restored', settled=NULL, mark='', request='[]' WHERE id=?"
+    db.executemany(retire, waiting)
+    db.executemany("UPDATE asks SET mark='', text='', request='[]' WHERE id=?", ended)
 
 
 def _delivery(db: sqlite3.Connection) -> None:

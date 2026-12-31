@@ -174,9 +174,10 @@ Nobody has to ask. Three things wake it, and none of them is an order to speak: 
 it ends the turn with nothing said.
 
 - **What is said to them**, in WhatsApp and in their mail (`genius/news.py`). Plain code only finds out that something
-  came, and tells that and nothing else. The assistant goes and reads from where its own ledger says that it stopped,
-  follows the threads and keeps what matters, as it would on a laptop if somebody asked it to catch up. Off for a day,
-  or in a new conversation, it goes on from the same place. How it keeps up is in `computer/HOUSE.md`, once, and what
+  came, and since when nothing was read, that it cannot know. The assistant goes and reads, follows the threads and
+  keeps what matters, as it would on a laptop if somebody asked it to catch up. Then it says so (`caught_up`), and
+  until it does it is told again, from the same hour: an account may not let it read, and to have answered something
+  else is not to have read it. How it keeps up is in `computer/HOUSE.md`, once, and what
   is of each account in its `SKILL.md`. The messages are already here, so they are looked at every half minute, and
   it hears of them once people pause. The mail is asked every five minutes, at an address of Gmail that has no limit
   for the day.

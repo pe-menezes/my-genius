@@ -12,11 +12,12 @@ read. It stays for a day in a place of its own, and one that they want to keep y
 
 # To keep up with it
 
-The ledger has the last `n` that you read, and its hour. Read all that came since, in every conversation and group.
+You are told the last `n` that you read, or the hour that the account was linked. Read all that came after it, in
+every conversation and group.
 
-`/shared/accounts/whatsapp/linked` has the hour that the account was linked. With no ledger yet, or with one from
-before that hour, begin there. A thread may have begun earlier, and you follow it back all the same. The rest of what
-came before is theirs to say if you should read: ask them. A new `n` with an old hour is from before too.
+`/shared/accounts/whatsapp/linked` has that hour. A thread may have begun before it, and you follow it back all the
+same. The rest of what is from before is theirs to say if you should read: ask them, once. A new `n` with an old hour
+is from before too.
 
 # To write to somebody
 

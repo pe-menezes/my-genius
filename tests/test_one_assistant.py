@@ -276,6 +276,21 @@ def test_what_it_says_with_a_tool_answers_too(short: Path, monkeypatch: pytest.M
     desk.run(life)
 
 
+def test_what_waits_to_be_read_waits_until_it_says_so(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    desk, nowhere = Desk(short, monkeypatch), SimpleNamespace()
+    clock = desk.link.clock
+    tools = Tools(nowhere, clock, short, nowhere, desk.link, nowhere, nowhere, nowhere, nowhere, nowhere)
+    clock.store.fact("owed gmail", '{"since": "01:30"}')
+
+    async def life() -> None:
+        assert await tools._call("caught_up", {"account": "WhatsApp"}) == "Nothing was waiting there."
+        assert clock.store.fact("owed gmail")
+        assert await tools._call("caught_up", {"account": "Gmail"}) == "Noted."
+        assert not clock.store.fact("owed gmail")
+
+    asyncio.run(life())
+
+
 def test_a_voice_note_is_heard_and_what_comes_next_does_not_wait(
     short: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

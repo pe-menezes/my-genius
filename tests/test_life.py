@@ -213,6 +213,36 @@ def test_only_what_is_new_wakes_it(tmp_path: Path) -> None:
     at_home(tmp_path, life)
 
 
+def test_what_it_could_not_read_is_told_again_from_the_first_hour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [0.0]
+    monkeypatch.setattr(news, "time", SimpleNamespace(time=lambda: now[0]))
+
+    async def at(home: Home, hour: str) -> str:
+        now[0] = datetime.fromisoformat(f"2026-12-31T{hour}").replace(tzinfo=ZoneInfo(HOME)).timestamp()
+        return " ".join(await looked(home, "gmail"))
+
+    async def life(home: Home) -> None:
+        home.world.has = inbox()
+        assert await at(home, "01:30") == ""
+        home.world.has = inbox((110, "INBOX"), now=110)  # one that came at two, and nobody looked until four
+        assert "since 2026-12-31 01:30." in await at(home, "04:00")
+        assert await at(home, "04:10") == ""  # the account did not let it read
+        again = await at(home, "04:31")
+        assert "since 2026-12-31 01:30." in again and "told of this before" in again
+        home.world.has = inbox((110, "INBOX"), (120, "INBOX"), now=120)
+        assert "since 2026-12-31 01:30." in await at(home, "04:40")  # nor what came next
+        assert await at(home, "06:30") == "" and "01:30." in await at(home, "06:45")
+        home.store.fact("owed gmail", "")  # it said that it read it
+        assert await at(home, "23:00") == ""
+        home.world.has = inbox((130, "INBOX"), now=130)
+        said = await at(home, "23:05")
+        assert "since 2026-12-31 23:00." in said and "before" not in said
+
+    at_home(tmp_path, life)
+
+
 def test_what_only_sells_or_they_sent_wakes_nobody(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
         home.world.has = inbox()
@@ -229,10 +259,12 @@ def test_what_only_sells_or_they_sent_wakes_nobody(tmp_path: Path) -> None:
 def test_away_for_longer_than_gmail_remembers_it_looks_for_itself(tmp_path: Path) -> None:
     async def life(home: Home) -> None:
         home.world.has = inbox(now=200)
-        for mark in ("7", '{"ids": {}, "from": "2026"}'):  # too old, and one of another time
+        assert await looked(home, "gmail") == []
+        for mark in ("7", '{"ids": {}, "from": "2026"}'):  # too old, and one of the version before
             home.store.fact("news gmail", mark)
-            assert len(await looked(home, "gmail")) == 1 and home.store.fact("news gmail") == "200"
-            assert await looked(home, "gmail") == []
+            assert "since 20" in " ".join(await looked(home, "gmail"))  # the last time that somebody looked
+            assert home.store.fact("news gmail") == "200" and await looked(home, "gmail") == []
+            home.store.fact("owed gmail", "")
 
     at_home(tmp_path, life)
 

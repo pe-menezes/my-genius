@@ -50,7 +50,7 @@ ORDER BY m.rowid
 CHATS = """
 SELECT jid, name, kind, last_message_ts, muted_until <> 0, archived FROM chats WHERE kind IN ('dm', 'group')
 """
-NEW = "Something new was said there. Bring yourself up to date with it."
+READS = True  # what came is for the assistant to go and read, and here it is only told since when
 PAUSE, LONG = 180, 600  # seconds with nobody writing, and the most that it waits while they write
 FRESH = 2 * 24 * 3600  # seconds in which a message may still be changed or taken back
 KEPT = 24 * 3600  # and in which a file that was brought to be read stays
@@ -147,4 +147,5 @@ def came(base: Path, mark: str, now: datetime) -> tuple[list[str], str]:
     if last > clock(PAUSE) and first > clock(LONG):
         return [], json.dumps([seen, since])
     late = datetime.fromisoformat(min(last, clock(0))) - timedelta(minutes=10)  # some come out of order
-    return [NEW], json.dumps([top, max(since, f"{late:%Y-%m-%d %H:%M:%S}")])
+    read = f"n {seen}" if seen else f"{since}, when it was linked"
+    return [read], json.dumps([top, max(since, f"{late:%Y-%m-%d %H:%M:%S}")])

@@ -69,6 +69,12 @@ TOOLS = [
         {"repeat": REPEAT},
     ),
     tool(
+        "caught_up",
+        "Say that you read all that was new in an account, from the hour that you were told. Until you do, "
+        "you are told again later. If it could not be read, or not all of it, do not say it.",
+        {"account": TEXT | {"description": "Its name, like gmail"}},
+    ),
+    tool(
         "withdraw",
         "Take back a request that waits for the person's yes: they gave up on it, or it needs a change "
         "and you will ask again. Until you do, a yes on that card still sends the old one.",
@@ -200,6 +206,12 @@ class Tools:
             mode, text = ("say", given["text"]) if name == "remind" else ("wake", given["why"])
             insist = float(given.get("insist_minutes") or 0)
             return self.clock.set(mode, given["at"], text, given.get("repeat") or "", insist)
+        if name == "caught_up":
+            waits = f"owed {given['account'].strip().lower()}"
+            if not self.store.fact(waits):
+                return "Nothing was waiting there."
+            self.store.fact(waits, "")
+            return "Noted."
         if name == "done":
             return self.clock.done(int(given["id"]))
         if name == "zone":

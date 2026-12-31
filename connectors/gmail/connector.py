@@ -20,7 +20,7 @@ MAY = {
 KNOWN = ("criteria", "action")
 PLAIN = "GET https://gmail.googleapis.com/gmail/v1/users/me/"
 QUIET = {"SENT", "DRAFT", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL"}
-NEW = "Something new came. Bring yourself up to date with it."
+READS = True  # what came is for the assistant to go and read, and here it is only told since when
 Words = dict[str, str]
 
 
@@ -55,14 +55,14 @@ def names(messages: list[dict[str, Any]]) -> str:
 
 
 async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
-    """Only that something came to the inbox. To read it, and to know what matters, is for who is told. What
-    only sells or tells of a network is there too, and wakes nobody. The mark is a point in its history."""
+    """Only that something came to the inbox after the last look. To read it, and to know what matters, is for
+    who is told. What only sells or tells of a network wakes nobody. The mark is a point in its history."""
 
     async def begins() -> str:
         return str((await read(f"{PLAIN}profile", {}))["historyId"])
 
     if not mark.isdigit():  # the first look, or a mark of another time
-        return [NEW] * bool(mark), await begins()
+        return [words["looked"]] * bool(mark), await begins()
     came, more = [], ""
     while True:
         asked = f"{PLAIN}history?startHistoryId={mark}&historyTypes=messageAdded&labelId=INBOX{more}"
@@ -71,7 +71,7 @@ async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
         except OSError as error:
             if not str(error).startswith("404"):
                 raise
-            return [NEW], await begins()  # it is from too long ago for Gmail to tell
+            return [words["looked"]], await begins()  # it is from too long ago for Gmail to tell
         came += [
             added["message"] for one in page.get("history", ()) for added in one.get("messagesAdded", ())
         ]
@@ -79,7 +79,7 @@ async def news(read: Read, mark: str, words: Words) -> tuple[list[str], str]:
             break
         more = f"&pageToken={page['nextPageToken']}"
     wakes = any(not QUIET & set(one.get("labelIds", ())) for one in came)
-    return [NEW] * wakes, str(page["historyId"])
+    return [words["looked"]] * wakes, str(page["historyId"])
 
 
 def line(messages: list[dict[str, Any]], words: Words) -> str:

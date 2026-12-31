@@ -309,9 +309,63 @@ def test_only_a_known_link_can_regenerate_an_old_read_reminder(tmp_path: Path, p
     before = store.fact("owed mail") or "{}"
     lines, _ = news.unread(before, "", news.WAIT)
     assert bool(lines) == (previous == "same")
+    assert bool(store.unheard()) == (previous is None)
     assert store.fact("news mail") == (None if previous == "other" else "42")
     _, after = news.unread(before, "today", news.WAIT)
     assert json.loads(after)["n"] == 2
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_the_first_upgrade_reports_unconfirmed_reads_once_without_an_account_instruction(
+    tmp_path: Path, confirmed: bool
+) -> None:
+    path = tmp_path / "db"
+    store = Store(path)
+    for name in ("gmail", "whatsapp"):
+        lines, owed = news.unread("{}", "private@example.org", 0)
+        row = store.hear("event", lines[0], facts={f"owed {name}": owed, f"news {name}": "987"})
+        assert row
+        store.heard(row["id"])
+        if confirmed:
+            news.read(store, name, 1)
+        store.bind(name, "current", initial=True)
+    store.db.close()
+
+    back = Store(path)
+    for name in ("gmail", "whatsapp"):
+        back.bind(name, "current", initial=True)
+        assert back.fact(f"news {name}") == "987"
+        assert json.loads(back.fact(f"owed {name}")) == {"n": 1}
+    if confirmed:
+        assert not back.unheard()
+    else:
+        (warning,) = back.unheard()
+        assert warning["origin"] == "answer" and warning["links"] is None
+        assert "read" in warning["text"] and "private@example.org" not in warning["text"]
+        assert "caught_up" not in warning["text"]
+        back.bind("gmail", "replacement")
+        assert back.unheard() == [warning]
+        back.heard(warning["id"])
+    back.db.close()
+    again = Store(path)
+    again.bind("gmail", "replacement" if not confirmed else "current", initial=True)
+    assert not again.unheard()
+    again.db.close()
+
+
+def test_a_failed_upgrade_warning_keeps_the_read_pending(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db")
+    _, owed = news.unread("{}", "yesterday", 0)
+    store.fact("owed mail", owed)
+    store.db.execute("""CREATE TRIGGER no_room BEFORE INSERT ON inputs
+                        BEGIN SELECT RAISE(ABORT,'full'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="full"):
+        store.bind("mail", "first", initial=True)
+    assert store.fact("link mail") is None and store.fact("owed mail") == owed
+    store.db.execute("DROP TRIGGER no_room")
+    store.bind("mail", "first", initial=True)
+    assert len(store.unheard()) == 1
+    store.db.close()
 
 
 def test_the_result_is_in_the_queue_before_the_socket_is_used(

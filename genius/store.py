@@ -424,18 +424,28 @@ class Store:
             self.share_notices()
 
     def bind(self, name: str, link: str, *, initial: bool = False) -> None:
-        """A first upgrade can keep the reading position, but cannot vouch for an outstanding instruction."""
+        """Keep the position on first upgrade. Only a known sign-in may keep a read instruction."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             before = self.fact(f"link {name}")
             if before == link:
                 return
+            upgrading = initial and before is None
             retired = self._replace(f"link {name}", link)
-            if not (initial and before is None and link):
+            if not (upgrading and link):
                 gone = ("news", "looked", "down", "why", "looks")
                 self.db.executemany("DELETE FROM facts WHERE name=?", [(f"{part} {name}",) for part in gone])
             if owed := self.fact(f"owed {name}"):  # a late acknowledgement must not match the next one
-                self.fact(f"owed {name}", json.dumps({"n": json.loads(owed).get("n", 0)}))
+                previous = json.loads(owed)
+                if upgrading and "since" in previous:
+                    # One warning for the installation, even if several accounts had unfinished reads.
+                    self._enqueue(
+                        "answer",
+                        "Before the upgrade, some messages may have gone unread. Tell the person to "
+                        "check the original account. Do not act on any current account on this basis.",
+                        "upgrade:unconfirmed-reads",
+                    )
+                self.fact(f"owed {name}", json.dumps({"n": previous.get("n", 0)}))
         if retired:
             self.share_notices()
 

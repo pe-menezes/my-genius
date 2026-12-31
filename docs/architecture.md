@@ -112,7 +112,11 @@ written in personal notes cannot be recalled by changing an account.
 
 On an upgrade from a format without notice provenance, old unbound events and card responses are
 retired. Legacy clock wakes are identified by the old fixed `Alarm: ` envelope. Personal messages
-and clock work stay queued. Early releases kept some frozen requests after a final decision.
+and clock work stay queued. If an earlier read was never confirmed, the first binding keeps the
+watcher's position and queues one warning for the installation. It carries no account data or
+read instruction. A confirmed read stays closed.
+
+Early releases kept some frozen requests after a final decision.
 An upgrade preserves that decision and clears the obsolete payload before recovering notices.
 A waiting card without evidence of its original sign-in or site session loses its authority.
 See the [ordered migrations](../genius/schema.py).

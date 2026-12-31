@@ -86,7 +86,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
     clock = Clock(store, words, person["zone"])
     programs = Programs(rules.connectors, data, shared, lambda: clock.zone, store)
     chat = Telegram(os.environ["TELEGRAM_TOKEN"], person["code"], store, files, shared / "voice", words)
-    link = Link(store, words, clock, chat.say)
+    link = Link(store, words, clock, chat.say, chat.send)
     chat.told = lambda text: link.tell("said", text)
     # The folder of the reviewer has its way to the model, and nothing of this person.
     review = Path(os.environ.get("GENIUS_REVIEW", str(data / "review")))
@@ -126,7 +126,7 @@ async def live(data: Path, shared: Path, store: Store, person: dict[str, Any], w
     window = Window(hand, page and f"{page}/browser", sites, clock, chat.say, answered, words["window"])
     window.reroute = json.loads(os.environ.get("GENIUS_REROUTE_WINDOW", "{}"))
     settings = Settings(person, words, store, door, moved)
-    tools = Tools(chat, clock, files, door, link, moved, programs, window, accounts, settings)
+    tools = Tools(clock, files, door, link, moved, programs, window, accounts, settings)
     notes = Notes(Path(person.get("hub", data / "memory.git")))
 
     async def heard(text: str, came: str) -> None:

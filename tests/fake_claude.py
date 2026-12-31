@@ -42,13 +42,19 @@ for raw in sys.stdin:
         file.write(text + "\n")
     if "forget" in text:
         assistant(type="tool_use", name="mcp__plugin_memoria_memoria__memory_forget", input={})
-    if text in ("in front", "behind"):  # a command that takes a while, and where it runs
+    if text in ("in front", "behind", "work later"):  # a command that takes a while, and where it runs
         assistant(type="tool_use", name="Bash", id="call", input={})
         put(type="system", subtype="task_started", task_id="1", tool_use_id="call")
         over = {"type": "system", "subtype": "task_notification", "task_id": "1", "tool_use_id": "call"}
         result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "call"}]}}
         for said in (over, result) if text == "in front" else (result, over):
             put(**said)
+    if text == "work later":
+        put(type="result", num_turns=1, result="", terminal_reason="completed", total_cost_usd=0.5)
+        put(type="user", origin={"kind": "task-notification"}, message={"content": "<task-id>1</task-id>"})
+        assistant(type="text", text="work ready")
+        put(type="result", num_turns=1, origin={"kind": "task-notification"}, total_cost_usd=0.6)
+        continue
     time.sleep(0.4 if "slowly" in text else 0)
     if text.endswith("no account</event>") or text.endswith("breaks</event>"):  # and how each one ends
         why, error = ("api_error", {"error": "authentication_failed"}) if "account" in text else ("", {})

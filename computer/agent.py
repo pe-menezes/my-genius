@@ -21,6 +21,7 @@ from uuid import uuid4
 
 HERE, HOME = Path(__file__).resolve().parent, Path.home()
 sys.path.insert(0, str(HERE.parent))
+from computer.delivery import Delivery  # noqa: E402
 from computer.talks import Talks  # noqa: E402
 
 STATE, SHARED = HOME / ".genius", Path(os.environ.get("GENIUS_SHARED", "/shared"))
@@ -252,19 +253,23 @@ class Speech:
     of the turn. What it writes between two tools is a note to itself. A turn they are not waiting
     for is silent, and there it speaks with the `say` tool."""
 
-    def __init__(self, waiting: Path) -> None:
-        self.waiting = waiting  # a file, so that a restart in the middle does not forget them
-        self.asked = waiting.exists()  # the person is waiting for this turn
-        self.falls = int(waiting.read_text() or 0) if self.asked else 0  # in the middle of what they wait for
+    def __init__(self, falls: int | None = None) -> None:
+        self.asked = falls is not None
+        self.falls = falls or 0
         self.begun = False  # it has used a tool in this turn
         self.held: list[str] = []
-        self.jobs: dict[str, bool] = {}  # what runs in the background, and whether they wait for it
-        self.ended: dict[str, bool] = {}  # the same, for what ended and it was not told about yet
+        # The turn each job started in. An empty string means no person was waiting.
+        self.jobs: dict[str, str] = {}
+        self.ended: dict[str, str] = {}
+        self.resumed: set[str] = set()
+
+    @property
+    def background(self) -> set[str]:
+        return (self.resumed | set(self.jobs.values()) | set(self.ended.values())) - {""}
 
     def took(self, origin: str) -> None:
         if origin != "event":
             self.asked, self.falls = True, 0
-        self._keep()
 
     def fell(self) -> bool:
         """Whether to start again what was cut. What falls twice would only fall again."""
@@ -272,10 +277,9 @@ class Speech:
         if self.falls > 1:
             self.forget()
             return False
-        self._keep()
         return True
 
-    def hear(self, event: dict[str, Any]) -> list[str]:
+    def hear(self, event: dict[str, Any], turn: str = "current") -> list[str]:
         """Learn from one event of the harness, and answer what goes to the person now."""
         kind, out = event["type"], []
         if kind == "text":
@@ -292,41 +296,44 @@ class Speech:
             out, self.held = (self.held if self.asked else []), []
             self.asked, self.begun = False, True
         elif kind == "job":
-            self.jobs[event["job"]] = self.asked
+            self.jobs[event["job"]] = turn if self.asked else ""
         elif kind == "job_ended":
-            waits = self.jobs.pop(event["job"], True)
+            waits = self.jobs.pop(event["job"], turn)
             if not event.get("front"):
                 self.ended[event["job"]] = waits
         elif kind == "job_told":
-            self.asked = self.ended.pop(event["job"], True) or self.asked
+            if parent := self.ended.pop(event["job"], turn):
+                self.resumed.add(parent)
+                self.asked = True
         elif kind == "idle":
             if event["own"]:  # nobody wrote: work that ended opened this turn, and who asked for it waits
-                self.asked = any(self.ended.values() or [True]) or self.asked
+                self.asked = not self.ended or any(self.ended.values()) or self.asked
+                self.resumed.update(parent for parent in self.ended.values() if parent)
                 self.ended.clear()
             out = self.held if self.asked else []
             self.held, self.begun, self.asked = [], False, False
         elif kind == "out" and event.get("over"):  # the model was cut, and they still wait
             self.held, self.begun = [], False
         elif kind == "closed":  # what ran in the background fell with it
-            self.asked = self.asked or any([*self.jobs.values(), *self.ended.values()])
+            self.resumed = self.background
+            self.asked = self.asked or bool(self.resumed)
             self.held, self.begun = [], False
             self.jobs.clear()
             self.ended.clear()
-        self._keep()
         return out
 
     def forget(self) -> None:
+        self.resumed.clear()
         self.asked = False
         self.jobs.clear()
         self.ended.clear()
-        self._keep()
 
-    def _keep(self) -> None:
-        if self.asked or any([*self.jobs.values(), *self.ended.values()]):
-            self.waiting.write_text(str(self.falls))
-        else:
-            self.waiting.unlink(missing_ok=True)
-            self.falls = 0
+    @property
+    def waiting(self) -> int | None:
+        """A restart owes them a continuation for foreground and background work."""
+        if self.asked or any(self.jobs.values()) or any(self.ended.values()):
+            return self.falls
+        return None
 
 
 class Ears:
@@ -379,7 +386,9 @@ class Agent:
     def __init__(self) -> None:
         self.harness = HARNESSES[os.environ.get("HARNESS", "claude")]()
         STATE.mkdir(exist_ok=True)
-        self.speech, self.ears = Speech(STATE / "waiting"), Ears()
+        self.delivery = Delivery(STATE / "waiting")
+        self.speech, self.ears = Speech(self.delivery.falls), Ears()
+        self.speech.resumed.update(self.delivery.background)
         self.talks = Talks(FOLDER, SHARED / "names.json", ENGINE)
         self.hearing: set[asyncio.Task[None]] = set()
         self.late: dict[str, list[str]] = {}  # each voice note being heard, and what went ahead of it
@@ -390,40 +399,43 @@ class Agent:
         self.turning = self.renewing = False  # a turn is going on, or this conversation is being closed
         self.stale = 0  # how many times in a row the memory did not let a conversation go on
         self.out: asyncio.StreamWriter | None = None
-        self.unsent: list[dict[str, Any]] = []
+        self.in_flight: set[str] = set()
         self.sending = asyncio.Lock()
         self.ready = asyncio.Event()
         self.marks: dict[str, dict[str, Any]] = {}  # handed over, and not taken in yet
-        self.taken = self._waiting()  # taken in, and with no answer yet
-        self.known: set[str] = set()
+        self.known = {f"{m['id']} {m['at']}" for m in self.delivery.pending if m["type"] == "took"}
         self.busy = False  # what the service last heard
         self.outs, self.wrote, self.noticed = 0, 0.0, 0.0  # the model is out: tries, their words, our word
         self.again: asyncio.Task[None] | None = None
 
-    def _waiting(self) -> list[int]:
-        try:
-            found: list[int] = json.loads((STATE / "taken").read_text())
-        except (OSError, ValueError):
-            return []
-        return found
-
-    def _takes(self, inputs: list[int]) -> None:
-        """What still has no answer. It is in a file, so that it counts as answered also after a restart."""
-        self.taken = inputs
-        (STATE / "taken").write_text(json.dumps(inputs))
+    def checkpoint(self) -> None:
+        self.delivery.falls = self.speech.waiting
+        self.delivery.background = sorted(self.speech.background) if self.delivery.falls is not None else []
+        self.delivery.save()
 
     async def send(self, message: dict[str, Any]) -> None:
-        """Nothing said is lost because the line was down: it waits here and goes when the line is back."""
-        self.unsent.append(message)
+        """Only the typing indicator is transient. A socket write is not an acknowledgement."""
+        if message["type"] in ("busy", "idle"):
+            await self.flush(message)
+        else:
+            self.delivery.add(message)
+            self.checkpoint()
+            await self.flush()
+
+    async def flush(self, indicator: dict[str, Any] | None = None) -> None:
         async with self.sending:
-            while self.unsent and self.out:
-                try:
-                    self.out.write(json.dumps(self.unsent[0], ensure_ascii=False).encode() + b"\n")
-                    await self.out.drain()
-                except ConnectionError:
-                    self.out = None
-                    return
-                self.unsent.pop(0)
+            if not self.out:
+                return
+            try:
+                for message in self.delivery.pending:
+                    if message["receipt"] not in self.in_flight:
+                        self.out.write(json.dumps(message, ensure_ascii=False).encode() + b"\n")
+                        self.in_flight.add(message["receipt"])
+                if indicator:
+                    self.out.write(json.dumps(indicator).encode() + b"\n")
+                await self.out.drain()
+            except ConnectionError:
+                self.out = None
 
     @property
     def unheard(self) -> bool:
@@ -468,7 +480,8 @@ class Agent:
             await self.harness.close()
             return
         self.speech.forget()  # nothing is cut in the middle: that turn was over
-        self._takes([])
+        self.delivery.taken = []
+        self.checkpoint()
         if why == "forgot":  # what the clock said may be about that
             rang, self.rang = self.rang, []
             await self._heard_clock(rang)
@@ -477,12 +490,12 @@ class Agent:
 
     async def _heard_clock(self, rang: list[dict[str, Any]]) -> None:
         for message in rang:
-            await self.send({"type": "took", "id": message["id"]})
+            await self.send({"type": "took", "id": message["id"], "at": message["at"]})
 
     async def _offer(self, mark: str, text: str) -> None:
         """The account may have left while the harness was opening or before it took this in."""
         if receipt := self.marks.get(mark):
-            valid = notice_pending(receipt["id"], receipt["at"]) if "at" in receipt else True
+            valid = notice_pending(receipt["id"], receipt["at"]) if receipt.get("notice") else True
             if not valid:
                 self.rang[:0] = receipt.get("rang", [])
                 del self.marks[mark]
@@ -511,6 +524,7 @@ class Agent:
             self.renewing = self.turning = False
             if self.speech.asked and not self.harness.given:
                 if self.speech.fell():
+                    self.checkpoint()
                     await self.harness.tell(str(uuid4()), FELL)
                 else:
                     await self.send({"type": "trouble", "why": "fell", "asked": True})
@@ -530,11 +544,12 @@ class Agent:
                 if kind == "took":
                     message = self.marks.pop(event["mark"], None)
                     if message:
-                        await self._heard_clock(message.get("rang", []))
+                        for bell in message.get("rang", []):
+                            self.delivery.add({"type": "took", "id": bell["id"], "at": bell["at"]})
                         self.speech.took(message["origin"])
                         self.next = self.next or ("night" if message["night"] else "")
-                        self._takes([*self.taken, message["id"]])
-                        await self.send({"type": "took", "id": message["id"]})
+                        self.delivery.taken.append(message["id"])
+                        await self.send({"type": "took", "id": message["id"], "at": message["at"]})
                 elif kind in ("text", "tool"):
                     self.is_back()
                 elif kind == "job" and self.unheard:
@@ -544,16 +559,20 @@ class Agent:
                 elif kind == "trouble":
                     await self.send(event | {"asked": self.speech.asked})
                 asked = self.speech.asked
-                for text in self.speech.hear(event):
+                if kind == "job_told":
+                    self.delivery.add({"type": "resume"})
+                for text in self.speech.hear(event, self.delivery.turn):
                     if self.since and asked:
                         self.waited, self.since = time.time() - self.since, None
-                    await self.send({"type": "text", "text": text})
+                    self.delivery.add({"type": "text", "text": text})
                 if kind == "idle":
-                    turn = {"origin": "person" if asked else "event", "waited": self.waited}
-                    done = {"cost": event["cost"], "answered": self.taken if event["well"] else []}
-                    await self.send({"type": "turn"} | turn | done)
+                    self.delivery.finish(event, asked, self.waited, self.speech.resumed)
+                    self.speech.resumed.clear()
                     self.waited = None
-                    self._takes([])
+                # The final text and the end of the turn replace the obligation to resume together.
+                if kind in ("text", "chores", "idle", "closed", "job", "job_told", "job_ended"):
+                    self.checkpoint()
+                    await self.flush()
                 await self.show()
                 quiet = kind == "stale" or (kind == "idle" and not self.speech.jobs)
                 if quiet and self.next and self.stale < 3:
@@ -577,9 +596,13 @@ class Agent:
         mark, theirs, text = str(uuid4()), message["origin"] == "person", str(message["text"])
         night = message["origin"] == "night"
         origin = "event" if night else message["origin"]
-        self.marks[mark] = {"id": message["id"], "origin": origin, "night": night}
-        if message.get("notice"):
-            self.marks[mark]["at"] = message["at"]
+        self.marks[mark] = {
+            "id": message["id"],
+            "origin": origin,
+            "night": night,
+            "at": message["at"],
+            "notice": message.get("notice", False),
+        }
         if theirs:
             self.wrote = time.time()
             self.since = self.since or float(message["at"])
@@ -623,14 +646,17 @@ class Agent:
     async def listen(self, reader: asyncio.StreamReader) -> None:
         while line := await reader.readline():
             message = json.loads(line)
-            if message["type"] == "input":
+            if message["type"] == "ack":
+                self.delivery.acknowledge(message["receipt"])
+                self.in_flight.discard(message["receipt"])
+            elif message["type"] == "input":
                 came = f"{message['id']} {message['at']}"
                 if came in self.known:
                     continue  # the line dropped and it came again, but the harness has it
                 self.known.add(came)
                 if message["origin"] == "said":  # it did reach them, and this is how the memory knows
                     self.talks.add("me", message["text"], message["at"])
-                    await self.send({"type": "took", "id": message["id"]})
+                    await self.send({"type": "took", "id": message["id"], "at": message["at"]})
                 elif message["origin"] == "rang":
                     self.rang.append(message)
                 elif message["origin"] == "person" and (voice := VOICE.search(message["text"])):
@@ -644,6 +670,7 @@ class Agent:
                 await self.harness.stop()
                 if self.again:  # nothing is running, and it would start again by itself
                     self.speech.forget()
+                    self.checkpoint()
                     self.is_back()
             elif message["type"] in ("fresh", "reopen"):
                 why = "asked" if message["type"] == "fresh" else "reopen"
@@ -661,6 +688,7 @@ class Agent:
         while not speaking.done() and not resting.done():
             try:
                 reader, self.out = await asyncio.open_unix_connection(SHARED / "run/link.sock", limit=LIMIT)
+                self.in_flight.clear()
                 await self.send({"type": "busy" if self.busy else "idle"})
                 await self.listen(reader)
             except OSError:

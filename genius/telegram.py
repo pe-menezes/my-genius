@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import ssl
 import time
@@ -50,6 +51,14 @@ MARKS = (
 def quotation(lines: str) -> str:
     inside = re.sub(r"^&gt; ?", "", lines, flags=re.M)
     return f"<blockquote>{inside.rstrip()}</blockquote>" + ("\n" if lines.endswith("\n") else "")
+
+
+class Unconfirmed(OSError):
+    """A message may have reached Telegram. Repeating it could duplicate it."""
+
+
+class RetryLater(asyncio.CancelledError):
+    """Shutting down while waiting to retry a known rejection, before any part got through."""
 
 
 class Refused(OSError):
@@ -161,11 +170,19 @@ class Telegram:
                     button = {"text": label or self.words["open"], "url": link}
                     more = {"reply_markup": {"inline_keyboard": [[button]]}}
                 try:
-                    await self._write(dressed(part), more)
-                except Refused as error:  # better plain than not at all
-                    LOG.warning("said it plain: %s", error)
-                    await self._write(escape(part, quote=False), more)
+                    await self._part(part, more)
+                except RetryLater:
+                    if number > 1:  # replaying the whole answer would repeat the first part
+                        raise asyncio.CancelledError from None
+                    raise
         await self.told(text)
+
+    async def _part(self, part: str, more: dict[str, Any]) -> None:
+        try:
+            await self._write(dressed(part), more)
+        except Refused as error:  # better plain than not at all
+            LOG.warning("said it plain: %s", error)
+            await self._write(escape(part, quote=False), more)
 
     async def _write(self, html: str, more: dict[str, Any] | None = None) -> int:
         message = {"chat_id": self.owner, "text": html, "parse_mode": "HTML"}
@@ -228,17 +245,24 @@ class Telegram:
         return "\n".join(lines)
 
     async def file(self, path: Path, caption: str = "") -> None:
+        await self.send(caption, {"name": path.name}, path.read_bytes())
+
+    async def send(self, text: str, options: dict[str, str], attachment: bytes | None) -> None:
+        if attachment is None:
+            await self.say(text, options.get("link", ""), options.get("label", ""))
+            return
+        caption, filename = text, options["name"]
         mark = uuid4().hex
         head = "".join(
             f'--{mark}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
             for name, value in (("chat_id", self.owner), ("caption", caption[:1000]))
         )
-        name = re.sub(r'[\r\n"]', "_", path.name)
+        name = re.sub(r'[\r\n"]', "_", filename)
         head += f'--{mark}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n\r\n'
-        body = head.encode() + path.read_bytes() + f"\r\n--{mark}--\r\n".encode()
+        body = head.encode() + attachment + f"\r\n--{mark}--\r\n".encode()
         async with self._turn:
             await self._deliver("sendDocument", body, kind=f"multipart/form-data; boundary={mark}")
-        await self.told(f"[{path.name}] {caption}".strip())
+        await self.told(f"[{filename}] {caption}".strip())
 
     # Hearing
     async def listen(
@@ -413,9 +437,14 @@ class Telegram:
                 if error.code != 429 and error.code < 500:
                     raise
                 pause = max(pause, error.wait)
+            except Unconfirmed:
+                raise
             except OSError as error:
                 LOG.warning("%s, again in %ss", error, pause)
-            await asyncio.sleep(pause)
+            try:
+                await asyncio.sleep(pause)
+            except asyncio.CancelledError:
+                raise RetryLater from None
 
     async def _call(
         self, method: str, data: dict[str, Any] | bytes, *, kind: str = "", wait: int = 30
@@ -431,11 +460,18 @@ class Telegram:
             with OPEN(request, timeout=wait) as reply:
                 return json.load(reply)["result"]
         except urllib.error.HTTPError as error:  # the address carries the token, so it never gets out
+            if error.code >= 500 and method in ("sendMessage", "sendDocument"):
+                raise Unconfirmed(method) from None
             try:
                 about = json.load(error)
-            except ValueError:
+            except OSError, ValueError, http.client.HTTPException:
                 about = {}
-            raise Refused(method, error.code, about) from None
-        except (OSError, http.client.HTTPException) as error:
+            raise Refused(method, error.code, about if isinstance(about, dict) else {}) from None
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
             reason = getattr(error, "reason", error)
+            before = isinstance(
+                reason, (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError)
+            )
+            if not before and method in ("sendMessage", "sendDocument"):
+                raise Unconfirmed(method) from None
             raise OSError(f"{method}: no connection ({type(reason).__name__})") from None

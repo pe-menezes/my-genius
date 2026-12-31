@@ -7,6 +7,8 @@ import logging
 import secrets
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -214,25 +216,70 @@ class Store:
     def unheard(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM inputs WHERE taken=0 ORDER BY id").fetchall()
 
-    def heard(self, input_id: int) -> None:
-        """Once the harness has it, the text lives in the conversation and in the memory, not here."""
-        heard = "UPDATE inputs SET taken=1, text='' WHERE id=? AND taken=0 RETURNING links"
-        if (row := self.db.execute(heard, (input_id,)).fetchone()) and row["links"]:
-            self.share_notices()
+    def heard(self, input_id: int, at: float | None = None, turn: str = "") -> None:
+        """A delayed receipt must not claim a different message that reused the number."""
+        heard = """UPDATE inputs SET taken=1, text='', turn=? WHERE id=? AND taken=0
+                   AND (? IS NULL OR at=?) RETURNING links,origin"""
+        if row := self.db.execute(heard, (turn, input_id, at, at)).fetchone():
+            if row["links"]:
+                self.share_notices()
+            if turn and row["origin"] not in ("said", "rang"):
+                self.fact("active turn", turn)
 
-    def answered(self, inputs: list[int]) -> None:
-        """The turn that took these in ended well, and what it wrote got to the person."""
-        self.db.executemany("UPDATE inputs SET taken=2 WHERE id=? AND taken=1", [(one,) for one in inputs])
+    def answered(self, inputs: list[int], turn: str = "") -> None:
+        """A successful turn answers only what it took in, and only after something reached the chat."""
+        done = "UPDATE inputs SET taken=2 WHERE id=? AND taken=1 AND (turn=? OR turn IS NULL)"
+        self.db.executemany(done, [(one, turn) for one in inputs])
 
-    # What the person still has to hear. It stays here until the chat has it.
-    def owe(self, text: str) -> int:
-        return int(self.db.execute("INSERT INTO owed(text) VALUES(?)", (text,)).lastrowid or 0)
+    def finished_jobs(self, turns: list[str]) -> None:
+        done = "UPDATE inputs SET taken=2 WHERE taken=1 AND turn=?"
+        self.db.executemany(done, [(turn,) for turn in turns if turn])
+
+    @contextmanager
+    def receiving(self, receipt: str, turn: str) -> Iterator[bool]:
+        """Accept the handoff and its effects together. The caller does no network I/O in this block."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            put = "INSERT OR IGNORE INTO receipts(id,turn,at,state) VALUES(?,?,?,'accepted')"
+            yield self.db.execute(put, (receipt, turn, time.time())).rowcount == 1
+
+    def delivered(self, turn: str) -> bool:
+        sent = "SELECT 1 FROM receipts WHERE turn=? AND state='sent' LIMIT 1"
+        return self.db.execute(sent, (turn,)).fetchone() is not None
+
+    def owe(
+        self,
+        text: str,
+        receipt: str | None = None,
+        options: dict[str, str] | None = None,
+        attachment: bytes | None = None,
+    ) -> int:
+        add = "INSERT INTO owed(text,receipt,options,attachment) VALUES(?,?,?,?)"
+        values = (text, receipt, json.dumps(options) if options else None, attachment)
+        return int(self.db.execute(add, values).lastrowid or 0)
 
     def owed(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM owed ORDER BY id").fetchall()
 
-    def paid(self, owed_id: int) -> None:
-        self.db.execute("DELETE FROM owed WHERE id=?", (owed_id,))
+    def next_owed(self) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = self.db.execute("SELECT * FROM owed ORDER BY id LIMIT 1").fetchone()
+        return row
+
+    def sent(self, receipt: str) -> bool:
+        find = "SELECT 1 FROM receipts WHERE id=? AND state='sent'"
+        return self.db.execute(find, (receipt,)).fetchone() is not None
+
+    def sending(self, owed_id: int, started: bool = True) -> None:
+        self.db.execute("UPDATE owed SET sending=? WHERE id=?", (started, owed_id))
+
+    def paid(self, owed_id: int, state: str = "sent", warning: str = "") -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            receipt = self.db.execute("DELETE FROM owed WHERE id=? RETURNING receipt", (owed_id,)).fetchone()
+            if receipt and receipt["receipt"]:
+                self.db.execute("UPDATE receipts SET state=? WHERE id=?", (state, receipt["receipt"]))
+                if warning:  # no recursive warning if the warning itself cannot be delivered
+                    self.owe(warning)
 
     # The log never keeps a body, a query string or a key, only where it went and what was decided.
     def log(self, host: str, method: str, path: str, what: str, status: int | None, keys: list[str]) -> int:
@@ -270,6 +317,7 @@ class Store:
         self.db.execute("DELETE FROM asks WHERE settled<?", (old,))
         self.db.execute("DELETE FROM inputs WHERE taken>0 AND at<?", (old,))
         self.db.execute("DELETE FROM turns WHERE at<?", (old,))
+        # Keep the body-free receipt IDs. A disconnected computer can come back after log rotation.
 
     def keep(self, facts: dict[str, str]) -> None:
         for name, value in facts.items():

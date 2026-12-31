@@ -273,7 +273,7 @@ def heard(speech: Speech, *events: dict[str, Any]) -> list[str]:
 
 
 def test_what_it_writes_between_two_tools_stays_with_it(tmp_path: Path) -> None:
-    speech = Speech(tmp_path / "waiting")
+    speech = Speech()
     speech.took("person")
     turn = [text("Já faço."), TOOL, text("shorten the title"), TOOL, text("Pronto."), IDLE]
     assert heard(speech, *turn) == ["Já faço.", "Pronto."]
@@ -289,7 +289,7 @@ def test_what_it_writes_between_two_tools_stays_with_it(tmp_path: Path) -> None:
 def test_work_that_ends_in_the_background_still_answers(
     tmp_path: Path, origin: str, reaches: list[str]
 ) -> None:
-    speech = Speech(tmp_path / "waiting")
+    speech = Speech()
     speech.took(origin)  # it ends when nothing else is going on
     heard(speech, TOOL, job("job"), IDLE)
     assert heard(speech, job("job_ended"), text("Terminou."), WOKE) == reaches
@@ -304,22 +304,32 @@ def test_work_that_ends_in_the_background_still_answers(
     assert heard(speech, TOOL, job("job_ended"), job("job_told"), text("Terminou."), IDLE) == reaches
 
 
-def test_a_restart_does_not_forget_who_waits(tmp_path: Path) -> None:
-    speech = Speech(tmp_path / "waiting")
-    speech.took("person")
-    assert Speech(tmp_path / "waiting").asked
-    heard(speech, TOOL, job("job"), text("Te aviso."), IDLE)
-    assert Speech(tmp_path / "waiting").asked  # the turn is over, and the work they wait for is not
-    heard(speech, job("job_ended"), text("Terminou."), WOKE)
-    assert not Speech(tmp_path / "waiting").asked
+def test_a_restart_does_not_forget_who_waits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("computer.agent.STATE", tmp_path)
+    agent = Agent()
+    agent.speech.took("person")
+    agent.checkpoint()
+    assert Agent().speech.asked
+    heard(agent.speech, TOOL, job("job"), text("Te aviso."), IDLE)
+    agent.checkpoint()
+    assert Agent().speech.asked  # the turn is over, and the work they wait for is not
+    heard(agent.speech, job("job_ended"), text("Terminou."), WOKE)
+    agent.checkpoint()
+    assert not Agent().speech.asked
 
 
-def test_what_falls_twice_is_not_started_again(tmp_path: Path) -> None:
-    speech = Speech(tmp_path / "waiting")
-    speech.took("person")
-    assert Speech(tmp_path / "waiting").fell()
-    assert not Speech(tmp_path / "waiting").fell()  # the computer itself restarted in between
-    assert not Speech(tmp_path / "waiting").asked
+def test_what_falls_twice_is_not_started_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("computer.agent.STATE", tmp_path)
+    agent = Agent()
+    agent.speech.took("person")
+    agent.checkpoint()
+    back = Agent()
+    assert back.speech.fell()
+    back.checkpoint()
+    again = Agent()
+    assert not again.speech.fell()
+    again.checkpoint()
+    assert not Agent().speech.asked
 
 
 def test_the_model_goes_out_and_comes_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -54,6 +54,7 @@ setting_model = "Modelo que responde: de {before} para {after}"
 setting_round_hours = "Olhar as suas coisas por conta própria: de {before} em {before} horas para {after} em {after} horas (0 desliga)"
 trouble = "Travei aqui e não consegui terminar. O erro foi este:"
 refused = "O Telegram não aceitou a minha resposta. O motivo foi este: {why}"
+delivery_unknown = "Perdi a confirmação de uma resposta ou arquivo. Confira se chegou antes de pedir novamente."
 unread = "Chegou uma mensagem sua que eu não consegui ler. Pode mandar de novo?"
 
 late = "(era {time}, e eu estava fora do ar)"

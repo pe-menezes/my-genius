@@ -19,7 +19,6 @@ def tools(desk: Desk) -> Tools:
     link = Link(desk.store, WORDS, clock, desk.chat.say)
     settings = Settings({}, WORDS, desk.store, desk.door, desk.changed)
     return Tools(
-        desk.chat,
         clock,
         desk.chat.files,
         desk.door,

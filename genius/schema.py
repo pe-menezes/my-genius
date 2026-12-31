@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from genius.restore import invalidate
 
-VERSION = 4
+VERSION = 5
 
 CLOCK = """CREATE TABLE IF NOT EXISTS clock(
   id INTEGER PRIMARY KEY AUTOINCREMENT, due REAL, mode TEXT NOT NULL, text TEXT NOT NULL,
@@ -52,6 +52,24 @@ def migrate(db: sqlite3.Connection) -> None:
             if columns and "outcome" not in columns:
                 db.execute("ALTER TABLE door ADD COLUMN outcome TEXT")
             db.execute("PRAGMA user_version = 4")
+        if version < 5:
+            _delivery(db)
+            db.execute("PRAGMA user_version = 5")
+
+
+def _delivery(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS receipts(
+        id TEXT PRIMARY KEY, turn TEXT NOT NULL, at REAL NOT NULL, state TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS by_turn ON receipts(turn)")
+    db.execute("CREATE TABLE IF NOT EXISTS owed(id INTEGER PRIMARY KEY, text TEXT NOT NULL)")
+    for table, columns in (
+        ("inputs", ("turn TEXT",)),
+        ("owed", ("receipt TEXT", "options TEXT", "attachment BLOB", "sending INTEGER NOT NULL DEFAULT 0")),
+    ):
+        existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        for column in columns:
+            if column.split()[0] not in existing:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
 
 def _notices(db: sqlite3.Connection) -> None:

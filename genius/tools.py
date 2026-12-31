@@ -19,7 +19,6 @@ from genius.http import answer, fields, read_body, read_head
 from genius.link import Link
 from genius.programs import Programs
 from genius.settings import Settings
-from genius.telegram import Telegram
 from genius.wall import opening
 from genius.window import Window
 
@@ -142,7 +141,6 @@ TOOLS = [
 class Tools:
     def __init__(
         self,
-        chat: Telegram,
         clock: Clock,
         files: Path,
         door: Door,
@@ -153,7 +151,7 @@ class Tools:
         accounts: Accounts,
         settings: Settings,
     ) -> None:
-        self.chat, self.clock, self.store, self.files = chat, clock, clock.store, files.resolve()
+        self.clock, self.store, self.files = clock, clock.store, files.resolve()
         self.door, self.link, self.moved, self.programs = door, link, moved, programs
         self.window, self.accounts, self.settings = window, accounts, settings
 
@@ -199,12 +197,12 @@ class Tools:
 
     async def _call(self, name: str, given: dict[str, Any]) -> str:
         if name == "say":
-            await self.chat.say(given["text"], given.get("link", ""), given.get("label", ""))
-            self.link.got = True  # it may have told it all here, and end the turn with nothing
+            options = {name: str(given[name]) for name in ("link", "label") if given.get(name)}
+            await self.link.reply(given["text"], options)
             return "Said."
         if name == "send_file":
-            await self.chat.file(self._shared(given["path"]), given.get("caption", ""))
-            self.link.got = True
+            path = self._shared(given["path"])
+            await self.link.reply(given.get("caption", ""), {"name": path.name}, path.read_bytes())
             return "Sent."
         if name in ("remind", "wake_me"):
             mode, text = ("say", given["text"]) if name == "remind" else ("wake", given["why"])

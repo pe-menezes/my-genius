@@ -7,7 +7,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 from collections.abc import Awaitable, Callable
@@ -37,11 +36,6 @@ with_engine = pytest.mark.skipif(
 
 def clock(store: Store) -> Clock:
     return Clock(store, WORDS, "America/Sao_Paulo")
-
-
-@pytest.fixture
-def short() -> Path:
-    return Path(tempfile.mkdtemp(dir="/tmp"))  # the path of a socket has to be short
 
 
 # The memory
@@ -257,11 +251,9 @@ def test_what_was_asked_is_answered_by_its_own_turn_and_by_nothing_else(
 def test_what_it_says_with_a_tool_answers_too(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     desk, nowhere = Desk(short, monkeypatch), SimpleNamespace()
 
-    async def say(text: str, link: str = "", label: str = "") -> None:
-        await desk.link.to_person(text)
-
-    chat, moved = SimpleNamespace(say=say), desk.link.reopen
-    tools = Tools(chat, desk.link.clock, short, nowhere, desk.link, moved, nowhere, nowhere, nowhere, nowhere)
+    tools = Tools(
+        desk.link.clock, short, nowhere, desk.link, desk.link.reopen, nowhere, nowhere, nowhere, nowhere
+    )
 
     async def life() -> None:
         for asked, speaks in (("slowly, in silence", True), ("slowly, and in silence", False)):
@@ -279,7 +271,7 @@ def test_what_it_says_with_a_tool_answers_too(short: Path, monkeypatch: pytest.M
 def test_what_waits_to_be_read_waits_until_it_says_so(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     desk, nowhere = Desk(short, monkeypatch), SimpleNamespace()
     clock = desk.link.clock
-    tools = Tools(nowhere, clock, short, nowhere, desk.link, nowhere, nowhere, nowhere, nowhere, nowhere)
+    tools = Tools(clock, short, nowhere, desk.link, nowhere, nowhere, nowhere, nowhere, nowhere)
     clock.store.fact("owed gmail", '{"n": 7, "since": "01:30", "times": 1, "next": 0}')
 
     async def life() -> None:
@@ -934,8 +926,9 @@ def test_a_file_goes_from_the_folder_and_from_nowhere_else(tmp_path: Path) -> No
     async def fresh() -> None:
         asked.append("fresh")
 
-    here, nowhere = SimpleNamespace(fresh=fresh), SimpleNamespace()
-    tools = Tools(chat, clock(chat.db), chat.files, nowhere, here, fresh, nowhere, nowhere, nowhere, nowhere)
+    here, nowhere = Link(chat.db, WORDS, clock(chat.db), chat.say, chat.send), SimpleNamespace()
+    here.fresh = fresh
+    tools = Tools(clock(chat.db), chat.files, nowhere, here, fresh, nowhere, nowhere, nowhere, nowhere)
 
     async def life() -> None:
         for path in (

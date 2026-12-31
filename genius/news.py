@@ -129,7 +129,6 @@ def late(copied: Path, store: Store) -> str:
     age = time.time() - copied.stat().st_mtime if copied.exists() else 0
     if age < OLD or time.time() - float(store.fact("late copy") or 0) < AGAIN:
         return ""
-    store.fact("late copy", str(time.time()))
     return LATE.format(hours=round(age / 3600))
 
 
@@ -154,7 +153,7 @@ async def run(door: Door, programs: Programs, wake: Callable[..., Awaitable[None
     async def backup() -> None:
         while True:
             if old := late(programs.data / "copied", door.store):
-                await wake(old)
+                await wake(old, {"late copy": str(time.time())})
             await asyncio.sleep(EVERY)
 
     tasks = [asyncio.create_task(watch(c)) for c in door.rules.connectors if hasattr(c.code, "news")]

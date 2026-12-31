@@ -289,6 +289,7 @@ def test_an_empty_default_hub_survives_the_first_night(home: Path) -> None:
     restored = home / "clean"
     done = restore(archive, key, restored)
     assert done.returncode == 0, done.stderr
+    assert (restored / "my-genius/restored").is_file()
     hub = restored / "my-genius/memory.git"
     assert refs(hub) == b""
     assert subprocess.check_output(["git", "-C", hub, "symbolic-ref", "HEAD"]) == b"refs/heads/notas\n"

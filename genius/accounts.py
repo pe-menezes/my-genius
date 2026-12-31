@@ -173,7 +173,7 @@ class Accounts:
                 try:
                     await self.programs.command(connector, *connector.link["out"])
                 except OSError as error:  # the phone still shows it, and they can take it off there
-                    LOG.warning("%s: %s", name, error)
+                    LOG.warning("%s: %s", name, type(error).__name__)
                 await self.programs.forget(connector)
         else:
             self.keys.drop(name)

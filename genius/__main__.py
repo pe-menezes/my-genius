@@ -208,7 +208,7 @@ async def main() -> None:
             Clock(store, words, zone)
         except (OSError, LookupError, TypeError, ValueError, re.error) as error:
             # It does not work on what it had to guess. What they write waits in the chat, and comes after.
-            logging.error("the settings: %s", error)
+            logging.error("the settings: %s", type(error).__name__)
             if not told:
                 chat = Telegram(os.environ["TELEGRAM_TOKEN"], "", store, shared, shared, words)
                 with suppress(OSError):

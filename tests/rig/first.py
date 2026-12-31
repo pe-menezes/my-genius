@@ -7,6 +7,8 @@ import tomllib
 import urllib.request
 from pathlib import Path
 
+from genius.status import status
+
 
 def call(path, body=None):
     data = json.dumps(body).encode() if body else None
@@ -36,4 +38,6 @@ assert person["code"] == sys.argv[1]
 exchange(1, person["code"], "You're connected")
 exchange(2, "Hello from a clean install", "Hello! This is our first conversation.")
 assert call("/_seen")["model_keys"]
+summary = status(Path("/data"))
+assert summary["paired"] and not summary["waiting_for_approval"] and not summary["accounts_down"]
 print("ok   fresh install, private pairing and first reply in English")

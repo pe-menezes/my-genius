@@ -229,6 +229,7 @@ def restore(source: Path, identity: Path, target: Path) -> None:
         work = Path(tmp)
         subprocess.run(["age", "-d", "-i", identity, "-o", work / "copy.tar", source], check=True)
         staged = unpack(work)
+        (staged / "my-genius" / "restored").touch()
         staged.rename(target)
     print("Restored to", target, "with a local memory hub. No services were started.")
 

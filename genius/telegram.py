@@ -181,7 +181,7 @@ class Telegram:
         try:
             await self._write(dressed(part), options)
         except Refused as error:  # better plain than not at all
-            LOG.warning("said it plain: %s", error)
+            LOG.warning("said it plain: HTTP %s", error.code)
             await self._write(escape(part, quote=False), options)
 
     async def _write(self, html: str, options: dict[str, Any] | None = None) -> int:
@@ -275,7 +275,9 @@ class Telegram:
             try:
                 updates = await self._whole(after)
             except OSError as error:
-                LOG.warning("telegram: %s", error)
+                LOG.warning(
+                    "telegram poll: %s", error.code if isinstance(error, Refused) else type(error).__name__
+                )
                 await asyncio.sleep(3)
                 continue
             for _, group in groupby(updates, lambda update: album(update) or update["update_id"]):
@@ -315,8 +317,8 @@ class Telegram:
         if not self.owner:
             await self._pair(messages[0])
             return
-        if (who := messages[0]["from"]["id"]) != self.owner:
-            self.store.log("telegram", "message", str(who), "a stranger, not answered", None, [])
+        if messages[0]["from"]["id"] != self.owner:
+            self.store.log("telegram", "message", "", "a stranger, not answered", None, [])
             return
         await self.typing()
         said = [self._quoted(messages[0]), *(m.get("text") or m.get("caption") or "" for m in messages)]
@@ -440,7 +442,7 @@ class Telegram:
             except Unconfirmed:
                 raise
             except OSError as error:
-                LOG.warning("%s, again in %ss", error, pause)
+                LOG.warning("%s, again in %ss", type(error).__name__, pause)
             try:
                 await asyncio.sleep(pause)
             except asyncio.CancelledError:

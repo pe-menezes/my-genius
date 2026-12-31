@@ -421,7 +421,10 @@ def test_a_copy_that_stopped_being_made_is_told_once_a_day(tmp_path: Path) -> No
     copied.touch()
     assert news.late(copied, store) == ""
     os.utime(copied, (0, time.time() - 50 * 3600))
-    assert "50 hours old" in news.late(copied, store) and news.late(copied, store) == ""
+    warning = news.late(copied, store)
+    assert "50 hours old" in warning and news.late(copied, store) == warning  # no handoff yet
+    store.hear("event", warning, facts={"late copy": str(time.time())})
+    assert news.late(copied, store) == ""
     store.fact("late copy", str(time.time() - 25 * 3600))
     assert news.late(copied, store)
 

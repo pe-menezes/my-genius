@@ -782,7 +782,8 @@ def test_what_they_send_has_one_place_and_a_name(tmp_path: Path) -> None:
         ]
         assert "they sent contrato.pdf" in said[3] and "too big" in said[3]
         assert said[4:] == ["(voice: 5.oga)", "fim"] and (chat.voice / "5.oga").read_text() == "v.oga"
-        assert "stranger" in chat.db.db.execute("SELECT what FROM door").fetchone()[0]
+        stranger = chat.db.db.execute("SELECT what, path FROM door").fetchone()
+        assert "stranger" in stranger["what"] and not stranger["path"]
 
     asyncio.run(life())
 

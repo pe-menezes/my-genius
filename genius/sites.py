@@ -295,7 +295,7 @@ class Sites:
         except (OSError, ValueError) as error:
             LOG.warning("the reviewer: %s", type(error).__name__)
             return replace(verdict, act="deny", title=site, facts=UNSEEN)
-        LOG.info("%s %s%s: %s", method, host, address.path, said)
+        LOG.info("site review: %s %s", method, said)
         if said == "pass":
             self.passed[site] = same
             return verdict

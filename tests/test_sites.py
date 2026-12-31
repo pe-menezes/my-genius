@@ -214,7 +214,11 @@ def test_the_site_gets_the_true_cookie_and_the_assistant_a_fake_one(tmp_path: Pa
     at_the_shop(tmp_path, life)
 
 
-def test_looking_is_free_and_what_acts_waits_with_the_words_of_the_page(tmp_path: Path) -> None:
+def test_looking_is_free_and_what_acts_waits_with_the_words_of_the_page(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="sites")
+
     async def life(shop: Shop) -> None:
         await shop.reviewer.open()
         shop.world.answers = [page(ORDERS)] + [page("a note")] * 2
@@ -222,6 +226,7 @@ def test_looking_is_free_and_what_acts_waits_with_the_words_of_the_page(tmp_path
         for _ in range(2):  # the second time it is known
             assert "a note" in await shop.go("POST", "/pedidos", "__STATE=abcdef&__TARGET=row1%24note")
         assert len(shop.reviewer.asked) == 1 and "“Baixar nota”" in shop.reviewer.asked[0]
+        assert "site review" in caplog.text and "/pedidos" not in caplog.text
 
         shop.reviewer.says = "ask"
         assert "Held" in await shop.go("POST", "/pedidos", "__STATE=abcdef&__TARGET=row2%24out&why=barato")

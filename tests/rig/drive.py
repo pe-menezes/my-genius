@@ -183,17 +183,23 @@ write("", voice={"file_id": "que_horas_e_a_consulta"})
 check("a voice note is a question like any other", said("Meio-dia.", 30, at))
 at = mark()
 write("tem um arquivo aí", document={"file_id": "um_contrato", "file_name": "contrato.pdf"})
-check("what they send is in the folder", said("contrato.pdf", 30, at) or said("Sent.", 1, at))
-sent = until(lambda m: m["method"] == "sendDocument", 10, at)
-check("and a file made there gets to the chat", bool(sent) and "proposta.txt" in str(sent.get("raw")))
+sent = until(lambda m: m["method"] == "sendDocument", 30, at)
+received = shell(
+    "exec", COMPUTER, "find", "/home/sol/Sol", "-name", "contrato.pdf", "-exec", "cat", "{}", "+"
+)
+check("what they send is in the folder", received == "um contrato")
+document = sent["raw"] if sent else ""
+check("and a file made there gets to the chat", "proposta.txt" in document and "\r\n\r\nnovo\n" in document)
+check("the file turn finishes", said("Sent.", 10, at))
 
 ENGINE = shell("exec", COMPUTER, "sh", "-c", "if test -f /opt/memory/scripts/juntar.py; then echo yes; fi")
 if ENGINE:
     at = mark()
     write("anota Bia tem alergia a latex")
-    said("Resultado", 30, at)
+    check("it answers after writing the note", said("Resultado", 30, at))
+    at = mark()
     write("o jantar é às 20 h")
-    said("Oi, Caio.", 30, at)
+    check("the following turn gets its own answer", said("Oi, Caio.", 30, at))
     time.sleep(2)
 
     def hub(what):

@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from computer import agent as computer
+from computer import claude
 from computer.delivery import Delivery
 from computer.talks import Talks
 from genius import telegram
@@ -652,6 +653,34 @@ def test_a_notice_in_the_computer_while_the_harness_opens(
         assert "hello" in notes and "🎤 9.oga" not in notes
         if change:
             assert "old mail" not in notes
+
+    desk.run(life)
+
+
+def test_it_goes_on_hearing_when_the_next_harness_opens_before_the_last_is_seen_to_end(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk, opened = Desk(short, monkeypatch), asyncio.Event()
+    begin, stop = computer.Claude.open, claude.stop
+
+    async def opens(harness: computer.Claude) -> None:
+        await begin(harness)
+        opened.set()
+
+    async def stops_late(child: asyncio.subprocess.Process | None) -> None:
+        await stop(child)
+        await opened.wait()
+
+    monkeypatch.setattr(computer.Claude, "open", opens)
+    monkeypatch.setattr(claude, "stop", stops_late)
+
+    async def life() -> None:
+        await desk.link.tell("person", "before", "1")
+        await desk.until("before")
+        opened.clear()
+        await desk.link.reopen()
+        await desk.link.tell("person", "after", "2")
+        await desk.until("after")
 
     desk.run(life)
 

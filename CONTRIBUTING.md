@@ -6,9 +6,11 @@ with the same tools and memory. The assistant can do that work too.
 
 - To change how it handles a situation, explain the expectation in [HOUSE.md](computer/HOUSE.md)
   or the connector's `SKILL.md`. Try it with a real model, including an empty workspace.
-- Use code where the assistant needs a capability or a constraint. Examples include waking it up,
-  calling an account, keeping data through a restart and stopping a write until the owner agrees.
-  A requirement to prevent an action belongs at the boundary that can actually stop it.
+- Use code for what has to hold with any harness: [security, persistence, isolation and
+  delivery](docs/architecture.md#the-harness-and-the-genius). Examples include waking it up, calling
+  an account, keeping data through a restart and stopping a write until the owner agrees. Do not
+  rebuild here a capability that the harness lacks. A requirement to prevent an action belongs at the
+  boundary that can actually stop it.
 - Keep account details in the [connector](docs/connectors.md). Use the person's time zone and
   language. A new install must work for someone with no history here.
 

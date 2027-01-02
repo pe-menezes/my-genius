@@ -1,15 +1,46 @@
 # My Genius
 
-My Genius gives one person a persistent assistant in a private Telegram chat. It can work on files,
-follow up on reminders and use accounts you connect. Today the assistant runs in Claude Code on a
-computer of its own.
+**A self-hosted personal AI assistant with a computer of its own.**
 
-Ask it to draft an email while you keep talking. If the connector requires approval to send it,
-the service holds the request and shows a card. You can approve it later, decline it or change your
-mind. The account's response determines what the service records. A lost confirmation is a reason
-to check the account before trying again.
+You talk to it in a private chat. It gets to know you over time, remembers what you're waiting
+for, and keeps working while you're away.
 
-[Architecture](docs/architecture.md) · [Operation](docs/operations.md) · [Backup and recovery](docs/recovery.md) · [Contributing](CONTRIBUTING.md)
+Sometimes it speaks first.
+
+> The supplier just emailed the new prices. You told Ana on WhatsApp you'd send her a quote
+> today. I've drafted it for you. Want to take a look?
+
+Once you [connect Gmail and WhatsApp](docs/connectors.md#link-a-supported-account), a new email
+can wake the assistant. It can follow up on a promise you made in another conversation, use
+last month's quote from your shared folder as a template, and
+[decide when to speak up](computer/HOUSE.md#when-you-speak-first). You don't have to set up a
+workflow for that.
+
+[Start your own assistant](#start-your-own-assistant) · [Try a scripted conversation](#try-a-conversation-without-keys) · [Architecture](docs/architecture.md) · [Operations](docs/operations.md) · [Contributing](CONTRIBUTING.md)
+
+## The idea
+
+What if the same AI agent you trust with a terminal could also be your personal assistant?
+
+My Genius gives that agent an isolated computer on a machine you control. It can browse the web,
+write and run code, create documents, and work on a task while you keep talking. Its memory lives
+in plain text files you can read, edit, and back up. A new session can pick up where you left off.
+
+The agent chooses how to do the work. My Genius wakes it up, keeps your account credentials
+outside its computer, and enforces the rules for each account. For example, the Gmail connector
+lets the assistant save a draft on its own. Sending the email requires your approval in chat.
+
+## What works today
+
+Each installation serves one person. You talk to your assistant in a private **Telegram** chat.
+**Slack** is the next channel we're considering.
+
+**Claude Code** is the only supported agent harness. The [design principle](docs/architecture.md)
+is to use each harness's native capabilities and respect its limits. My Genius handles security,
+isolation, persistence, and message delivery.
+
+You can [connect Gmail, Google Calendar, GitHub, and WhatsApp](docs/connectors.md). These accounts
+are optional. The WhatsApp connector reads synced messages and leaves sending to you.
 
 ## Try a conversation without keys
 
@@ -79,10 +110,13 @@ does not publish a web interface. Local notes work with no memory plugin. Synchr
 machines, speech recognition, the phone browser and some account integrations need
 [additional components](docs/operations.md#optional-components).
 
-**Scope and limits.** A connector's rules determine which requests need a card. Website review uses
-a model and can be wrong. A restart can recover local work, but external systems can lose a reply
-after applying a change. Read the [failure cases](docs/reliability.md) and rehearse
-[recovery](docs/recovery.md) before relying on the assistant for important work.
+### Scope and limits
+
+A connector's rules determine which requests need an approval card. You can approve or decline
+those requests later. Website review uses a model and can be wrong. If a service applies a change
+and its confirmation gets lost, check the account before trying again. Read the
+[failure cases](docs/reliability.md) and rehearse [backup and recovery](docs/recovery.md) before
+relying on the assistant for important work.
 
 ## Develop
 

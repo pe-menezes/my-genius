@@ -1,7 +1,7 @@
 [project]
 name = "my-genius"
 version = "0.0.1"
-description = "A personal assistant around a free harness: the Genius only does what no harness does alone."
+description = "A self-hosted personal AI assistant with its own computer, persistent memory, and the initiative to act on what matters to you."
 requires-python = ">=3.14"
 dependencies = [
     "cryptography>=50",

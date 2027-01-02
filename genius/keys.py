@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urlencode
 
-from genius.rules import on
+from genius.rules import on, site_of
 
 PREFIX = re.compile(
     r"[a-z]{2,}(?:[-_][a-z0-9]{2,6}){0,2}[-_]"
@@ -40,6 +40,15 @@ class Key:
     real: str
     renew: dict[str, Any] = field(default_factory=dict)  # an account that signs in: {url, form}
     until: float = 0
+
+    @property
+    def site(self) -> str:
+        """The one that it opens, when it is of a site and not of an account."""
+        return self.name.split(" ")[1] if self.name.startswith("site ") else ""
+
+    def opens(self, host: str) -> bool:
+        """Its own hosts, and of a site nothing outside it, whatever the name of the host ends with."""
+        return on(host, self.hosts) and self.site in ("", site_of(host))
 
     @property
     def distinctive(self) -> bool:
@@ -186,7 +195,7 @@ class Keys:
                 swapped, sent = BASIC.sub(basic, head).replace(fake, real), body.replace(fake, real)
             if (swapped, sent) == (head, body):
                 continue
-            if not on(host, key.hosts):
+            if not key.opens(host):
                 raise Leak(key.name)
             head, body = swapped, sent
             used.append(" ".join(key.name.split(" ")[:2]))
@@ -198,7 +207,7 @@ class Keys:
         place is always the same. A password stays: it is the model that types it."""
         for key in self.all:
             if not key.name.endswith(" password"):
-                place = key.name.split(" ")[1] if key.name.startswith("site ") else key.name
+                place = key.site or key.name
                 body = body.replace(key.fake.encode(), f"(a key of {place}, kept out of here)".encode())
         return body
 

@@ -74,8 +74,8 @@ Local transcripts, external providers and backups have separate retention. Prote
   environment and volumes separate. Build the candidate with `genius_compose build`. Use
   `genius_compose up -d` to recreate the services. Recheck status, a known note, both directions of
   the chat, a file and the next backup. A schema upgrade happens on first service start. So does the end of
-  a sign-in that an earlier version kept for the sites of many people, like all of `adv.br`. They sign in
-  again at the one they use.
+  a sign-in that an earlier version kept for more than one site, like all of `adv.br`. They sign in again at
+  the one they use.
 - **Roll back.** Stop the candidate. An older service can reject a newer schema. Use the matching
   previous code and its untouched volumes, or restore into a separate project. Inventory any messages,
   edits and external effects since the cutover before resuming. Rolling back a volume does not undo an

@@ -25,8 +25,7 @@ from wsproto.utilities import RemoteProtocolError
 from genius.accounts import Accounts
 from genius.clock import Clock
 from genius.http import Refused, answer, fields, read_body, read_head
-from genius.rules import Connector
-from genius.sites import is_site, site_of
+from genius.rules import Connector, is_site, site_of
 from genius.wall import either, opening
 from genius.window import Pipe, Window
 

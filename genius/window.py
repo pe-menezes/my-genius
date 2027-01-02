@@ -22,7 +22,8 @@ from genius.approvals import DAY
 from genius.clock import Clock
 from genius.door import DIAL, outside
 from genius.http import Refused, answer, read_head
-from genius.sites import Sites, is_site, site_of
+from genius.rules import is_site, site_of
+from genius.sites import Sites
 from genius.store import Notice
 from genius.wall import copy, either, opening
 

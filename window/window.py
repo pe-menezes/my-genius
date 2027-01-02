@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from publicsuffixlist import PublicSuffixList
+
 if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext
 
@@ -119,23 +121,28 @@ def put(context: BrowserContext, state: dict[str, Any], url: str) -> None:
     page.goto(url, wait_until="commit", timeout=PATIENCE * 1000)
 
 
+SUFFIXES = PublicSuffixList()  # of the version that the service has: a test compares the two
+
+
+def site_of(host: str | None) -> str:
+    """The same as in `genius/rules.py`. What leaves here is of one site, and the service says which."""
+    host = (host or "").lower().strip(".")
+    return SUFFIXES.privatesuffix(host) or host
+
+
 def given(context: BrowserContext, site: str) -> dict[str, Any]:
     """What this site knows them by, and whether they are there. Nothing of another leaves the browser, like
     what who signs them in knows them by."""
-
-    def ours(host: str | None) -> bool:
-        return f".{(host or '').lstrip('.')}".endswith(f".{site}")
-
     items = "Object.entries(localStorage).map(([name, value]) => ({name, value}))"
     kept = f"({{origin: location.origin, localStorage: {items}}})"
     origins = {}
     for frame in (frame for page in context.pages for frame in page.frames):
         with suppress(Exception):  # a frame that keeps nothing, or that is not of a site
             found = frame.evaluate(kept)
-            if found["localStorage"] and ours(urlsplit(found["origin"]).hostname):
+            if found["localStorage"] and site_of(urlsplit(found["origin"]).hostname) == site:
                 origins[found["origin"]] = found
-    cookies = [cookie for cookie in context.cookies() if ours(cookie["domain"])]
-    there = any(ours(urlsplit(page.url).hostname) for page in context.pages)
+    cookies = [cookie for cookie in context.cookies() if site_of(cookie["domain"]) == site]
+    there = any(site_of(urlsplit(page.url).hostname) == site for page in context.pages)
     return {"cookies": cookies, "origins": list(origins.values()), "there": there}
 
 

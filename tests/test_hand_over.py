@@ -502,22 +502,32 @@ def test_the_site_of_a_neighbour_does_not_go(service: Service) -> None:
     run(service, life)
 
 
-def test_a_sign_in_that_joined_the_sites_of_many_is_taken_away_at_the_start(service: Service) -> None:
-    """An older rule took `adv.br` for one site. What it kept for one of them was good for all."""
+def test_a_sign_in_that_joined_many_sites_is_taken_away_at_the_start(service: Service) -> None:
+    """An older rule took `adv.br` for one site, and what it kept for one was good for all. The name can be of
+    one site, like `amazonaws.com`, and what is under it not."""
     keys, sites = Keys(service.data / "keys.json"), service.shared / "sites"
     keys.put("site adv.br .silva.adv.br/ sid", (".silva.adv.br",), "real-session-1")
     keys.put("site adv.br password", (".adv.br",), "hush")
     keys.put("site github.io .silva.github.io/ sid", (".silva.github.io",), "real-session-3")  # with no file
     keys.put("site loja.com.br .loja.com.br/ sid", (".loja.com.br",), "real-session-2")
+    keys.put(
+        "site windows.net .a.blob.core.windows.net/ sid", (".a.blob.core.windows.net",), "real-session-4"
+    )
     sites.mkdir()
-    for name in ("adv.br.json", "adv.br.login", "loja.com.br.json"):
-        (sites / name).write_text("{}")
+    (sites / "adv.br.login").write_text("user: bia\npassword: fake\n")
+    (sites / "broken.com.json").write_text('{"cookies": [{"do')  # a fall cut it
+    of = {"adv.br": ".silva.adv.br", "linode.com": ".a.members.linode.com", "loja.com.br": "www.loja.com.br"}
+    for name, domain in of.items():
+        (sites / f"{name}.json").write_text(json.dumps({"cookies": [{"domain": domain}], "origins": []}))
+    origins = [{"origin": f"https://{host}"} for host in ("portal.amazonaws.com", "one.s3.amazonaws.com")]
+    (sites / "amazonaws.com.json").write_text(json.dumps({"cookies": [], "origins": origins}))
 
     async def life() -> None:
-        async with service.on():
-            assert service.enters() == ["loja.com.br"]
-            keys.load()
-            assert [key.real for key in keys.all if key.name.startswith("site ")] == ["real-session-2"]
+        for _ in range(2):
+            async with service.on():
+                assert service.enters() == ["loja.com.br"]
+                keys.load()
+                assert [key.real for key in keys.all if key.name.startswith("site ")] == ["real-session-2"]
 
     run(service, life)
 

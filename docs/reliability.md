@@ -59,7 +59,9 @@ Exercise [framing and decompression](../tests/test_http.py), [policy](../tests/t
 
 ### Where one site ends
 
-[publicsuffixlist](../genius/sites.py) says which names, like `com.br`, `adv.br` or `github.io`, hold the sites of many people. Counting the parts of an address cannot tell. The list comes with the package, private section included, and is read with no network. The same answer names the keys, the file, the page and what leaves the browser. Products under one domain, like those of `google.com`, are still one site. Refresh the list with `uv lock --upgrade-package publicsuffixlist`. A name that stops being one site is taken away when the service starts.
+[publicsuffixlist](../genius/rules.py) says which names, like `com.br`, `adv.br` or `github.io`, hold the sites of many people. Neither the parts of an address nor its ending can tell. `amazonaws.com` is one site, and each name under `s3.amazonaws.com` is another. The list comes with the package, private section included, and is read with no network. The same answer names the files and the page, and limits where a site's key goes and what leaves the browser. A key keeps its narrower limits too, like a cookie of one address. Products under one domain, like those of `google.com`, are still one site.
+
+Refresh the list with `uv lock --upgrade-package publicsuffixlist`, and give [the browser](../window/Dockerfile) the same version, which a test compares. When the service starts, it takes away what it kept under a name that is not, or was not, of a single site.
 
 See [site tests](../tests/test_sites.py) and the [hand-over](../tests/test_hand_over.py).
 

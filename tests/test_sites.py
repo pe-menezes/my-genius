@@ -155,6 +155,30 @@ def test_where_one_sign_in_holds() -> None:
     assert not any(is_site(name) for name in ("com.br", "adv.br", "github.io", "www.loja.com", "loja", ""))
 
 
+def test_a_site_may_have_others_under_its_name(tmp_path: Path) -> None:
+    """`amazonaws.com` is one site, and each name under `s3.amazonaws.com` is another."""
+    keys = Keys(tmp_path / "keys.json")
+    sites = Sites(keys, tmp_path, tmp_path / "ask", {})
+    own, same, other = "portal.amazonaws.com", "more.amazonaws.com", "one.s3.amazonaws.com"
+    wide = cookie("wide", "real-session-1", domain=".amazonaws.com", httpOnly=True)
+    narrow = cookie("narrow", "real-session-2", domain=own, httpOnly=True)
+    sites.meet("amazonaws.com", {"cookies": [wide, narrow], "origins": []})
+    everywhere, only_there = (key.fake for key in keys.all)
+
+    def sent(host: str, fake: str) -> bytes:
+        return keys.swap(host, f"Cookie: a={fake}\r\n".encode(), b"")[0]
+
+    assert b"real-session-1" in sent(same, everywhere) and b"real-session-2" in sent(own, only_there)
+    for host, fake in ((other, everywhere), (same, only_there)):  # a cookie keeps its own limits too
+        with pytest.raises(Leak):
+            sent(host, fake)
+    assert sites.knows(same) == "amazonaws.com" and not sites.knows(other)
+    form = b"email=bia@x.com"  # to a stranger, it says who they are
+    assert sites.about_them(other, "/", {}, form) and not sites.about_them(same, "/", {}, form)
+    there = sites.open({"cookies": [cookie("wide", everywhere, domain=host) for host in (same, other)]})
+    assert [kept["value"] for kept in there["cookies"]] == ["real-session-1", everywhere]
+
+
 # At the door
 class Reviewer:
     """Says what it is told to, and writes down what it was asked about."""

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import tomllib
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,10 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from genius import sites
 from window import window
+
+ROOT = Path(__file__).parent.parent
 
 
 def test_partial_start_and_expiry_release_the_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -73,6 +77,23 @@ def page(url: str, **kept: str) -> SimpleNamespace:
     return SimpleNamespace(url=url, frames=[frame])
 
 
+def test_the_browser_and_the_service_agree_on_where_a_site_ends() -> None:
+    """Each has its own image, and the list changes with its version."""
+    packages = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
+    (version,) = (package["version"] for package in packages if package["name"] == "publicsuffixlist")
+    assert f" publicsuffixlist=={version} " in (ROOT / "window/Dockerfile").read_text(encoding="utf-8")
+    for host in (
+        "www.loja.com.br",
+        "a.adv.br",
+        "adv.br",
+        "a.amazonaws.com",
+        "a.s3.amazonaws.com",
+        ".b.test",
+        "",
+    ):
+        assert window.site_of(host) == sites.site_of(host)
+
+
 def test_only_what_is_of_the_site_leaves_the_browser() -> None:
     domains = [
         "shop.test",
@@ -90,6 +111,12 @@ def test_only_what_is_of_the_site_leaves_the_browser() -> None:
     assert [origin["origin"] for origin in left["origins"]] == ["https://www.shop.test"] and left["there"]
     context.pages = pages[1:]
     assert not window.given(context, "shop.test")["there"]  # type: ignore[arg-type]
+    # Under the name of one site there may be another.
+    cookies[:] = [{"name": "sid", "domain": domain} for domain in (".amazonaws.com", "a.s3.amazonaws.com")]
+    context.pages = [page("https://a.s3.amazonaws.com/", token="c")]
+    left = window.given(context, "amazonaws.com")  # type: ignore[arg-type]
+    assert [cookie["domain"] for cookie in left["cookies"]] == [".amazonaws.com"]
+    assert not left["origins"] and not left["there"]
 
 
 def test_their_own_browser_and_what_is_asked_of_them_do_not_know_each_other(

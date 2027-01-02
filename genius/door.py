@@ -52,9 +52,10 @@ from genius.rules import (
     on,
     parsed,
     read_only,
+    site_of,
     value,
 )
-from genius.sites import Sites, site_of
+from genius.sites import Sites
 from genius.store import Store
 from genius.wall import copy, either, opening
 

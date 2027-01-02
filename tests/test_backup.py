@@ -8,6 +8,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tomllib
 from contextlib import closing
 from pathlib import Path
@@ -340,6 +341,26 @@ def test_restore_from_the_sealed_copy_alone(home: Path) -> None:
     broken = home / "truncated.tar.age"
     broken.write_bytes(archive.read_bytes()[:-50])
     assert restore(broken, key, home / "half").returncode != 0 and not (home / "half").exists()
+
+
+def test_an_earlier_copy_may_only_have_its_folder_and_not_say_the_name(home: Path) -> None:
+    key, recipient = aged(home)
+    config = home / "keys/person.toml"
+    config.write_text(config.read_text().replace('files = "Sol"\n', ""))  # it was always optional
+    made = copied(home, recipient)
+    assert made.returncode == 0, made.stderr
+    (sealed,) = (home / "copies").iterdir()
+    subprocess.run(["age", "-d", "-i", key, "-o", home / "copy.tar", sealed], check=True)
+    plain, earlier = home / "plain", home / "earlier.age"
+    shutil.unpack_archive(home / "copy.tar", plain, filter="data")
+    (plain / "manifest.json").unlink()  # the copies until 60a77b3 had none, nor the recordings
+    (plain / "voice").rmdir()
+    with tarfile.open(home / "earlier.tar", "w") as archive:
+        archive.add(plain, arcname=".")
+    subprocess.run(["age", "-r", recipient, "-o", earlier, home / "earlier.tar"], check=True)
+    done = restore(earlier, key, home / "new")
+    assert done.returncode == 0, done.stderr
+    assert (home / "new/shared/Sol/proposta.txt").read_text() == "R$ 9.800"
 
 
 def test_an_empty_default_hub_survives_the_first_night(home: Path) -> None:

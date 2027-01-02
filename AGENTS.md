@@ -13,6 +13,8 @@ What it should do in a new case goes in words, as one would tell a person what i
 `computer/HOUSE.md`, or in the `SKILL.md` of an account. The simplest thing that works is the one that stays. A new
 piece comes in when use shows that it is missing.
 
+Read @.vibeflow/index.md before changing code.
+
 Why it is built this way is in `docs/architecture.md`. Nothing here may be about one person: it works in another
 language, on another model, and with an empty memory.
 

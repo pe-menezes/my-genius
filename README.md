@@ -1,14 +1,28 @@
 # My Genius
 
-**A self-hosted personal AI assistant with a computer of its own.**
+**You should be able to change the AI without changing your assistant.**
 
-You talk to it in a private chat. It gets to know you over time, remembers what you're waiting
-for, and keeps working while you're away.
+My Genius is a self-hosted personal AI assistant with a computer of its own. You talk to it in a
+private chat. It keeps working while you're away.
 
-Sometimes it speaks first.
+[Start your own assistant](#start-your-own-assistant) · [Try a scripted conversation](#try-a-conversation-without-keys) · [Architecture](docs/architecture.md) · [Operations](docs/operations.md) · [Contributing](CONTRIBUTING.md)
 
-> The supplier just emailed the new prices. You told Ana on WhatsApp you'd send her a quote
-> today. I've drafted it for you. Want to take a look?
+## The idea
+
+Two things are happening at once.
+
+- **AI is getting more capable.** New models can tackle harder problems. The software that runs
+  them gets better at using tools and coordinating work.
+- **Your assistant is getting to know you.** It learns who you work with, how you like things
+  done, and what you've promised to do.
+
+We want those gains to add up. Imagine switching to an AI released this morning. Before you
+even ask, it helps you keep a promise you made six months ago.
+
+> Your supplier just emailed the new prices. You told Ana on WhatsApp you'd send her a revised
+> quote as soon as prices changed. I've drafted it. Want to take a look?
+
+## How it works
 
 Once you [connect Gmail and WhatsApp](docs/connectors.md#link-a-supported-account), a new email
 can wake the assistant. It can follow up on a promise you made in another conversation, use
@@ -16,13 +30,7 @@ last month's quote from your shared folder as a template, and
 [decide when to speak up](computer/HOUSE.md#when-you-speak-first). You don't have to set up a
 workflow for that.
 
-[Start your own assistant](#start-your-own-assistant) · [Try a scripted conversation](#try-a-conversation-without-keys) · [Architecture](docs/architecture.md) · [Operations](docs/operations.md) · [Contributing](CONTRIBUTING.md)
-
-## The idea
-
-What if the same AI agent you trust with a terminal could also be your personal assistant?
-
-My Genius gives that agent an isolated computer on a machine you control. It can browse the web,
+My Genius gives the assistant an isolated computer on a machine you control. It can browse the web,
 write and run code, create documents, and work on a task while you keep talking. Its memory lives
 in plain text files you can read, edit, and back up. A new session can pick up where you left off.
 
@@ -35,9 +43,8 @@ lets the assistant save a draft on its own. Sending the email requires your appr
 Each installation serves one person. You talk to your assistant in a private **Telegram** chat.
 **Slack** is the next channel we're considering.
 
-**Claude Code** is the only supported agent harness. The [design principle](docs/architecture.md)
-is to use each harness's native capabilities and respect its limits. My Genius handles security,
-isolation, persistence, and message delivery.
+**Claude Code** is the only supported harness today. A harness manages the AI's session and
+gives it tools. The freedom to switch harnesses is a [design goal](docs/architecture.md#design-principles).
 
 You can [connect Gmail, Google Calendar, GitHub, and WhatsApp](docs/connectors.md). These accounts
 are optional. The WhatsApp connector reads synced messages and leaves sending to you.

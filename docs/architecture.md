@@ -1,5 +1,21 @@
 # Architecture
 
+## Design principles
+
+A harness manages the model's session and gives it tools. Today, My Genius supports Claude Code.
+Consider how two design principles apply to [the quote for Ana](../README.md#the-idea).
+
+1. **If the harness gets better tomorrow, the assistant should get better with it.**
+   The service [wakes the assistant](#what-wakes-the-assistant) when the price list arrives.
+   The assistant uses the harness's own tools to find an earlier quote and draft a new one.
+   Better search and document editing can help with the next quote without a change to the service.
+2. **If the harness disappears tomorrow, the assistant should live on.**
+   A replacement should be able to find the promise to Ana in the assistant's [notes](#notes-voice-and-files).
+   It should still need your approval to send her the quote. The service keeps the
+   [account credentials and approval rules](#following-an-account-request) outside the harness.
+
+## Where behavior belongs
+
 The starting point is a person at a terminal with a capable assistant, a working directory and a
 memory. Claude Code can read, choose tools, follow a thread, run programs and decide what matters.
 Keep that judgment there. The surrounding service gives it a persistent place to work, wakes it,

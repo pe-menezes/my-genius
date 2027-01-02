@@ -16,6 +16,7 @@ import pytest
 from genius import window
 from genius.__main__ import live
 from genius.approvals import DAY
+from genius.keys import Keys
 from genius.rules import Rules
 from genius.sites import site_of
 from genius.store import Store
@@ -481,6 +482,41 @@ def test_somebody_else_signs_them_in_and_only_the_site_goes(service: Service) ->
     run(service, life)
 
 
+def test_the_site_of_a_neighbour_does_not_go(service: Service) -> None:
+    """Many people have a site under `adv.br`, and each one is another."""
+    mine, other = "www.silva.adv.br", "www.souza.adv.br"
+
+    async def life() -> None:
+        async with service.on():
+            await service.give(url=f"https://{mine}/")
+            await service.open()
+            service.at = other
+            assert "said=browsed" in await service.done() and service.enters() == ["silva.adv.br"]
+            assert other not in (service.shared / "sites/silva.adv.br.json").read_text()
+
+    run(service, life)
+
+
+def test_a_sign_in_that_joined_the_sites_of_many_is_taken_away_at_the_start(service: Service) -> None:
+    """An older rule took `adv.br` for one site. What it kept for one of them was good for all."""
+    keys, sites = Keys(service.data / "keys.json"), service.shared / "sites"
+    keys.put("site adv.br .silva.adv.br/ sid", (".silva.adv.br",), "real-session-1")
+    keys.put("site adv.br password", (".adv.br",), "hush")
+    keys.put("site github.io .silva.github.io/ sid", (".silva.github.io",), "real-session-3")  # with no file
+    keys.put("site loja.com.br .loja.com.br/ sid", (".loja.com.br",), "real-session-2")
+    sites.mkdir()
+    for name in ("adv.br.json", "adv.br.login", "loja.com.br.json"):
+        (sites / name).write_text("{}")
+
+    async def life() -> None:
+        async with service.on():
+            assert service.enters() == ["loja.com.br"]
+            keys.load()
+            assert [key.real for key in keys.all if key.name.startswith("site ")] == ["real-session-2"]
+
+    run(service, life)
+
+
 def test_a_site_that_they_did_not_see_does_not_go(service: Service) -> None:
     """Who signs them in may know them from before. To ask for it behind another page does not bring it."""
 
@@ -571,7 +607,7 @@ def test_a_button_is_good_for_a_day_and_for_one_more_when_it_is_opened(
     run(service, life)
 
 
-@pytest.mark.parametrize("site", ["loja", "https://", "o seu banco", "com.br", "gov.br"])
+@pytest.mark.parametrize("site", ["loja", "https://", "o seu banco", "com.br", "adv.br", "github.io"])
 def test_it_has_to_say_which_site_it_needs(service: Service, site: str) -> None:
     async def life() -> None:
         async with service.on() as store:

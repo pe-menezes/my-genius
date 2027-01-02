@@ -13,7 +13,7 @@ import pytest
 from genius import forms
 from genius.keys import Keys, Leak, typed
 from genius.rules import Rules
-from genius.sites import Sites, site_of
+from genius.sites import Sites, is_site, site_of
 from tests.test_genius import WORDS, House
 
 SHOP = "www.loja.com.br"
@@ -148,7 +148,11 @@ def test_what_a_site_knows_them_by_never_reaches_the_assistant(tmp_path: Path) -
 
 def test_where_one_sign_in_holds() -> None:
     holds = {"agencia.light.com.br": "light.com.br", "www.loja.com": "loja.com", "a.b.gov.br": "b.gov.br"}
+    holds |= {"www.silva.adv.br": "silva.adv.br", "silva.github.io": "silva.github.io"}
     assert {name: site_of(name) for name in holds} == holds
+    assert all(is_site(site) for site in holds.values())
+    # Many people have a site under each of the first three, and the next is a part of one.
+    assert not any(is_site(name) for name in ("com.br", "adv.br", "github.io", "www.loja.com", "loja", ""))
 
 
 # At the door

@@ -43,6 +43,9 @@ them is in the bodies of the commits up to `60a77b3` and in `git show 07844bf:do
 - **Who holds a thing says whose it is.** The browser keeps which button opened it, `whose` in `window/window.py`, and
   gives what they left only to that one. **Tried**: with the service keeping it, a Done in the same moment as an Open,
   or a fall between the two, gives the assistant the bank they were in.
+- **The rule in `site_of`** of `genius/sites.py` names the keys, the files and the sessions of what is already kept.
+  **Tried**: with another rule alone, the true cookie of an older sign-in reaches the assistant when the site changes
+  it. `Sites.retire`, at the start, takes away the names that the rule no longer gives.
 - **What leaves the browser is of one site**, and `given` in `window/window.py` is where it stops. **Tried**: with one
   profile and without that, a request takes out the bank of their own browser, and the key of who signs them in.
 - **Databases and sealed copies made since `60a77b3`** have to open. The copies of then have no manifest, and may not

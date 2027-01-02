@@ -221,10 +221,10 @@ belongs to it. The browser itself keeps which button opened it, because two taps
 the service can fall between two steps. There is one browser. When it is open for something else, the
 page says so and opens nothing by itself.
 
-“Done” hands over one site, which the assistant names when it asks and the page shows all along. What
-any other site knows the person by does not leave the browser. So they can sign in through somebody
-else, like Google, and the assistant gets the site and not that account. It gets nothing when they did
-not see the site there.
+“Done” hands over [one site](reliability.md#where-one-site-ends), which the assistant names when it asks
+and the page shows all along. What any other site knows the person by does not leave the browser. So
+they can sign in through somebody else, like Google, and the assistant gets the site and not that
+account. It gets nothing when they did not see the site there.
 
 Pages are served via a Unix socket. The [optional front](../front/front.py) verifies Access tokens
 and maps an authenticated email to a single service socket.

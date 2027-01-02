@@ -151,6 +151,7 @@ class Door:
         self._warned: set[str] = set()
         self._renewing = asyncio.Lock()
         self.sites.changed = self._site_changed
+        self.sites.retire()
 
     def _site_changed(self, site: str) -> None:
         self.store.new_session(site)

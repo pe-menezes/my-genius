@@ -119,6 +119,8 @@ def test_a_form_of_another_site_does_nothing(tmp_path: Path) -> None:
     async def life(desk: Desk) -> None:
         asked = "url=https%3A%2F%2Fwww.loja.com.br%2Fentrar&user=bia&password=segredo"
         assert "403" in await desk.see("/me/login", asked, origin="https://evil.test")
+        everybody = asked.replace("www.loja.com.br", "adv.br")  # it would be good for every site there
+        assert "said=incomplete" in await desk.see("/me/login", everybody)
         assert not desk.sites.ways("", "")
         assert "said=kept" in await desk.see("/me/login", asked)
         assert "loja.com.br" in (seen := await desk.see("/me?said=<script>")) and "<script>" not in seen

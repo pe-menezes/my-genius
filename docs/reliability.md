@@ -57,6 +57,12 @@ Exercise [framing and decompression](../tests/test_http.py), [policy](../tests/t
 
 [Page tests](../tests/test_page.py) use local keys, fragmented requests, WebSocket frames and a substitute screen. They do not exercise the live identity provider.
 
+### Where one site ends
+
+[publicsuffixlist](../genius/sites.py) says which names, like `com.br`, `adv.br` or `github.io`, hold the sites of many people. Counting the parts of an address cannot tell. The list comes with the package, private section included, and is read with no network. The same answer names the keys, the file, the page and what leaves the browser. Products under one domain, like those of `google.com`, are still one site. Refresh the list with `uv lock --upgrade-package publicsuffixlist`. A name that stops being one site is taken away when the service starts.
+
+See [site tests](../tests/test_sites.py) and the [hand-over](../tests/test_hand_over.py).
+
 ### The sign-in window
 
 [Xvnc, Matchbox and Chromium](../window/window.py) run together with no external network. xprop reports when the window manager and a browser window exist. Playwright transfers state at the edges of the session. A hosted browser would move the sign-in profile outside this boundary. The remaining costs are tracking browser changes, managing the keyboard map and closing every process after partial startup. See [failure tests](../tests/test_window.py). Verify the complete image when browser packages change.

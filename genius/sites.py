@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, unquote_plus, urlsplit
 
+from publicsuffixlist import PublicSuffixList
+
 from genius.forms import carried, pressed, words_of
 from genius.http import fields
 from genius.keys import JWT, Keys, typed
@@ -30,7 +32,7 @@ from genius.rules import ADDRESS, Outcome, Verdict, on
 from genius.telegram import card_parts
 
 LOG = logging.getLogger("sites")
-SECOND = {"com", "co", "org", "net", "gov", "edu", "ac", "gob", "jus", "leg", "mil", "blog", "tv"}
+SUFFIXES = PublicSuffixList()  # the public list, that comes with the package and needs no network
 SHAPE = {"name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite"}
 # What opens an account when only the page keeps it: by its name, by its shape, or inside something bigger.
 NAMED = re.compile(r"(?i)(sess|auth|token|jwt|bearer|sid$)")
@@ -56,9 +58,13 @@ UNSEEN = "Whoever checks what goes to a site in their name did not answer, so no
 
 def site_of(host: str) -> str:
     """`light.com.br` for `agencia.light.com.br`: where one sign in holds."""
-    parts = host.lower().strip(".").split(".")
-    two = len(parts) > 2 and len(parts[-1]) == 2 and parts[-2] in SECOND
-    return ".".join(parts[-3:] if two else parts[-2:])
+    host = host.lower().strip(".")
+    return SUFFIXES.privatesuffix(host) or host
+
+
+def is_site(name: str) -> bool:
+    """Of one owner, and not where many have theirs, like `com.br`, nor only a part of one."""
+    return site_of(f"any.{name}") == name
 
 
 def ends(token: str) -> float:
@@ -154,6 +160,14 @@ class Sites:
         """The one that they gave last, for the page to say it to them."""
         given = sorted(self.folder.glob("*.json"), key=lambda path: path.stat().st_mtime_ns)
         return given[-1].stem if given else ""
+
+    def retire(self) -> None:
+        """An older rule could take for one site the sites of many, and what opened one was good for all. They
+        sign in again."""
+        kept = {key.name.split(" ")[1] for key in self.keys.all if key.name.startswith("site ")}
+        for site in kept | {site for site, _ in self.ways("", "")}:
+            if not is_site(site):
+                self.leave(site)
 
     def open(self, state: dict[str, Any]) -> dict[str, Any]:
         """The state of the assistant's browser, made good for the browser of the person."""

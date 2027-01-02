@@ -22,7 +22,7 @@ from genius.approvals import DAY
 from genius.clock import Clock
 from genius.door import DIAL, outside
 from genius.http import Refused, answer, read_head
-from genius.sites import Sites, site_of
+from genius.sites import Sites, is_site, site_of
 from genius.store import Notice
 from genius.wall import copy, either, opening
 
@@ -96,7 +96,7 @@ class Window:
         if urlsplit(url).scheme != "https" or not urlsplit(url).hostname:
             raise ValueError("it has to be a page, with https")
         site = site_of(urlsplit(site if "//" in site else f"https://{site}").hostname or "")
-        if site_of(f"any.{site}") != site:  # it is a word, or like `gov.br`, where each one below is another
+        if not is_site(site):
             raise ValueError("`site` has to be the one that you need to go in, like loja.com.br")
         try:
             self.sites.open(state)  # as it will be when they tap

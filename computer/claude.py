@@ -172,11 +172,12 @@ class Claude:
         return {"type": "out", "why": "account" if error in ACCOUNT else "out", "until": until}
 
     async def close(self) -> None:
-        """What it only reads when it opens is new. The conversation goes on in the next process."""
-        self.closing = True
-        await stop(self.run)
-        if self.errors:
-            await self.errors
+        """What it only reads when it opens is new. The conversation goes on in the next process, and that one
+        may be open before this one is seen to end."""
+        self.closing, run, errors = True, self.run, self.errors
+        await stop(run)
+        if errors:
+            await errors
 
     async def renew(self, seed: str, *, burn: bool) -> None:
         """Close this conversation, and begin the next one with these words. Burned, nothing stays of the

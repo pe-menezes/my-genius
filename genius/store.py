@@ -339,6 +339,10 @@ class Store:
         find = "SELECT 1 FROM receipts WHERE id=? AND state='sent'"
         return self.db.execute(find, (receipt,)).fetchone() is not None
 
+    def refused(self, receipt: str) -> bool:
+        find = "SELECT 1 FROM receipts WHERE id=? AND state='failed'"
+        return self.db.execute(find, (receipt,)).fetchone() is not None
+
     def sending(self, owed_id: int, started: bool = True) -> None:
         self.db.execute("UPDATE owed SET sending=? WHERE id=?", (started, owed_id))
 

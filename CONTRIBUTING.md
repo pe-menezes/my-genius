@@ -6,9 +6,11 @@ with the same tools and memory. The assistant can do that work too.
 
 - To change how it handles a situation, explain the expectation in [HOUSE.md](computer/HOUSE.md)
   or the connector's `SKILL.md`. Try it with a real model, including an empty workspace.
-- Use code where the assistant needs a capability or a constraint. Examples include waking it up,
-  calling an account, keeping data through a restart and stopping a write until the owner agrees.
-  A requirement to prevent an action belongs at the boundary that can actually stop it.
+- Use code for what has to hold with any harness: [security, persistence, isolation and
+  delivery](docs/architecture.md#the-harness-and-the-genius). Examples include waking it up, calling
+  an account, keeping data through a restart and stopping a write until the owner agrees. Do not
+  rebuild here a capability that the harness lacks. A requirement to prevent an action belongs at the
+  boundary that can actually stop it.
 - Keep account details in the [connector](docs/connectors.md). Use the person's time zone and
   language. A new install must work for someone with no history here.
 
@@ -28,8 +30,9 @@ git diff --check
 ```
 
 If a dependency changes, update `pyproject.toml`, run `uv lock` and review the lockfile diff.
-The service and front use Python 3.14. The computer image and the macOS helper have their own
-Python targets in [pyproject.toml](pyproject.toml). Exercise the affected runtime as well.
+The service and front use Python 3.14. The computer image, the macOS helper and the scripts that a
+host runs to install or recover have older targets in [pyproject.toml](pyproject.toml), and
+[a test](tests/test_runtimes.py) holds the formatter to them. Exercise the affected runtime as well.
 
 ## Choose a check that could catch the bug
 
@@ -38,7 +41,7 @@ Python targets in [pyproject.toml](pyproject.toml). Exercise the affected runtim
 | Lost, repeated or cancelled work | [Conversation](tests/test_conversation.py), [delivery](tests/test_delivery.py) and [notices](tests/test_notices.py) |
 | State on disk | [Migrations](tests/test_migrations.py), [backup](tests/test_backup.py) and an [isolated restore](docs/recovery.md) |
 | Account or approval | [Accounts](tests/test_accounts.py), [policy](tests/test_policy.py), [approvals](tests/test_approvals.py) and [record](tests/test_record.py) |
-| Screen, forms or site reviewer | [Window](tests/test_window.py), [page](tests/test_page.py), [sites](tests/test_sites.py) and [real-model evaluation](docs/validation.md#model-judgment) |
+| Screen, forms or site reviewer | [Window](tests/test_window.py), [page](tests/test_page.py), [hand-over](tests/test_hand_over.py), [sites](tests/test_sites.py) and [real-model evaluation](docs/validation.md#model-judgment) |
 | Install, CLI protocol or packaging | [First conversation](README.md#try-a-conversation-without-keys) and the [container exercise](docs/validation.md#real-cli-with-simulated-providers) |
 
 For a fix, first reproduce the symptom. Assert the effect at its destination and the state after

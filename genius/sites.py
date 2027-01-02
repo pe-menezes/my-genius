@@ -26,11 +26,10 @@ from urllib.parse import parse_qsl, unquote_plus, urlsplit
 from genius.forms import carried, pressed, words_of
 from genius.http import fields
 from genius.keys import JWT, Keys, typed
-from genius.rules import ADDRESS, Outcome, Verdict, on
+from genius.rules import ADDRESS, Outcome, Verdict, is_site, site_of
 from genius.telegram import card_parts
 
 LOG = logging.getLogger("sites")
-SECOND = {"com", "co", "org", "net", "gov", "edu", "ac", "gob", "jus", "leg", "mil", "blog", "tv"}
 SHAPE = {"name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite"}
 # What opens an account when only the page keeps it: by its name, by its shape, or inside something bigger.
 NAMED = re.compile(r"(?i)(sess|auth|token|jwt|bearer|sid$)")
@@ -52,13 +51,6 @@ PAY = (
     "them with `browser_to_them`"
 )
 UNSEEN = "Whoever checks what goes to a site in their name did not answer, so nothing was sent"
-
-
-def site_of(host: str) -> str:
-    """`light.com.br` for `agencia.light.com.br`: where one sign in holds."""
-    parts = host.lower().strip(".").split(".")
-    two = len(parts) > 2 and len(parts[-1]) == 2 and parts[-2] in SECOND
-    return ".".join(parts[-3:] if two else parts[-2:])
 
 
 def ends(token: str) -> float:
@@ -94,13 +86,12 @@ class Sites:
 
     def knows(self, host: str) -> str:
         """The site where they are signed in that this address is of, or nothing."""
-        ours = (key for key in self.keys.all if key.name.startswith("site ") and on(host, key.hosts))
-        return next((key.name.split(" ")[1] for key in ours), "")
+        return next((key.site for key in self.keys.all if key.site and key.opens(host)), "")
 
     def about_them(self, host: str, path: str, given: dict[bytes, bytes], body: bytes) -> bool:
         """Whether what goes to a stranger says who they are: an address of somebody, or their name. It is how
         a form that anyone may fill in is told from what a page sends by itself all the time."""
-        if any(on(host, key.hosts) for key in self.keys.all):  # like the model
+        if any(key.opens(host) for key in self.keys.all):  # like the model
             return False
         try:
             said = " ".join(value for _, value in carried(kind_of(given), body).fields)
@@ -150,12 +141,31 @@ class Sites:
             (path.stem, ways[path.suffix]) for path in sorted(self.folder.iterdir()) if path.suffix in ways
         ]
 
+    def retire(self) -> None:
+        """An older rule could take many sites for one, and what opened one was good for all. What is not of a
+        single site goes, and they sign in again. Whose each part was is not for us to guess."""
+        for site in {key.site for key in self.keys.all if key.site} | {site for site, _ in self.ways("", "")}:
+            try:
+                single = is_site(site) and {site_of(host) for host in self._reached(site)} <= {site}
+            except AttributeError, LookupError, TypeError, ValueError:  # a fall may have cut it
+                single = False
+            if not single:
+                self.leave(site)
+
+    def _reached(self, site: str) -> list[str]:
+        """Every address that something kept under this name is of."""
+        path = self.folder / f"{site}.json"
+        state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        hosts = [host for key in self.keys.all if key.site == site for host in key.hosts]
+        hosts += [cookie["domain"] for cookie in state.get("cookies", ())]
+        return hosts + [urlsplit(origin["origin"]).hostname or "" for origin in state.get("origins", ())]
+
     def open(self, state: dict[str, Any]) -> dict[str, Any]:
         """The state of the assistant's browser, made good for the browser of the person."""
 
         def good(host: str, value: str) -> str:
             for key in self.keys.all:
-                if key.name.startswith("site ") and key.fake in value and on(host.lstrip("."), key.hosts):
+                if key.site and key.fake in value and key.opens(host.lstrip(".")):
                     value = value.replace(key.fake, key.real)
             return value
 

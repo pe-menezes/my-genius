@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
 from urllib.parse import urlsplit
 
+from publicsuffixlist import PublicSuffixList
+
 Act = Literal["pass", "ask", "deny"]
 How = Literal["done", "failed", "doubt", "asked"]
 # How the code of a connector looks at its own account: a tool of it, or `GET /path`, and what comes back.
@@ -264,6 +266,21 @@ def program(path: Path) -> Any:
 def on(host: str, hosts: tuple[str, ...]) -> bool:
     """`.site.com` covers the site and what is under it, `api.site.com` only itself."""
     return any(host == h or (h[0] == "." and (host == h[1:] or host.endswith(h))) for h in hosts)
+
+
+SUFFIXES = PublicSuffixList()  # the public list, that comes with the package and needs no network
+
+
+def site_of(host: str) -> str:
+    """`light.com.br` for `agencia.light.com.br`: where one sign in holds. Under the name of a site there may
+    be another, so it is never enough that an address ends like one."""
+    host = host.lower().strip(".")
+    return SUFFIXES.privatesuffix(host) or host
+
+
+def is_site(name: str) -> bool:
+    """Of one owner, and not where many have theirs, like `com.br`, nor only a part of one."""
+    return site_of(f"any.{name}") == name
 
 
 def plain(value: Any) -> str:

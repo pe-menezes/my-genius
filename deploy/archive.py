@@ -182,6 +182,17 @@ def local_hub(config: Path) -> None:
         config.write_text(changed)
 
 
+def shared_name(stage: Path, named: dict[str, Any]) -> str:
+    """An installation may leave this name to its language, and an earlier archive has no manifest to say it.
+    The folder is there all the same."""
+    if "files" in named:
+        return str(named["files"])
+    found = [item.name for item in stage.iterdir() if item.is_dir() and item.name not in RESERVED]
+    if len(found) != 1:
+        raise ValueError("could not tell which one is the shared folder")
+    return found[0]
+
+
 def unpack(work: Path) -> Path:
     """The same checks run before encryption and on a real restore."""
     stage = work / "out"
@@ -199,7 +210,7 @@ def unpack(work: Path) -> Path:
     manifest = json.loads(layout.read_text()) if layout.exists() else {}
     if manifest and manifest["format"] != FORMAT:
         raise ValueError("unknown backup format")
-    files = folder(manifest["files"] if manifest else tomllib.loads(config.read_text())["files"])
+    files = folder(shared_name(stage, manifest or tomllib.loads(config.read_text())))
     if manifest.get("local_notes") and not (stage / ".computer/Genius").is_dir():
         raise ValueError("missing working notes")
     if not json.loads((data / "keys.json").read_text()):

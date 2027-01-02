@@ -8,6 +8,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tomllib
 from contextlib import closing
 from pathlib import Path
@@ -175,6 +176,8 @@ def test_the_explicit_restore_step_for_manual_copies_is_repeatable(home: Path) -
     source = Store(home / "keys/genius.db")
     number = source.ask("title", "facts", "text", [{"body": "payload"}], "id")
     source.shown(number, 10)
+    for name in ("window", "window opened"):
+        source.fact(name, '{"url": "https://shop.test/pay"}')
     mark = source.ask_row(number)["mark"]
     with sqlite3.connect(db) as target:
         source.db.backup(target)
@@ -183,8 +186,10 @@ def test_the_explicit_restore_step_for_manual_copies_is_repeatable(home: Path) -
         back = Store(db)
         assert back.decide(number, mark, 10, True, 86400) is None
         assert back.ask_row(number)["state"] == "restored"
+        assert not back.fact("window") and not back.fact("window opened")  # it may be done after the copy
         back.db.close()
     assert source.ask_row(number)["mark"] == mark and source.ask_row(number)["state"] == "waiting"
+    assert source.fact("window") and source.fact("window opened")
 
 
 def test_manual_restore_warns_once_after_retiring_the_old_queue(tmp_path: Path) -> None:
@@ -340,6 +345,26 @@ def test_restore_from_the_sealed_copy_alone(home: Path) -> None:
     broken = home / "truncated.tar.age"
     broken.write_bytes(archive.read_bytes()[:-50])
     assert restore(broken, key, home / "half").returncode != 0 and not (home / "half").exists()
+
+
+def test_an_earlier_copy_may_only_have_its_folder_and_not_say_the_name(home: Path) -> None:
+    key, recipient = aged(home)
+    config = home / "keys/person.toml"
+    config.write_text(config.read_text().replace('files = "Sol"\n', ""))  # it was always optional
+    made = copied(home, recipient)
+    assert made.returncode == 0, made.stderr
+    (sealed,) = (home / "copies").iterdir()
+    subprocess.run(["age", "-d", "-i", key, "-o", home / "copy.tar", sealed], check=True)
+    plain, earlier = home / "plain", home / "earlier.age"
+    shutil.unpack_archive(home / "copy.tar", plain, filter="data")
+    (plain / "manifest.json").unlink()  # the copies until 60a77b3 had none, nor the recordings
+    (plain / "voice").rmdir()
+    with tarfile.open(home / "earlier.tar", "w") as archive:
+        archive.add(plain, arcname=".")
+    subprocess.run(["age", "-r", recipient, "-o", earlier, home / "earlier.tar"], check=True)
+    done = restore(earlier, key, home / "new")
+    assert done.returncode == 0, done.stderr
+    assert (home / "new/shared/Sol/proposta.txt").read_text() == "R$ 9.800"
 
 
 def test_an_empty_default_hub_survives_the_first_night(home: Path) -> None:

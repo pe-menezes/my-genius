@@ -14,7 +14,7 @@ providers. Opening an archive does not start any process.
 | Local notes | With the Compose helper or `GENIUS_COMPUTER_HOME`, the working notes and local delivery checkpoint are sealed separately. |
 | Files | The shared documents folder, site state and the voice recordings still referenced by unread messages. Outgoing attachments in progress are in SQLite. |
 | Environment | The service's private `env` file when present. For Compose, pass `GENIUS_ENV` pointing to the project environment file when sealing. Keep a separate recovery copy of any external configuration. |
-| Outside the archive | The rest of the computer's home, CLI sessions, installed software, browser profile, model weights and external providers. Without the home option, local-only notes and unacknowledged socket writes are outside the archive too. Rebuild the software from the matching source revision. |
+| Outside the archive | The rest of the computer's home, CLI sessions, installed software, browser profiles, model weights and external providers. Without the home option, local-only notes and unacknowledged socket writes are outside the archive too. Rebuild the software from the matching source revision. |
 
 Each SQLite backup includes committed WAL transactions. Git and regular files have separate snapshot times.
 For a planned move, finish pending work, synchronize every memory client and stop writers first. A nightly
@@ -175,6 +175,8 @@ older code and a representative, isolated snapshot.
   Check the original accounts for missed messages. The warning carries no message text or commands.
 - An outgoing reply in the snapshot may already have reached the person. The service warns instead
   of sending it again. The sealed copy retains its contents for private recovery.
+- A browser button from before the copy does not bring back what it asked for. Ask the assistant for a
+  new one.
 - Timed work can be overdue. Check the clock and compare the log to the external accounts before
   resuming. The backup cannot undo or account for changes made after it was sealed.
 

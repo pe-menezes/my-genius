@@ -15,8 +15,7 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any, Required, TypedDict
 
-from genius.rules import Verdict, addresses, fact, plain
-from genius.sites import site_of
+from genius.rules import Verdict, addresses, fact, plain, site_of
 from genius.store import Notice, Store
 
 LOG = logging.getLogger("approvals")

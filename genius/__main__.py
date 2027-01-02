@@ -112,9 +112,6 @@ async def live(
     async def event(text: str | Notice, facts: dict[str, str] | None = None) -> None:
         await link.tell("event", text, facts=facts)
 
-    async def answered(text: str | Notice) -> None:
-        await link.tell("answer", text)
-
     async def alarms() -> None:
         while True:
             if (events := clock.tick()) is not None:
@@ -128,9 +125,7 @@ async def live(
     accounts.lend(clock.zone, model=person.get("model", ""))
     # The folder of the browser is of its two sides, and the assistant's computer never sees it.
     hand = Path(os.environ.get("GENIUS_WINDOW", str(data / "window")))
-    window = Window(
-        hand, page and f"{page}/browser", sites, clock, chat.say, answered, words["window"], language
-    )
+    window = Window(hand, page and f"{page}/browser", sites, clock, link.tell, words["window"], language)
     window.reroute = json.loads(os.environ.get("GENIUS_REROUTE_WINDOW", "{}"))
     settings = Settings(person, words, store, door.approvals, moved)
     tools = Tools(clock, files, door.approvals, link, moved, programs, window, accounts, settings)
@@ -153,6 +148,7 @@ async def live(
     async def tidy() -> None:
         while True:
             await door.expire()
+            window.expire()
             chat.hush()
             store.tidy(KEPT)
             await asyncio.sleep(60)

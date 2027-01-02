@@ -100,8 +100,20 @@ TOOLS = [
         "browser_to_them",
         "Put a browser in their hand, on their phone, at this page: to sign in, to prove that they are a "
         "person, or to pay. It is not yours, and you see nothing of what they do in it. They get `why` in "
-        "the chat with a button, and you are told when they are done.",
-        {"url": TEXT, "why": TEXT | {"description": "What to do there, in a few words to them"}},
+        "the chat with a button, and you are told when they are done. All that you get of it is `site`.",
+        {
+            "url": TEXT
+            | {
+                "description": "Where it opens. A page of the site itself works better than the one of who "
+                "signs them in there"
+            },
+            "site": TEXT
+            | {
+                "description": "The one site that you need to go in as them, like `loja.com.br`. When "
+                "somebody else signs them in there, like Google, it is the site and not who signs them in"
+            },
+            "why": TEXT | {"description": "What to do there, in a few words to them"},
+        },
         {
             "state": TEXT
             | {
@@ -230,8 +242,14 @@ class Tools:
             state, kept = {}, self._shared(given["state"]) if given.get("state") else None
             if kept:
                 state = json.loads(kept.read_text(encoding="utf-8"))
+            before = self.window.site
+            button, wanted = self.window.give(given["url"], given["site"], state)
+            if kept:
                 kept.unlink()  # it was only for this, and that folder is theirs too
-            return await self.window.give(given["url"], given["why"], state)
+            await self.link.reply(given["why"], button, facts=wanted)
+            said = "They have the button. Go on with something else: you will be told when they are done."
+            last = f" The one for {before} was not over. If you do not hear that it is, ask for it again."
+            return said + last * bool(before)
         if name == "how_things_are":
             return self._how()
         if name == "change":

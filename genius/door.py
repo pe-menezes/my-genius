@@ -52,9 +52,10 @@ from genius.rules import (
     on,
     parsed,
     read_only,
+    site_of,
     value,
 )
-from genius.sites import Sites, site_of
+from genius.sites import Sites
 from genius.store import Store
 from genius.wall import copy, either, opening
 
@@ -151,6 +152,7 @@ class Door:
         self._warned: set[str] = set()
         self._renewing = asyncio.Lock()
         self.sites.changed = self._site_changed
+        self.sites.retire()
 
     def _site_changed(self, site: str) -> None:
         self.store.new_session(site)

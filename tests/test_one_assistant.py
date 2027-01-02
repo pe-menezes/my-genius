@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from computer import agent as computer
+from computer import claude
 from computer.delivery import Delivery
 from computer.talks import Talks
 from genius import telegram
@@ -27,6 +28,7 @@ from genius.notes import Notes
 from genius.store import Notice, Store
 from genius.telegram import Refused, Telegram
 from genius.tools import Tools
+from genius.window import Window
 
 ROOT = Path(__file__).parent.parent
 ENGINE = Path(os.environ.get("GENIUS_MEMORY", "/opt/memory"))
@@ -251,20 +253,43 @@ def test_what_was_asked_is_answered_by_its_own_turn_and_by_nothing_else(
     desk.run(life)
 
 
-def test_what_it_says_with_a_tool_answers_too(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("tool", "given"),
+    [
+        ("say", {"text": "Cheguei."}),
+        (
+            "browser_to_them",
+            {"url": "https://loja.com.br/pagar", "site": "loja.com.br", "why": "Cheguei."},
+        ),
+    ],
+)
+def test_what_it_says_with_a_tool_answers_too(
+    short: Path, monkeypatch: pytest.MonkeyPatch, tool: str, given: dict[str, str]
+) -> None:
     desk, nowhere = Desk(short, monkeypatch), SimpleNamespace()
-
+    sites = SimpleNamespace(open=dict)
+    window = Window(short, "https://painel.test/me/browser", sites, desk.link.clock, desk.link.tell, "Abrir")
     tools = Tools(
-        desk.link.clock, short, nowhere, desk.link, desk.link.reopen, nowhere, nowhere, nowhere, nowhere
+        desk.link.clock, short, nowhere, desk.link, desk.link.reopen, nowhere, window, nowhere, nowhere
     )
 
+    async def send(text: str, options: dict[str, str], attachment: bytes | None) -> None:
+        await desk.link.to_person(text)
+
+    desk.link.send = send
+
+    def many(what: str) -> int:
+        return int(desk.store.db.execute(f"SELECT count(*) FROM {what}").fetchone()[0])
+
     async def life() -> None:
-        for asked, speaks in (("slowly, in silence", True), ("slowly, and in silence", False)):
-            await desk.link.tell("answer", asked)
-            await asyncio.sleep(0.2)
+        for turn, speaks in ((1, True), (2, False)):
+            await desk.link.tell("answer", "slowly, in silence")
+            while not many("inputs WHERE taken=1"):  # it is working on it
+                await asyncio.sleep(0.01)
             if speaks:
-                assert await tools._call("say", {"text": "Cheguei."}) == "Said."
-            await asyncio.sleep(0.6)
+                await tools._call(tool, given)
+            while many("turns") < turn:
+                await asyncio.sleep(0.01)
         took = desk.store.db.execute("SELECT taken FROM inputs WHERE origin='answer' ORDER BY id")
         assert desk.said == ["Cheguei."] and [row[0] for row in took] == [2, 1]
 
@@ -652,6 +677,34 @@ def test_a_notice_in_the_computer_while_the_harness_opens(
         assert "hello" in notes and "🎤 9.oga" not in notes
         if change:
             assert "old mail" not in notes
+
+    desk.run(life)
+
+
+def test_it_goes_on_hearing_when_the_next_harness_opens_before_the_last_is_seen_to_end(
+    short: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk, opened = Desk(short, monkeypatch), asyncio.Event()
+    begin, stop = computer.Claude.open, claude.stop
+
+    async def opens(harness: computer.Claude) -> None:
+        await begin(harness)
+        opened.set()
+
+    async def stops_late(child: asyncio.subprocess.Process | None) -> None:
+        await stop(child)
+        await opened.wait()
+
+    monkeypatch.setattr(computer.Claude, "open", opens)
+    monkeypatch.setattr(claude, "stop", stops_late)
+
+    async def life() -> None:
+        await desk.link.tell("person", "before", "1")
+        await desk.until("before")
+        opened.clear()
+        await desk.link.reopen()
+        await desk.link.tell("person", "after", "2")
+        await desk.until("after")
 
     desk.run(life)
 

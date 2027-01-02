@@ -113,7 +113,7 @@ details[open] summary { margin-bottom: 8px; }
 .window-bar { flex: none; display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 12px; border-bottom: var(--rule); background: var(--ground); }
 .window-back { padding: 4px 8px; font-size: 26px; line-height: 1; text-decoration: none; }
 .window-now { flex: 1; min-width: 0; margin: 0; display: flex; flex-direction: column; font-size: 12px; line-height: 1.35; color: var(--muted); }
-.window-now strong { font-size: 14px; color: var(--ink); }
+.window-now strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
 .window-now span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .window form { margin: 0; }
 .window button { min-height: 40px; }

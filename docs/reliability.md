@@ -11,6 +11,7 @@ The service runs one SQLite database per person. A local commit and an external 
 | A watcher finds something new | Account-bound input and checkpoint in one transaction | A failure before commit leaves the previous checkpoint. A later account change retires the old notice. |
 | The assistant accepts a message | `inputs` records the handoff and the turn | Acknowledging input and completing a turn are separate. The computer keeps outgoing events on disk until the service accepts their receipt IDs. |
 | An answer or file is ready | `owed` contains the text and any file bytes | Delivery starts by recording an attempt. A restart during that attempt reports uncertainty. There is no general exactly-once guarantee across Telegram and SQLite. |
+| The person has a button for the browser | The message, the page and the state it starts from, in one transaction. What they have begun, apart from a newer button. The browser itself keeps which button opened it | Each button has its own address, where they see, open and end only what it was made for. One waits at a time, for a day, and a newer one takes its place. What they have begun stays until they open the newer one. One that was replaced, finished or refused by the chat says that it no longer works. A browser that they open for themselves stays theirs, with a profile of its own. Done hands over only the site that was asked for, when they saw it there. The page says that the assistant knows only after it was told. If the browser ends by itself, or the service falls while it closes, they open it again by the button and tap Done. It goes on from what they did there. A restored copy forgets both, because they may have signed in or paid since. |
 | A reminder becomes due | The next clock state and either a queued reminder or an input for the assistant | A confirmed reminder also queues its context. A failed commit leaves the original schedule. Rounds and night work commit their checkpoint with the input. |
 | An older backup replaces a volume | The snapshot is evidence up to its capture time | Use the [restore procedure](recovery.md). Never infer the current state of an external account from an old snapshot. |
 
@@ -55,6 +56,14 @@ Exercise [framing and decompression](../tests/test_http.py), [policy](../tests/t
 [PyJWT](../front/front.py) verifies an Access token against the configured issuer, keys and audience. The optional entry point still owns the email-to-socket mapping and admits one HTTP request per authentication, or one upgraded stream. The [page](../genius/page.py) gives WebSocket framing, handshake and control messages to wsproto. It still checks the page origin and size of an assembled binary message. A separate WebSocket server would have to share the same Unix socket identity check and browser lifetime.
 
 [Page tests](../tests/test_page.py) use local keys, fragmented requests, WebSocket frames and a substitute screen. They do not exercise the live identity provider.
+
+### Where one site ends
+
+[publicsuffixlist](../genius/rules.py) says which names, like `com.br`, `adv.br` or `github.io`, hold the sites of many people. Neither the parts of an address nor its ending can tell. `amazonaws.com` is one site, and each name under `s3.amazonaws.com` is another. The list comes with the package, private section included, and is read with no network. The same answer names the files and the page, and limits where a site's key goes and what leaves the browser. A key keeps its narrower limits too, like a cookie of one address. Products under one domain, like those of `google.com`, are still one site.
+
+Refresh the list with `uv lock --upgrade-package publicsuffixlist`, and give [the browser](../window/Dockerfile) the same version, which a test compares. When the service starts, it takes away what it kept under a name that is not, or was not, of a single site.
+
+See [site tests](../tests/test_sites.py) and the [hand-over](../tests/test_hand_over.py).
 
 ### The sign-in window
 

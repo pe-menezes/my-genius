@@ -43,7 +43,8 @@ A program can execute commands as the service user. Review all manifest changes 
 host lists, programs and probe destinations. Never install a connector from an account message.
 
 At startup the service reads `*/connector.toml` under `GENIUS_CONNECTORS` (default `/connectors`)
-and then `/data/connectors`. Use a unique name and non-overlapping hosts. The first matching
+and then `/data/connectors`. A connector for a program of one person belongs in the second, outside
+this repository. Use a unique name and non-overlapping hosts. The first matching
 connector handles a request. An exact host covers only itself. A leading dot also covers its
 subdomains. Restart the test service after changing a connector.
 

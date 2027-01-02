@@ -449,7 +449,10 @@ function windowPage() {
     typed.addEventListener("focus", () => { by("keys").setAttribute("aria-pressed", "true"); fit(); });
     typed.addEventListener("blur", () => { by("keys").setAttribute("aria-pressed", "false"); fit(); });
 
-    document.querySelector("form.window-done").addEventListener("submit", leave);
+    document.querySelector("form.window-done").addEventListener("submit", () => {
+      leave();
+      now.textContent = say.sayClosing;
+    });
     reset();
   }
 }

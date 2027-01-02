@@ -42,7 +42,7 @@ class Service:
             folder.mkdir()
         self.sent, self.asked = list[dict[str, Any]](), list[dict[str, Any]]()
         self.is_open, self.slow, self.at = False, 0.0, SHOP  # and the site where they are when they tap Done
-        self.whose, self.turn, self.works = "", asyncio.Lock(), True
+        self.whose, self.turn, self.works, self.said = "", asyncio.Lock(), True, ""
         self.ends = (PANEL, "done=1")  # where Done goes, in the page that is in front of them
         store = Store(self.data / "genius.db")
         store.fact("owner", "42")
@@ -137,7 +137,10 @@ class Service:
         return (opened[0]["url"], opened[0]["state"]["cookies"]) if opened else ("", [])
 
     async def done(self, at: str = "") -> str:
-        return await self._http(self.hand / "page.sock", "POST", at or self.ends[0], self.ends[1])
+        """They tap Done. What comes back, and in `said` the address that it leads to."""
+        back = await self._http(self.hand / "page.sock", "POST", at or self.ends[0], self.ends[1])
+        self.said = back.partition("Location: ")[2].partition("\r\n")[0]
+        return back
 
     def enters(self) -> list[str]:
         """The sites where the assistant can go in as them."""
@@ -402,14 +405,16 @@ def test_done_is_about_what_they_opened_and_not_about_a_newer_button(service: Se
             said = await service.give(url=ENTER)
             assert "They have the button" in said and "The one for loja.com.br was not over" in said
             assert "said=browsed" in await (tap or service.done())
-            (text,) = told(store)
+            (text,), first = told(store), service.said
             assert (
                 "loja.com.br" in text and "outra.com.br" not in text and service.enters() == ["loja.com.br"]
             )
             assert OTHER in await service.see() and (await service.open())[0] == ENTER
             service.at = OTHER
             assert "said=browsed" in await service.done() and "outra.com.br" in told(store)[1]
-            assert "agora entra em outra.com.br como você" in await service.see("/me?said=browsed")
+            # What the page says is of that request, and the first one may be on the screen only now.
+            assert "terminou em outra.com.br" in await service.see(service.said)
+            assert "terminou em loja.com.br" in await service.see(first)
 
     run(service, life)
 
@@ -459,7 +464,7 @@ def test_only_the_site_that_was_asked_for_goes_whatever_else_is_open(service: Se
             (text,) = told(store)
             assert service.enters() == ["loja.com.br"] and "loja.com.br" in text
             assert "banco" not in text and "provedor" not in text
-            assert "agora entra em loja.com.br como você" in await service.see("/me?said=browsed")
+            assert "já sabe que você terminou em loja.com.br" in await service.see(service.said)
 
     run(service, life)
 

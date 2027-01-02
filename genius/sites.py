@@ -156,11 +156,6 @@ class Sites:
             (path.stem, ways[path.suffix]) for path in sorted(self.folder.iterdir()) if path.suffix in ways
         ]
 
-    def last(self) -> str:
-        """The one that they gave last, for the page to say it to them."""
-        given = sorted(self.folder.glob("*.json"), key=lambda path: path.stat().st_mtime_ns)
-        return given[-1].stem if given else ""
-
     def retire(self) -> None:
         """An older rule could take for one site the sites of many, and what opened one was good for all. They
         sign in again."""

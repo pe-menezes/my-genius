@@ -55,6 +55,7 @@ class Window:
         self.language = language
         self.reroute: dict[str, str] = {}  # tests only: host -> address
         self._ending: dict[str, asyncio.Task[str]] = {}  # by the button that opened it
+        self.finished: dict[str, str] = {}  # the site of each button, for the page that says so
 
     def _kept(self, name: str) -> dict[str, Any]:
         """One of the two, while it is good: for a day since it came or was opened, and never when the chat
@@ -157,6 +158,7 @@ class Window:
         text = DONE.format(site=site, path=self.sites.meet(site, left))
         links = {f"session {site}": self.clock.store.fact(f"session {site}")}
         await self.told("answer", Notice(text, links), facts=self._now(button, ""))
+        self.finished[button] = site
         return "browsed"
 
     async def _hand(self, asked: dict[str, object], wait: float) -> dict[str, Any]:

@@ -112,7 +112,7 @@ class Page:
         if path == "/me/record":
             return self._record()
         if path == "/me":
-            return self._accounts(form.get("said", ""))
+            return self._accounts(form.get("said", ""), form.get("for", ""))
         if method == "POST":
             return await self._do(path, form)
         raise Refused(404, "there is nothing here")
@@ -147,7 +147,7 @@ class Page:
         window = self.window
         if method == "POST" and "done" in form:
             said = await window.done(button)
-            return self._go(f"/me?said={said}" if said else "/me")
+            return self._go(f"/me?said={said}&for={button}" if said else "/me")
         if method == "POST":
             why = await window.open(button, int(form.get("width", 0)), int(form.get("height", 0)))
             return self._go(f"/me?said={why}" if why else here)
@@ -197,13 +197,14 @@ class Page:
         quiet = 'autocomplete="off" autocapitalize="off" spellcheck="false" required'
         return f'<label>{e(label)}<input name="{name}" type="{kind}" placeholder="{e(hint)}" {quiet}></label>'
 
-    def _accounts(self, said: str) -> bytes:
+    def _accounts(self, said: str, button: str) -> bytes:
         t, sites = self.t, self.window.sites
         coming = bool(self.accounts.pairing)
         if said == "pairing" and not coming:  # the phone took the code, or it is too late for it
             by_code = [c for c in self.accounts.rules.connectors if c.link.get("way") == "code"]
             said = "linked" if any(self.accounts.linked(c) for c in by_code) else "unpaired"
-        told = t.get(f"said_{said}", "").format(site=sites.last())
+        site = self.window.finished.get(button, "")
+        told = t.get(f"said_{said}", "").format(site=site) if site or said != "browsed" else ""
         notice = f'<p class="said" role="status">{e(told)}</p>' if told else ""
         cards = "".join(self._account(connector) for connector in self.accounts.rules.connectors)
         lines = "".join(

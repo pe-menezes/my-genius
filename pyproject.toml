@@ -18,10 +18,18 @@ dev = [{include-group = "front"}, "mypy>=1.19", "playwright==1.65.0", "pytest>=9
 [tool.ruff]
 line-length = 110
 
-# The Python of the assistant's computer is the one of Debian, and older than the one of the service.
+# What runs away from the service meets an older Python. The computer has the one of Debian, but `deploy/laptop.sh`
+# takes its `talks.py` to a Mac, that has 3.9. Two patterns for one file have no order, so the whole folder keeps to
+# the oldest. The others are run on the host, by whoever installs, recovers a copy or exercises the rig.
 [tool.ruff.per-file-target-version]
-"computer/**" = "py313"
+"computer/**" = "py39"
 "deploy/laptop/**" = "py39"
+"deploy/archive.py" = "py312"
+"genius/restore.py" = "py312"
+"genius/schema.py" = "py312"
+"tests/rig/drive.py" = "py312"
+"tests/rig/install.py" = "py312"
+"tests/rig/ears.py" = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

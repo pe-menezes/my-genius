@@ -28,8 +28,9 @@ git diff --check
 ```
 
 If a dependency changes, update `pyproject.toml`, run `uv lock` and review the lockfile diff.
-The service and front use Python 3.14. The computer image and the macOS helper have their own
-Python targets in [pyproject.toml](pyproject.toml). Exercise the affected runtime as well.
+The service and front use Python 3.14. The computer image, the macOS helper and the scripts that a
+host runs to install or recover have older targets in [pyproject.toml](pyproject.toml), and
+[a test](tests/test_runtimes.py) holds the formatter to them. Exercise the affected runtime as well.
 
 ## Choose a check that could catch the bug
 

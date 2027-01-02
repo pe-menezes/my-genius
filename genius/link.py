@@ -77,11 +77,15 @@ class Link:
         text: str,
         options: dict[str, str] | None = None,
         attachment: bytes | None = None,
+        facts: dict[str, dict[str, Any]] | None = None,
     ) -> None:
-        """A tool can finish the answer by itself. Keep the bytes the person was meant to receive."""
+        """A tool can finish the answer by itself. Keep the bytes the person was meant to receive, and in
+        `facts` what they need when they act on it, with its receipt: the chat may still refuse it."""
         receipt = uuid4().hex
         with self.store.receiving(receipt, self.store.fact("active turn") or ""):
             self.store.owe(text, receipt, options, attachment)
+            for name, value in (facts or {}).items():
+                self.store.fact(name, json.dumps(value | {"receipt": receipt}))
         await self.settle()
         if not self.store.sent(receipt):
             raise OSError("Delivery was not confirmed. Check with the person before sending again.")

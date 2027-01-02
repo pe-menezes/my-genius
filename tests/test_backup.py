@@ -176,6 +176,8 @@ def test_the_explicit_restore_step_for_manual_copies_is_repeatable(home: Path) -
     source = Store(home / "keys/genius.db")
     number = source.ask("title", "facts", "text", [{"body": "payload"}], "id")
     source.shown(number, 10)
+    for name in ("window", "window opened"):
+        source.fact(name, '{"url": "https://shop.test/pay"}')
     mark = source.ask_row(number)["mark"]
     with sqlite3.connect(db) as target:
         source.db.backup(target)
@@ -184,8 +186,10 @@ def test_the_explicit_restore_step_for_manual_copies_is_repeatable(home: Path) -
         back = Store(db)
         assert back.decide(number, mark, 10, True, 86400) is None
         assert back.ask_row(number)["state"] == "restored"
+        assert not back.fact("window") and not back.fact("window opened")  # it may be done after the copy
         back.db.close()
     assert source.ask_row(number)["mark"] == mark and source.ask_row(number)["state"] == "waiting"
+    assert source.fact("window") and source.fact("window opened")
 
 
 def test_manual_restore_warns_once_after_retiring_the_old_queue(tmp_path: Path) -> None:

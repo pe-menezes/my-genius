@@ -228,23 +228,24 @@ def test_a_site_notice_and_its_outcome_belong_to_that_session(tmp_path: Path) ->
     at_the_shop(tmp_path, life)
 
 
-def test_the_browser_return_depends_on_each_site_it_hands_back(
+def test_the_browser_return_depends_on_the_site_it_hands_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def life(desk: Desk) -> None:
         link = connected(desk)
-        desk.window.told = lambda text: link.tell("answer", text)
+        desk.window.told = link.tell
 
         async def close(*args: Any) -> dict[str, Any]:
-            return {"left": {"cookies": [], "origins": [], "urls": ["https://login.outro.com/"]}}
+            return {"left": {"cookies": [], "origins": [], "there": True}}
 
         monkeypatch.setattr(desk.window, "_hand", close)
-        await desk.window.give("https://loja.com.br/", "Entrar", {})
-        await desk.window._done()
+        for name, value in desk.window.give("https://loja.com.br/", "loja.com.br", {})[1].items():
+            desk.store.fact(name, json.dumps(value))
+            assert await desk.window.done(value["button"]) == "browsed"
         desk.sites.leave("elsewhere.com")
         (answer,) = desk.store.unheard()
-        assert "loja.com.br and outro.com" in answer["text"]
-        desk.sites.leave("outro.com")
+        assert "loja.com.br" in answer["text"]
+        desk.sites.leave("loja.com.br")
         assert not desk.store.unheard()
 
     at_the_desk(tmp_path, life)

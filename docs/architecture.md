@@ -99,8 +99,8 @@ Linking again creates a new identity, even for the same provider account. An old
 a removal. Startup compares the SQLite identity with credentials on disk. Revoked phone sessions are
 checked before normal replay.
 
-A notice carries the sign-in that produced it. A browser return can depend on several site sessions.
-The service checks all of them in the transaction that queues the text and advances a reading position.
+A notice carries the sign-in that produced it. A browser return depends on the session of its site.
+The service checks it in the transaction that queues the text and advances a reading position.
 A link change retires only pending notices for the affected identity. The service checks again just
 before writing to the socket.
 
@@ -172,8 +172,20 @@ context, headers and payload. A payment decision hands the site back to the pers
 Detection on unsigned sites uses limited signals such as names and email addresses. The reviewer
 can misclassify a request. This is a material limitation of website automation.
 
-The [window](../window/window.py) is a separate Chromium profile. Playwright transfers state at
-the edges of the session. The user interacts through the screen relayed by [Page](../genius/page.py).
+The [window](../window/window.py) is a separate Chromium, with one profile for what the person opens for
+themselves and another for what the assistant asks for. Playwright transfers state at the edges of the
+session. The user interacts through the screen relayed by [Page](../genius/page.py).
+Each button has its own address, and what it opens is kept with its message. The plain address is a
+browser only for the person, even while a request waits. At each one they see, open and end only what
+belongs to it. The browser itself keeps which button opened it, because two taps can come together and
+the service can fall between two steps. There is one browser. When it is open for something else, the
+page says so and opens nothing by itself.
+
+“Done” hands over one site, which the assistant names when it asks and the page shows all along. What
+any other site knows the person by does not leave the browser. So they can sign in through somebody
+else, like Google, and the assistant gets the site and not that account. It gets nothing when they did
+not see the site there.
+
 Pages are served via a Unix socket. The [optional front](../front/front.py) verifies Access tokens
 and maps an authenticated email to a single service socket.
 

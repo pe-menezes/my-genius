@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from genius import telegram
 from genius.link import Link
 from genius.store import Store
 from genius.tools import Tools
+from genius.window import Window
 from tests.test_one_assistant import WORDS, Chat, Desk, clock
 
 
@@ -162,18 +164,21 @@ def test_receipts_lost_after_commit_survive_both_restarts(
     desk.run(next_connection)
 
 
-@pytest.mark.parametrize("tool", ["say", "send_file"])
+@pytest.mark.parametrize("tool", ["say", "send_file", "browser_to_them"])
 def test_service_dies_after_accepting_a_tool_reply(tmp_path: Path, tool: str) -> None:
     chat = Chat(tmp_path)
     link = Link(chat.db, WORDS, clock(chat.db), chat.say, chat.send)
     source = chat.files / "slides.pdf"
     source.write_bytes(b"reviewed")
-    tools = Tools(link.clock, chat.files, None, link, None, None, None, None, None)  # type: ignore[arg-type]
+    sites = SimpleNamespace(open=dict)
+    window = Window(tmp_path, "https://example.org", sites, link.clock, link.tell, "there")  # type: ignore[arg-type]
+    tools = Tools(link.clock, chat.files, None, link, None, None, window, None, None)  # type: ignore[arg-type]
 
     async def life() -> None:
         # The first sender has not even finished. No network call for this item yet.
         async with link._sending:
             args = {"path": source.name, "text": "open", "link": "https://example.org/", "label": "there"}
+            args |= {"why": "pay", "url": "https://shop.example.org/cart", "site": "example.org"}
             task = asyncio.create_task(tools._call(tool, args))
             await asyncio.sleep(0)
             assert chat.db.owed()[0]["sending"] == 0
@@ -186,6 +191,10 @@ def test_service_dies_after_accepting_a_tool_reply(tmp_path: Path, tool: str) ->
         back = Link(store, WORDS, clock(store), chat.say, chat.send)
         await asyncio.gather(back.settle(), back.settle())
         assert not store.owed() and len(chat.sent) == 1
+        if tool == "browser_to_them":  # the button that came late still leads there
+            kept = json.loads(store.fact("window") or "{}")
+            assert kept["url"] == args["url"]
+            args["link"] += kept["button"]
         if tool == "send_file":
             assert b"reviewed" in chat.sent[0]["raw"] and b"modified" not in chat.sent[0]["raw"]
         else:

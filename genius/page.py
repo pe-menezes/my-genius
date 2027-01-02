@@ -81,11 +81,11 @@ class Page:
         ours = given.get(b"origin", b"").split(b"://")[-1] == given.get(
             b"host"
         )  # and not another site's form
-        if url.path == "/me/browser/live":
+        if at := re.fullmatch(r"/me/browser(?:/(\w{32}))?/live", url.path):
             if not ours:
                 writer.write(answer(403, "not from here"))
             else:
-                await self._live(reader, writer, head)
+                await self._live(reader, writer, head, at[1] or "")
             return
         try:
             if method == "POST" and not ours:
@@ -107,8 +107,8 @@ class Page:
             if "code" in form:
                 await self.accounts.back_from(form.get("state", ""), form["code"])
             return self._go("/me")
-        if path == "/me/browser":
-            return self._window(await self.window.is_open())
+        if at := re.fullmatch(r"/me/browser(?:/(\w{32}))?", path):
+            return await self._browser(method, path, at[1] or "", form)
         if path == "/me/record":
             return self._record()
         if path == "/me":
@@ -119,12 +119,6 @@ class Page:
 
     async def _do(self, path: str, form: dict[str, str]) -> bytes:
         accounts, name = self.accounts, form.get("account", "")
-        if path == "/me/browser/open":
-            said = await self.window.open(int(form.get("width", 0)), int(form.get("height", 0)))
-            return self._go("/me/browser" if said else "/me?said=unopened")
-        if path == "/me/browser/close":
-            self.window.done()
-            return self._go("/me?said=browsed")
         if path == "/me/key":
             why = await accounts.key(name, form.get("key", ""))
             return self._go(f"/me?said={'refused' if why else 'linked'}")
@@ -146,6 +140,21 @@ class Page:
             self.window.sites.leave(form["site"])
             return self._go("/me?said=left")
         raise Refused(404, "there is nothing here")
+
+    async def _browser(self, method: str, here: str, button: str, form: dict[str, str]) -> bytes:
+        """At the address of a button is what it asks for, and at the plain one a browser only for them. What
+        they see, open and end at each is only that, whatever comes meanwhile."""
+        window = self.window
+        if method == "POST" and "done" in form:
+            said = await window.done(button)
+            return self._go(f"/me?said={said}" if said else "/me")
+        if method == "POST":
+            why = await window.open(button, int(form.get("width", 0)), int(form.get("height", 0)))
+            return self._go(f"/me?said={why}" if why else here)
+        shown = await window.shown()
+        if button and not window.asked(button):
+            return self._go("/me?said=over")
+        return self._window(here, button, shown)
 
     # What they see
     def _go(self, where: str) -> bytes:
@@ -194,7 +203,8 @@ class Page:
         if said == "pairing" and not coming:  # the phone took the code, or it is too late for it
             by_code = [c for c in self.accounts.rules.connectors if c.link.get("way") == "code"]
             said = "linked" if any(self.accounts.linked(c) for c in by_code) else "unpaired"
-        notice = f'<p class="said" role="status">{e(t[f"said_{said}"])}</p>' if f"said_{said}" in t else ""
+        told = t.get(f"said_{said}", "").format(site=sites.last())
+        notice = f'<p class="said" role="status">{e(told)}</p>' if told else ""
         cards = "".join(self._account(connector) for connector in self.accounts.rules.connectors)
         lines = "".join(
             f"<li><div><b>{e(site)}</b><span>{e(how)}</span></div>"
@@ -262,27 +272,32 @@ class Page:
             inside += f"<h2>{e(t['week'])}</h2><p>{e(about)}</p>"
         return self._html(t["record"], self._body("/me/record", t["record"], t["about_record"], inside))
 
-    def _window(self, is_open: bool) -> bytes:
-        t, window = self.t, self.window
-        if not is_open:
-            site = urlsplit(window.url).hostname or ""
-            now = " data-now" if site else ""
-            lead = t["about_browser_at"].format(site=site) if site else t["about_browser"]
+    def _window(self, here: str, button: str, shown: str | None) -> bytes:
+        t, wanted = self.t, self.window.asked(button)
+        if shown != button:
+            # By itself only the first time, and never over something else.
+            now = " data-now" if shown is None and "state" in wanted else ""
+            at, site = urlsplit(wanted.get("url", "")).hostname, wanted.get("site")
+            lead = t["about_browser_at"].format(at=at, site=site) if wanted else t["about_browser"]
             shape = f'data-bar="{BAR}" data-tools="{TOOLS}" data-opening="{e(t["opening"])}"{now}'
-            inside = '<div data-state="closed"></div><form method="post" action="/me/browser/open" '
-            inside += f"{shape}><button>{e(t['open'])}</button></form>"
+            inside = '<div data-state="closed"></div>'
+            if shown is not None:  # there is only one
+                other = f"/me/browser/{e(shown)}".rstrip("/")
+                inside += f'<p>{e(t["busy"])} <a href="{other}">{e(t["back"])}</a></p>'
+            inside += f'<form method="post" action="{here}" {shape}><button>{e(t["open"])}</button></form>'
             page = self._body("/me/browser", t["browser"], lead, inside)
             return self._html(t["browser"], page, script=True)
-        says = ("connecting", "with_you", "lost", "odd", "unread", "too_long", "offline")
+        says = ("connecting", "with_you", "lost", "closing", "odd", "unread", "too_long", "offline")
         said = "".join(f' data-say-{word.replace("_", "-")}="{e(t[word])}"' for word in says)
         quiet = 'autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"'
         typing, shut = f'class="window-typed" aria-label="{e(t["typing"])}" {quiet}', e(t["shut"])
         bar = f'<a class="window-back" href="/me" aria-label="{e(t["accounts"])}">&#8249;</a>'
-        bar += f'<p class="window-now"><strong>{e(t["browser"])}</strong>'
+        whose = t["for_assistant"].format(site=wanted["site"]) if wanted else t["only_theirs"]
+        bar += f'<p class="window-now"><strong>{e(whose)}</strong>'
         bar += '<span id="now" role="status"></span></p>'
         bar += f'<button type="button" class="window-shut" id="shut">{shut}</button>'
-        bar += '<form method="post" action="/me/browser/close" class="window-done">'
-        bar += f"<button>{e(t['done'])}</button></form>"
+        bar += f'<form method="post" action="{here}" class="window-done">'
+        bar += f'<button name="done" value="1">{e(t["done"])}</button></form>'
         stage = '<div id="screen" class="window-screen"></div><div id="layer" class="window-layer"></div>'
         stage += '<div id="cover" class="window-cover" hidden><p></p></div>'
         stage += f'<div id="away" class="window-cover" hidden><p>{e(t["away"])}</p>'
@@ -291,7 +306,7 @@ class Page:
         tools += f'<button type="button" id="paste">{e(t["paste"])}</button>'
         tools += f'<button type="button" id="shut2">{shut}</button>'
         page = (
-            f'<main class="window" data-state="person" data-live="/me/browser/live"{said}>'
+            f'<main class="window" data-state="person" data-live="{here}/live"{said}>'
             f'<header class="window-bar">{bar}</header><div id="stage" class="window-stage">{stage}</div>'
             f'<p id="note" class="window-note" role="status" hidden></p>'
             f'<footer class="window-tools">{tools}</footer><textarea id="typed" {typing} rows="1"></textarea>'
@@ -299,7 +314,9 @@ class Page:
         )
         return self._html(t["browser"], page, script=True, kind="window-body")
 
-    async def _live(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, head: bytes) -> None:
+    async def _live(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, head: bytes, button: str
+    ) -> None:
         """One binary WebSocket between the person's page and the open screen."""
         channel = WSConnection(ConnectionType.SERVER)
         try:
@@ -308,6 +325,9 @@ class Page:
                 raise ValueError("missing upgrade")
         except RemoteProtocolError, ValueError:
             writer.write(answer(400, "invalid WebSocket handshake"))
+            return
+        if await self.window.shown() != button:
+            writer.write(answer(404, "it is not open"))
             return
         try:
             screen, keyboard = await self.window.screen()

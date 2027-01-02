@@ -20,7 +20,8 @@ def prepare(db: sqlite3.Connection) -> None:
     # Retire unbound legacy answers before writing our own warning, on both restore paths.
     migrate(db)
     invalidate_cards(db)
-    db.execute("DELETE FROM facts WHERE name='active turn'")
+    # Nor for a browser button. They may have signed in or paid after the copy was made.
+    db.execute("DELETE FROM facts WHERE name IN ('active turn', 'window', 'window opened')")
     # Even an item still queued in the copy may have been sent later. Preserve its bytes
     # but let Link report uncertainty instead of sending a second copy.
     db.execute("UPDATE owed SET sending=1")

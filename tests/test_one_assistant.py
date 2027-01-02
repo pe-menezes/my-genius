@@ -28,6 +28,7 @@ from genius.notes import Notes
 from genius.store import Notice, Store
 from genius.telegram import Refused, Telegram
 from genius.tools import Tools
+from genius.window import Window
 
 ROOT = Path(__file__).parent.parent
 ENGINE = Path(os.environ.get("GENIUS_MEMORY", "/opt/memory"))
@@ -252,20 +253,43 @@ def test_what_was_asked_is_answered_by_its_own_turn_and_by_nothing_else(
     desk.run(life)
 
 
-def test_what_it_says_with_a_tool_answers_too(short: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("tool", "given"),
+    [
+        ("say", {"text": "Cheguei."}),
+        (
+            "browser_to_them",
+            {"url": "https://loja.com.br/pagar", "site": "loja.com.br", "why": "Cheguei."},
+        ),
+    ],
+)
+def test_what_it_says_with_a_tool_answers_too(
+    short: Path, monkeypatch: pytest.MonkeyPatch, tool: str, given: dict[str, str]
+) -> None:
     desk, nowhere = Desk(short, monkeypatch), SimpleNamespace()
-
+    sites = SimpleNamespace(open=dict)
+    window = Window(short, "https://painel.test/me/browser", sites, desk.link.clock, desk.link.tell, "Abrir")
     tools = Tools(
-        desk.link.clock, short, nowhere, desk.link, desk.link.reopen, nowhere, nowhere, nowhere, nowhere
+        desk.link.clock, short, nowhere, desk.link, desk.link.reopen, nowhere, window, nowhere, nowhere
     )
 
+    async def send(text: str, options: dict[str, str], attachment: bytes | None) -> None:
+        await desk.link.to_person(text)
+
+    desk.link.send = send
+
+    def many(what: str) -> int:
+        return int(desk.store.db.execute(f"SELECT count(*) FROM {what}").fetchone()[0])
+
     async def life() -> None:
-        for asked, speaks in (("slowly, in silence", True), ("slowly, and in silence", False)):
-            await desk.link.tell("answer", asked)
-            await asyncio.sleep(0.2)
+        for turn, speaks in ((1, True), (2, False)):
+            await desk.link.tell("answer", "slowly, in silence")
+            while not many("inputs WHERE taken=1"):  # it is working on it
+                await asyncio.sleep(0.01)
             if speaks:
-                assert await tools._call("say", {"text": "Cheguei."}) == "Said."
-            await asyncio.sleep(0.6)
+                await tools._call(tool, given)
+            while many("turns") < turn:
+                await asyncio.sleep(0.01)
         took = desk.store.db.execute("SELECT taken FROM inputs WHERE origin='answer' ORDER BY id")
         assert desk.said == ["Cheguei."] and [row[0] for row in took] == [2, 1]
 

@@ -10,6 +10,7 @@ import tomllib
 from base64 import urlsafe_b64encode
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
@@ -38,7 +39,7 @@ class Desk(House):
     def __init__(self, tmp_path: Path) -> None:
         super().__init__(tmp_path, Rules.load(ROOT / "connectors"))
         (tmp_path / "google.toml").write_text('client_id = "me"\nclient_secret = "hush"\n')
-        self.said, self.changes = list[tuple[str, ...]](), 0
+        self.changes = 0
         rules = self.door.rules
         programs = Programs(rules.connectors, tmp_path, tmp_path, self.zone, self.store)
         self.accounts = Accounts(
@@ -47,18 +48,16 @@ class Desk(House):
         self.short = Path(tempfile.mkdtemp(dir="/tmp"))  # the path of a socket has to be short
         clock = Clock(self.store, WORDS, "America/Sao_Paulo")
         self.window = Window(
-            self.short, "https://painel.test/me/browser", self.sites, clock, self.say, self.hear, "Abrir"
+            self.short, "https://painel.test/me/browser", self.sites, clock, self.hear, "Abrir"
         )
         self.page = Page(self.accounts, self.window, clock, WORDS, "pt-BR")
 
     async def changed(self) -> None:
         self.changes += 1
 
-    async def say(self, *what: str) -> None:
-        self.said.append(what)
-
-    async def hear(self, text: str | Notice) -> None:
+    async def hear(self, origin: str, text: str | Notice, *, facts: dict[str, str]) -> None:
         self.told.append(text.text if isinstance(text, Notice) else text)
+        self.store.keep(facts)
 
     async def open(self) -> None:
         await super().open()
@@ -147,7 +146,7 @@ def test_they_sign_in_at_the_account_and_come_back_with_a_code(
 def test_the_browser_is_theirs_and_what_it_leaves_is_told(tmp_path: Path) -> None:
     async def life(desk: Desk) -> None:
         asked = list[dict[str, Any]]()
-        left = {"cookies": [], "origins": [], "urls": ["https://sso.outro.com/x"]}
+        left = {"cookies": [], "origins": [], "there": False}
         answers = [{"ok": True, "state": "closed"}, {"ok": True}, {"ok": True, "left": left}]
 
         async def hand(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -156,18 +155,20 @@ def test_the_browser_is_theirs_and_what_it_leaves_is_told(tmp_path: Path) -> Non
             writer.close()
 
         await asyncio.start_unix_server(hand, desk.short / "hand.sock")
-        await desk.window.give("https://www.loja.com.br/entrar", "Entrar na loja", {})
-        assert desk.said == [("Entrar na loja", "https://painel.test/me/browser", "Abrir")]
-        seen = await desk.see("/me/browser")
+        button, kept = desk.window.give("https://www.loja.com.br/entrar", "loja.com.br", {})
+        desk.store.keep({name: json.dumps(value) for name, value in kept.items()})
+        at = f"/me/browser/{kept['window']['button']}"
+        assert button == {"link": f"https://painel.test{at}", "label": "Abrir"}
+        seen = await desk.see(at)
         assert "data-now" in seen and "www.loja.com.br" in seen  # nothing else to press
-        assert "Location: /me/browser" in await desk.see("/me/browser/open", "width=390&height=99999")
+        assert f"Location: {at}\r" in await desk.see(at, "width=390&height=99999")
         assert asked[1]["url"] == "https://www.loja.com.br/entrar" and asked[1]["size"] == "500x1920"
-        await desk.see("/me/browser/close", "x=1")
+        await desk.see(at, "done=1")
         while not desk.told:
             await asyncio.sleep(0.01)
-        assert "loja.com.br and outro.com" in desk.told[0]
+        assert "what loja.com.br may know them by" in desk.told[0]
         with pytest.raises(ValueError, match="https"):
-            await desk.window.give("http://192.168.0.1", "x", {})
+            desk.window.give("http://192.168.0.1", "loja.com.br", {})
 
     at_the_desk(tmp_path, life)
 
@@ -180,6 +181,7 @@ def test_screen_carries_only_complete_binary_messages(
 
     async def life(desk: Desk) -> None:
         keyboard = asyncio.get_running_loop().create_future()
+        monkeypatch.setattr(desk.window, "shown", AsyncMock(return_value="a" * 32))
 
         async def screen(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             writer.write(b"picture")
@@ -192,7 +194,7 @@ def test_screen_carries_only_complete_binary_messages(
             reader, writer = await asyncio.open_unix_connection(desk.short / "page")
             request = events.Request(
                 host="painel.test",
-                target="/me/browser/live",
+                target=f"/me/browser/{'a' * 32}/live",
                 extra_headers=[(b"Origin", b"https://painel.test")],
             )
             writer.write(client.send(request))
@@ -235,6 +237,21 @@ def test_screen_checks_the_origin_and_upgrade_before_opening(tmp_path: Path) -> 
     async def life(desk: Desk) -> None:
         assert "403" in await desk.see("/me/browser/live", origin="https://other.test")
         assert "400" in await desk.see("/me/browser/live")
+
+
+def test_the_screen_is_seen_only_at_the_address_of_what_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def life(desk: Desk) -> None:
+        monkeypatch.setattr(desk.window, "shown", AsyncMock(return_value="a" * 32))
+        monkeypatch.setattr(desk.window, "screen", AsyncMock(side_effect=AssertionError))
+        for at in ("/me/browser/live", f"/me/browser/{'b' * 32}/live"):
+            reader, writer = await asyncio.open_unix_connection(desk.short / "page")
+            origin = [(b"Origin", b"https://painel.test")]
+            request = events.Request(host="painel.test", target=at, extra_headers=origin)
+            writer.write(WSConnection(ConnectionType.CLIENT).send(request))
+            assert b" 404 " in await reader.readline()
+            writer.close()
 
     at_the_desk(tmp_path, life)
 

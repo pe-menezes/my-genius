@@ -39,7 +39,7 @@ host runs to install or recover have older targets in [pyproject.toml](pyproject
 | Lost, repeated or cancelled work | [Conversation](tests/test_conversation.py), [delivery](tests/test_delivery.py) and [notices](tests/test_notices.py) |
 | State on disk | [Migrations](tests/test_migrations.py), [backup](tests/test_backup.py) and an [isolated restore](docs/recovery.md) |
 | Account or approval | [Accounts](tests/test_accounts.py), [policy](tests/test_policy.py), [approvals](tests/test_approvals.py) and [record](tests/test_record.py) |
-| Screen, forms or site reviewer | [Window](tests/test_window.py), [page](tests/test_page.py), [sites](tests/test_sites.py) and [real-model evaluation](docs/validation.md#model-judgment) |
+| Screen, forms or site reviewer | [Window](tests/test_window.py), [page](tests/test_page.py), [hand-over](tests/test_hand_over.py), [sites](tests/test_sites.py) and [real-model evaluation](docs/validation.md#model-judgment) |
 | Install, CLI protocol or packaging | [First conversation](README.md#try-a-conversation-without-keys) and the [container exercise](docs/validation.md#real-cli-with-simulated-providers) |
 
 For a fix, first reproduce the symptom. Assert the effect at its destination and the state after

@@ -52,11 +52,13 @@ as null. A restored marker may predate the snapshot itself. Test the encrypted a
 | `home` at `/home/sol` | CLI sessions, working notes in `Genius/`, local delivery checkpoint and installed tools |
 | `files` | Documents shared by the service and computer at the configured folder name |
 | `shared` | Unix sockets, generated settings, voice inputs, site placeholders and the service CA |
-| `review`, `window`, `profile` | Dedicated communication directories and a private Chromium profile |
+| `review`, `window`, `profile` | Dedicated communication directories and the two private Chromium profiles. The one for the assistant's requests is in `asked`, and the rest is the person's own |
 
 The service rotates completed cards, retired or accepted inputs, the door record and turn metrics after
-90 days. Delivery receipt IDs remain for deduplication. The private record can include a host, path,
-credential name, card title and submitted details. Removing a query string does not make a path public.
+90 days. What a browser button opens leaves when the person is done, or one day after it came or was
+last opened. The assistant's cookies that came with it leave as soon as it opens. Delivery receipt IDs
+remain for deduplication. The private record can include a host, path, credential name, card title and
+submitted details. Removing a query string does not make a path public.
 Local transcripts, external providers and backups have separate retention. Protect all of these volumes.
 
 ## Routine operations

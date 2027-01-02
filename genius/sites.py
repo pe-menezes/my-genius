@@ -150,6 +150,11 @@ class Sites:
             (path.stem, ways[path.suffix]) for path in sorted(self.folder.iterdir()) if path.suffix in ways
         ]
 
+    def last(self) -> str:
+        """The one that they gave last, for the page to say it to them."""
+        given = sorted(self.folder.glob("*.json"), key=lambda path: path.stat().st_mtime_ns)
+        return given[-1].stem if given else ""
+
     def open(self, state: dict[str, Any]) -> dict[str, Any]:
         """The state of the assistant's browser, made good for the browser of the person."""
 

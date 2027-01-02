@@ -1,9 +1,10 @@
 """The browser in the person's hand. It runs in a container of its own, with no network.
 
-It waits at one socket file for the service, which says `open` (at which page, of what size and from what
-state), `close` and `state`. Open, it is a screen that the service carries to the page the person sees on
-their phone, with a plain Chromium in it: nothing drives it while they use it. When they are done, what the
-sites gave it to know them by goes to the service, and to nobody else, and the browser ends.
+It waits at one socket file for the service, which says `open` (for which button, at which page, of what size
+and from what state), `close` and `state`. Open, it is a screen that the service carries to the page the
+person sees on their phone, with a plain Chromium in it: nothing drives it while they use it. When they are
+done with what a button opened, what one site gave it to know them by goes to the service, and the browser
+ends. What they opened for themselves only ends, and has a profile of its own.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext
@@ -28,7 +30,7 @@ HAND, SCREEN, OUT = DOOR / "hand.sock", DOOR / "screen.sock", DOOR / "out.sock"
 DISPLAY, X_FOLDER, KEYBOARD, PORT, ASK = ":1", "/tmp/.X11-unix", "/tmp/keyboard.xkb", 18771, 18772
 X_LOCK = Path(f"/tmp/.X{DISPLAY[1:]}-lock")
 BROWSER = "/opt/browsers/chromium-*/chrome-linux*/chrome"
-PATIENCE, LONGEST = 30, 3600  # seconds: to open, and of a whole session
+SOON, PATIENCE, LONGEST = 1, 30, 3600  # seconds: to say how it is, to open, and of a whole session
 # A download would die with the window.
 PREFERENCES = {"download_restrictions": 3, "plugins": {"always_open_pdf_externally": False}}
 PREFERENCES |= {"credentials_enable_service": False}
@@ -36,7 +38,6 @@ OPTIONS = (
     "--no-first-run",
     "--no-default-browser-check",
     "--password-store=basic",
-    f"--user-data-dir={PROFILE}",
     f"--remote-debugging-port={ASK}",  # for us, before and after them, and never while they use it
     "--disable-dev-shm-usage",
     "--disable-infobars",
@@ -118,36 +119,51 @@ def put(context: BrowserContext, state: dict[str, Any], url: str) -> None:
     page.goto(url, wait_until="commit", timeout=PATIENCE * 1000)
 
 
-def given(context: BrowserContext) -> dict[str, Any]:
-    """What the sites know them by, and where they stopped."""
+def given(context: BrowserContext, site: str) -> dict[str, Any]:
+    """What this site knows them by, and whether they are there. Nothing of another leaves the browser, like
+    what who signs them in knows them by."""
+
+    def ours(host: str | None) -> bool:
+        return f".{(host or '').lstrip('.')}".endswith(f".{site}")
+
     items = "Object.entries(localStorage).map(([name, value]) => ({name, value}))"
     kept = f"({{origin: location.origin, localStorage: {items}}})"
     origins = {}
     for frame in (frame for page in context.pages for frame in page.frames):
         with suppress(Exception):  # a frame that keeps nothing, or that is not of a site
-            if (found := frame.evaluate(kept))["localStorage"]:
+            found = frame.evaluate(kept)
+            if found["localStorage"] and ours(urlsplit(found["origin"]).hostname):
                 origins[found["origin"]] = found
-    urls = [page.url for page in context.pages]
-    return {"cookies": context.cookies(), "origins": list(origins.values()), "urls": urls}
+    cookies = [cookie for cookie in context.cookies() if ours(cookie["domain"])]
+    there = any(ours(urlsplit(page.url).hostname) for page in context.pages)
+    return {"cookies": cookies, "origins": list(origins.values()), "there": there}
 
 
 class Window:
     def __init__(self) -> None:
         self.running: list[subprocess.Popen[bytes]] = []
         self.until = 0.0
+        self.whose = ""  # the button that opened it, or nothing when it is only theirs
         self.turn = threading.RLock()
 
     def state(self) -> str:
-        with self.turn:
+        if not self.turn.acquire(timeout=SOON):
+            return "open"  # it is opening, or closing
+        try:
             if self.running and (
                 time.monotonic() > self.until or any(one.poll() is not None for one in self.running)
             ):
                 self.end()
             return "open" if self.running else "closed"
+        finally:
+            self.turn.release()
 
-    def open(self, url: str, size: str, zone: str, state: dict[str, Any], language: str) -> None:
+    def open(
+        self, url: str, size: str, zone: str, state: dict[str, Any], language: str, whose: str = ""
+    ) -> None:
         with self.turn:
             self.end()
+            self.whose = whose
             try:
                 os.makedirs(X_FOLDER, exist_ok=True)
                 for old in (SCREEN, Path(f"{X_FOLDER}/X{DISPLAY[1:]}"), X_LOCK):
@@ -161,16 +177,17 @@ class Window:
                 subprocess.run(keys, env=env, check=True, timeout=20, stdout=nowhere, stderr=nowhere)
                 self._start(["matchbox-window-manager", "-use_titlebar", "no"], env)
                 self._until(lambda: holds("_NET_SUPPORTING_WM_CHECK"))
-                kept = PROFILE / "Default/Preferences"
+                # Theirs is where the only one was before, that may have what they did for themselves.
+                profile = PROFILE / "asked" if whose else PROFILE
+                kept = profile / "Default/Preferences"
                 kept.parent.mkdir(parents=True, exist_ok=True)
                 before = json.loads(kept.read_text()) if kept.exists() else {}
                 kept.write_text(json.dumps(before | PREFERENCES))
-                for lock in PROFILE.glob("Singleton*"):  # of a window that fell
+                for lock in profile.glob("Singleton*"):  # of a window that fell
                     lock.unlink(missing_ok=True)
                 going_on = bool(state.get("cookies") or state.get("origins"))
-                self._start(
-                    [chromium(), *OPTIONS, f"--lang={language}", "about:blank" if going_on else url], env
-                )
+                options = [*OPTIONS, f"--user-data-dir={profile}", f"--lang={language}"]
+                self._start([chromium(), *options, "about:blank" if going_on else url], env)
                 self._until(lambda: holds("_NET_CLIENT_LIST"))
                 if going_on:
                     with asking() as context:
@@ -203,14 +220,16 @@ class Window:
                     one.wait()
         self.running = []
 
-    def close(self) -> dict[str, Any]:
-        """They are done."""
+    def close(self, whose: str, site: str) -> dict[str, Any]:
+        """They are done with what this button opened. It says nothing of another, nor of what is theirs."""
         with self.turn:
+            if self.state() == "closed" or whose != self.whose:
+                return {}
             try:
-                if self.state() == "closed":
+                if not whose:
                     return {}
                 with asking() as context:
-                    return given(context)
+                    return given(context, site)
             finally:
                 self.end()
 
@@ -252,11 +271,12 @@ def answered(window: Window, asked: dict[str, Any]) -> dict[str, Any]:
                 asked["zone"],
                 asked.get("state") or {},
                 asked.get("language", "pt-BR"),
+                asked.get("for", ""),
             )
             return {"ok": True}
         if asked["do"] == "close":
-            return {"ok": True, "left": window.close()}
-        return {"ok": True, "state": window.state()}
+            return {"ok": True, "left": window.close(asked.get("for", ""), asked.get("site", ""))}
+        return {"ok": True, "state": window.state(), "for": window.whose}
     except Exception as error:
         print(f"{asked.get('do')}: {type(error).__name__}", flush=True)  # and never what they were doing
         return {"ok": False, "why": type(error).__name__}

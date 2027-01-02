@@ -5,6 +5,8 @@
 My Genius is a self-hosted personal AI assistant with a computer of its own. You talk to it in a
 private chat. It keeps working while you're away.
 
+Sometimes it speaks first.
+
 [Start your own assistant](#start-your-own-assistant) · [Try a scripted conversation](#try-a-conversation-without-keys) · [Architecture](docs/architecture.md) · [Operations](docs/operations.md) · [Contributing](CONTRIBUTING.md)
 
 ## The idea
@@ -43,8 +45,12 @@ lets the assistant save a draft on its own. Sending the email requires your appr
 Each installation serves one person. You talk to your assistant in a private **Telegram** chat.
 **Slack** is the next channel we're considering.
 
-**Claude Code** is the only supported harness today. A harness manages the AI's session and
-gives it tools. The freedom to switch harnesses is a [design goal](docs/architecture.md#design-principles).
+You can switch models within **Claude Code**. Ask your assistant which models are available,
+choose one, and approve the change in chat.
+
+Claude Code is the only harness My Genius supports today. A harness manages the model's session
+and gives it tools. Switching harnesses while keeping the same assistant is a
+[design goal](docs/architecture.md#design-principles).
 
 You can [connect Gmail, Google Calendar, GitHub, and WhatsApp](docs/connectors.md). These accounts
 are optional. The WhatsApp connector reads synced messages and leaves sending to you.
